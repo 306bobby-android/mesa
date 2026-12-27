@@ -22,6 +22,7 @@
 
 #include "wsi_common.h"
 
+#include "util/u_queue.h"
 #include "util/mesa-blake3.h"
 
 #include "ds/pvr_driver_ds.h"
@@ -351,6 +352,12 @@ struct pvr_device {
          uint32_t stamp;
       } tess_est[PVR_VOLCANIC_TESS_EST_SLOTS];
       uint32_t tess_est_stamp;
+
+      /* Destroying an HWRT dataset waits for a firmware cleanup round trip;
+       * evictions from the RT cache happen during submit, so do it here.
+       */
+      struct util_queue rt_reaper;
+      bool rt_reaper_ok;
    } volcanic;
 
    /* Compute shaders for queries. */

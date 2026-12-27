@@ -1309,6 +1309,9 @@ VkResult PVR_PER_ARCH(create_device)(struct pvr_physical_device *pdevice,
    simple_mtx_init(&device->volcanic.bgnd_load_cache_mtx, mtx_plain);
    simple_mtx_init(&device->volcanic.bgnd_mrt_cache_mtx, mtx_plain);
    simple_mtx_init(&device->volcanic.tess_est_mtx, mtx_plain);
+   device->volcanic.rt_reaper_ok =
+      util_queue_init(&device->volcanic.rt_reaper, "pvr_rt_reap", 64, 1,
+                      UTIL_QUEUE_INIT_RESIZE_IF_FULL, NULL);
    pvr_volcanic_eot_usc_cache_init(device);
    device->volcanic.internal_compute_ctx = NULL;
    simple_mtx_init(&device->compute_shmem_pool_mtx, mtx_plain);
@@ -1350,6 +1353,7 @@ err_free_list_destroy:
    } else {
       pvr_free_list_destroy(device->global_free_list);
    }
+   pvr_volcanic_rt_reaper_fini(device);
    pvr_volcanic_rt_cache_fini(device, unquiesced);
    simple_mtx_destroy(&device->volcanic_rt_cache.mtx);
    simple_mtx_destroy(&device->tile_buffer_state.mtx);
@@ -1585,6 +1589,7 @@ void PVR_PER_ARCH(destroy_device)(struct pvr_device *device,
                            p_atomic_read(&device->volcanic_unquiesced_loss) ||
                            vk_device_is_lost_no_report(&device->vk);
    device->ws->compute_teardown_unquiesced = unquiesced;
+   pvr_volcanic_rt_reaper_fini(device);
    pvr_volcanic_rt_cache_fini(device, unquiesced);
    for (uint32_t i = 0U; i < device->tile_buffer_state.buffer_count; i++) {
       pvr_volcanic_release_bo(device,

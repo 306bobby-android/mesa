@@ -118,6 +118,48 @@ static inline uint32_t pvr_volcanic_ptr_hash(const void *ptr)
    return (uint32_t)v;
 }
 
+struct pvr_volcanic_rt_reap_job {
+   struct util_queue_fence fence;
+   struct pvr_rt_dataset *rt;
+};
+
+static void pvr_volcanic_rt_reap_exec(void *data, void *gdata, int thread_index)
+{
+   struct pvr_volcanic_rt_reap_job *job = data;
+   pvr_volcanic_render_target_dataset_destroy(job->rt);
+}
+
+static void pvr_volcanic_rt_reap_cleanup(void *data, void *gdata, int thread_index)
+{
+   struct pvr_volcanic_rt_reap_job *job = data;
+   util_queue_fence_destroy(&job->fence);
+   free(job);
+}
+
+static void pvr_volcanic_rt_reap(struct pvr_device *device,
+                                 struct pvr_rt_dataset *rt)
+{
+   struct pvr_volcanic_rt_reap_job *job =
+      device->volcanic.rt_reaper_ok ? calloc(1, sizeof(*job)) : NULL;
+   if (!job) {
+      pvr_volcanic_render_target_dataset_destroy(rt);
+      return;
+   }
+   job->rt = rt;
+   util_queue_fence_init(&job->fence);
+   util_queue_add_job(&device->volcanic.rt_reaper, job, &job->fence,
+                      pvr_volcanic_rt_reap_exec, pvr_volcanic_rt_reap_cleanup, 0);
+}
+
+void pvr_volcanic_rt_reaper_fini(struct pvr_device *device)
+{
+   if (!device->volcanic.rt_reaper_ok)
+      return;
+   util_queue_finish(&device->volcanic.rt_reaper);
+   util_queue_destroy(&device->volcanic.rt_reaper);
+   device->volcanic.rt_reaper_ok = false;
+}
+
 void pvr_volcanic_rt_cache_promote_mru_locked(struct pvr_device *device,
                                               uint32_t idx)
 {
@@ -224,7 +266,7 @@ VkResult pvr_volcanic_rt_cache_get(struct pvr_device *device,
    }
    simple_mtx_unlock(&device->volcanic_rt_cache.mtx);
    if (evicted)
-      pvr_volcanic_render_target_dataset_destroy(evicted);
+      pvr_volcanic_rt_reap(device, evicted);
    *rt_dataset_out = rt;
    return VK_SUCCESS;
 }

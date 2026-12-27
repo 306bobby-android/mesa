@@ -2476,6 +2476,7 @@ uint32_t pvr_volcanic_sub_cmd_collect_tess_est_keys(
    uint32_t *patches_out,
    uint32_t max_out);
 bool pvr_volcanic_tess_lazy_guard(void);
+void pvr_volcanic_rt_reaper_fini(struct pvr_device *device);
 void pvr_volcanic_tess_est_update(struct pvr_device *device,
                                   uint64_t key,
                                   uint32_t patches,
