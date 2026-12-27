@@ -92,6 +92,7 @@ typedef struct _pco_ra_ctx {
       PCO_RA_SHARING_ON,
    } sharing;
    unsigned max_live;
+   unsigned trim_last_live, trim_last_peak; /**< Previous trim pass. */
    BITSET_WORD *unshared; /**< Vecs which mustn't share their registers. */
    bool spill_base_emitted;
 
@@ -2989,23 +2990,51 @@ static bool trim_sharing(const pco_func *func,
 
    if (ctx->sharing == PCO_RA_SHARING_MEASURE) {
       ctx->max_live = max_live;
+      ctx->trim_last_live = ctx->trim_last_peak = ~0U;
       ctx->sharing = PCO_RA_SHARING_TRIM;
       return false;
    }
 
-   int drop = -1;
-   for (unsigned v = 0; v < func->next_ssa && max_live > ctx->max_live; ++v) {
-      if (BITSET_TEST(shared_vecs, v) && live_ranges[v].start <= peak &&
-          live_ranges[v].end > peak &&
-          (drop < 0 || live_ranges[v].channels > live_ranges[drop].channels))
-         drop = v;
+   /* Unshare the widest vectors live at the peak until their channels cover
+    * the excess. One per pass re-ran the whole allocator setup hundreds of
+    * times on big shaders (seconds per pipeline).
+    */
+   bool dropped = false;
+   if (max_live > ctx->max_live) {
+      /* Unsharing often frees nothing at the peak because the sources stay
+       * live; if the last pass didn't move it, unshare everything there.
+       */
+      const bool stuck = max_live == ctx->trim_last_live && peak == ctx->trim_last_peak;
+      ctx->trim_last_live = max_live;
+      ctx->trim_last_peak = peak;
+      unsigned excess = stuck ? UINT_MAX : max_live - ctx->max_live;
+      unsigned *cands = malloc(func->next_ssa * sizeof(*cands));
+      unsigned n = 0;
+      for (unsigned v = 0; v < func->next_ssa; ++v) {
+         if (BITSET_TEST(shared_vecs, v) && live_ranges[v].start <= peak &&
+             live_ranges[v].end > peak)
+            cands[n++] = v;
+      }
+      while (excess > 0U && n > 0U) {
+         unsigned best = 0;
+         for (unsigned i = 1; i < n; ++i) {
+            if (live_ranges[cands[i]].channels > live_ranges[cands[best]].channels ||
+                (live_ranges[cands[i]].channels == live_ranges[cands[best]].channels &&
+                 cands[i] < cands[best]))
+               best = i;
+         }
+         const unsigned v = cands[best];
+         BITSET_SET(ctx->unshared, v);
+         dropped = true;
+         excess -= MIN2(excess, live_ranges[v].channels);
+         cands[best] = cands[--n];
+      }
+      free(cands);
    }
-   if (drop >= 0)
-      BITSET_SET(ctx->unshared, drop);
-   else
+   if (!dropped)
       ctx->sharing = PCO_RA_SHARING_ON;
 
-   return drop < 0;
+   return !dropped;
 }
 
 /**
