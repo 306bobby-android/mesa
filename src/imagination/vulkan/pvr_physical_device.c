@@ -773,22 +773,25 @@ static bool pvr_physical_device_get_properties(
       .bufferImageGranularity = 1U,
       .sparseAddressSpaceSize = 0U, /* Requires sparseBinding */
       .maxBoundDescriptorSets = 4U,
-      .maxPerStageDescriptorSamplers = 16,
+      /* Volcanic descriptor sets are plain memory read by the shader, so the
+       * only cap is the per-set bindless size already validated in
+       * GetDescriptorSetLayoutSupport. */
+      .maxPerStageDescriptorSamplers = is_volcanic ? PVR_VOLCANIC_MAX_BINDLESS_DESCRIPTORS : 16U,
       .maxPerStageDescriptorUniformBuffers = 13,
-      .maxPerStageDescriptorStorageBuffers = 16,
-      .maxPerStageDescriptorSampledImages = 16,
-      .maxPerStageDescriptorStorageImages = is_volcanic ? 16U : 4U,
+      .maxPerStageDescriptorStorageBuffers = is_volcanic ? PVR_VOLCANIC_MAX_BINDLESS_DESCRIPTORS : 16U,
+      .maxPerStageDescriptorSampledImages = is_volcanic ? PVR_VOLCANIC_MAX_BINDLESS_DESCRIPTORS : 16U,
+      .maxPerStageDescriptorStorageImages = is_volcanic ? PVR_VOLCANIC_MAX_BINDLESS_DESCRIPTORS : 4U,
       .maxPerStageDescriptorInputAttachments = 4,
-      .maxPerStageResources = is_volcanic ? 128U : 57U,
-      .maxDescriptorSetSamplers = 3U * 16U,
+      .maxPerStageResources = is_volcanic ? PVR_VOLCANIC_MAX_BINDLESS_DESCRIPTORS : 57U,
+      .maxDescriptorSetSamplers = is_volcanic ? PVR_VOLCANIC_MAX_BINDLESS_DESCRIPTORS : 3U * 16U,
       .maxDescriptorSetUniformBuffers = 3U * 12U,
       .maxDescriptorSetUniformBuffersDynamic =
          PVR_MAX_DESCRIPTOR_SET_UNIFORM_DYNAMIC_BUFFERS,
-      .maxDescriptorSetStorageBuffers = 3U * 4U,
+      .maxDescriptorSetStorageBuffers = is_volcanic ? PVR_VOLCANIC_MAX_BINDLESS_DESCRIPTORS : 3U * 4U,
       .maxDescriptorSetStorageBuffersDynamic =
          PVR_MAX_DESCRIPTOR_SET_STORAGE_DYNAMIC_BUFFERS,
-      .maxDescriptorSetSampledImages = 3U * 16U,
-      .maxDescriptorSetStorageImages = is_volcanic ? (3U * 16U) : (3U * 4U),
+      .maxDescriptorSetSampledImages = is_volcanic ? PVR_VOLCANIC_MAX_BINDLESS_DESCRIPTORS : 3U * 16U,
+      .maxDescriptorSetStorageImages = is_volcanic ? PVR_VOLCANIC_MAX_BINDLESS_DESCRIPTORS : 3U * 4U,
       .maxDescriptorSetInputAttachments = 4U,
 
       /* Vertex Shader Limits */
