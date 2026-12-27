@@ -62,6 +62,12 @@
 #include <sys/system_properties.h>
 #endif
 
+static uint32_t
+pvr_volcanic_ci_cpu_class(struct pvr_device *device,
+                          const struct pvr_image *src,
+                          const struct pvr_image *dst,
+                          const VkImageCopy2 *r);
+
 bool
 pvr_volcanic_rt_dataset_is_idle(struct pvr_rt_dataset *rt_dataset)
 {
@@ -8938,6 +8944,8 @@ void PVR_PER_ARCH(CmdCopyImage2)(VkCommandBuffer commandBuffer,
       if (handled) {
          mark_image_copy_dst(cmd_buffer->current_sub_cmd, dst_img);
       } else {
+         if (PVR_DIAG_ENABLED())
+            PVR_DIAG_CI_REJ_ADD(pvr_volcanic_ci_cpu_class(device, src_img, dst_img, r));
          pvr_volcanic_record_copy_image_region(cmd_buffer,
                                                pCopyImageInfo->srcImage,
                                                pCopyImageInfo->dstImage,
@@ -8945,6 +8953,51 @@ void PVR_PER_ARCH(CmdCopyImage2)(VkCommandBuffer commandBuffer,
       }
    }
    cmd_buffer->prof_origin = 0U;
+}
+
+static uint32_t
+pvr_volcanic_ci_cpu_class(struct pvr_device *device,
+                          const struct pvr_image *src,
+                          const struct pvr_image *dst,
+                          const VkImageCopy2 *r)
+{
+   if (!pvr_volcanic_gpu_transfer_enabled(device) || !src || !dst ||
+       !src->vma || !src->vma->bo || !dst->vma || !dst->vma->bo)
+      return PVR_DIAG_CI_GPU_OFF;
+   uint32_t m = 0U;
+   if (src->vk.samples != dst->vk.samples || src->vk.samples > 1U)
+      m |= PVR_DIAG_CI_MSAA;
+   if (dst->has_bptc_shadow)
+      m |= PVR_DIAG_CI_BPTC_DST;
+   if (src->has_bptc_shadow)
+      m |= PVR_DIAG_CI_BPTC_SRC;
+   if (src->fbcdc.bound || dst->fbcdc.bound)
+      m |= PVR_DIAG_CI_FBCDC;
+   if (src->memlayout == PVR_MEMLAYOUT_TWIDDLED ||
+       dst->memlayout == PVR_MEMLAYOUT_TWIDDLED)
+      m |= PVR_DIAG_CI_TWIDDLED;
+   else if (src->memlayout == PVR_MEMLAYOUT_LINEAR &&
+            dst->memlayout == PVR_MEMLAYOUT_LINEAR)
+      m |= PVR_DIAG_CI_LINEAR;
+   else
+      m |= PVR_DIAG_CI_OTHER_LAYOUT;
+   if (src->vk.image_type == VK_IMAGE_TYPE_3D ||
+       dst->vk.image_type == VK_IMAGE_TYPE_3D || r->extent.depth != 1U)
+      m |= PVR_DIAG_CI_3D;
+   if (vk_format_get_blockwidth(src->vk.format) > 1U ||
+       vk_format_get_blockwidth(dst->vk.format) > 1U)
+      m |= PVR_DIAG_CI_COMPRESSED;
+   if (vk_format_is_depth_or_stencil(src->vk.format) ||
+       vk_format_is_depth_or_stencil(dst->vk.format))
+      m |= PVR_DIAG_CI_DS;
+   if (vk_format_get_blocksize(src->vk.format) !=
+       vk_format_get_blocksize(dst->vk.format))
+      m |= PVR_DIAG_CI_SIZE_MISMATCH;
+   if (vk_format_get_blocksize(src->vk.format) < 4U)
+      m |= PVR_DIAG_CI_SUBDWORD;
+   if (src->vma->bo == dst->vma->bo)
+      m |= PVR_DIAG_CI_SAME_BO;
+   return m;
 }
 
 static uint32_t pvr_volcanic_dce_topology(VkPrimitiveTopology topology)

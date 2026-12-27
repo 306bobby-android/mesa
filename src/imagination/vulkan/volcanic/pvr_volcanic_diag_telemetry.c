@@ -100,6 +100,7 @@ struct pvr_diag_state {
    _Atomic uint64_t max_tess_ovf_tot_v;
    _Atomic uint64_t max_tess_ovf_tot_i;
    _Atomic uint64_t tess_ovf_reg_draws;
+   _Atomic uint64_t ci_cpu[PVR_DIAG_CI_BITS];
    _Atomic uint64_t spec_tess_guards;
    _Atomic uint64_t spec_tess_ovf;
    _Atomic uint64_t spec_tess_replays;
@@ -474,7 +475,7 @@ static int pvr_diag_format_sample(char *line, size_t line_size, uint64_t now_ns)
       compile_stall_json[0] = '\0';
    }
 
-   char spec_tess_json[192];
+   char spec_tess_json[384];
    snprintf(spec_tess_json, sizeof(spec_tess_json),
             ",\"spec_tess\":{\"guards\":%" PRIu64 ",\"ovf\":%" PRIu64
             ",\"replays\":%" PRIu64 ",\"drops\":%" PRIu64
@@ -487,6 +488,15 @@ static int pvr_diag_format_sample(char *line, size_t line_size, uint64_t now_ns)
             atomic_load_explicit(&g_diag.spec_tess_max_vpp_x16, memory_order_relaxed),
             atomic_load_explicit(&g_diag.spec_tess_max_ipp_x16, memory_order_relaxed),
             (int)pvr_volcanic_tess_lazy_guard());
+   size_t sl = strlen(spec_tess_json);
+   sl += snprintf(spec_tess_json + sl, sizeof(spec_tess_json) - sl, ",\"ci_cpu\":[");
+   for (uint32_t b = 0U; b < PVR_DIAG_CI_BITS && sl < sizeof(spec_tess_json); b++) {
+      sl += snprintf(spec_tess_json + sl, sizeof(spec_tess_json) - sl, "%s%" PRIu64,
+                     b ? "," : "",
+                     atomic_load_explicit(&g_diag.ci_cpu[b], memory_order_relaxed));
+   }
+   if (sl < sizeof(spec_tess_json))
+      snprintf(spec_tess_json + sl, sizeof(spec_tess_json) - sl, "]");
 
    int n = snprintf(
       line, line_size,
@@ -890,6 +900,15 @@ pvr_volcanic_diag_telemetry_spec_tess(bool ovf, bool replay, bool drop)
       atomic_fetch_add_explicit(&g_diag.spec_tess_replays, 1U, memory_order_relaxed);
    if (drop)
       atomic_fetch_add_explicit(&g_diag.spec_tess_drops, 1U, memory_order_relaxed);
+}
+
+void
+pvr_volcanic_diag_telemetry_ci_cpu(uint32_t mask)
+{
+   u_foreach_bit (b, mask) {
+      if (b < PVR_DIAG_CI_BITS)
+         atomic_fetch_add_explicit(&g_diag.ci_cpu[b], 1U, memory_order_relaxed);
+   }
 }
 
 void

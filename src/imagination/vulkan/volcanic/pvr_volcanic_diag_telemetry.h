@@ -134,6 +134,27 @@ enum pvr_diag_spec_rej_bit {
  * Recorded only when to_image == true falls back to the CPU transfer path in
  * pvr_volcanic_cmd_copy_buffer_image().
  */
+/* What a vkCmdCopyImage region that fell back to the CPU copies between.
+ * Counted per bit in xfer_rsn.ci_cpu.
+ */
+enum pvr_diag_ci_bit {
+   PVR_DIAG_CI_GPU_OFF       = 1U << 0,
+   PVR_DIAG_CI_MSAA          = 1U << 1,
+   PVR_DIAG_CI_BPTC_DST      = 1U << 2,
+   PVR_DIAG_CI_BPTC_SRC      = 1U << 3,
+   PVR_DIAG_CI_FBCDC         = 1U << 4,
+   PVR_DIAG_CI_TWIDDLED      = 1U << 5,
+   PVR_DIAG_CI_LINEAR        = 1U << 6,
+   PVR_DIAG_CI_OTHER_LAYOUT  = 1U << 7,
+   PVR_DIAG_CI_3D            = 1U << 8,
+   PVR_DIAG_CI_COMPRESSED    = 1U << 9,
+   PVR_DIAG_CI_DS            = 1U << 10,
+   PVR_DIAG_CI_SIZE_MISMATCH = 1U << 11,
+   PVR_DIAG_CI_SUBDWORD      = 1U << 12,
+   PVR_DIAG_CI_SAME_BO       = 1U << 13,
+};
+#define PVR_DIAG_CI_BITS 14U
+
 enum pvr_diag_b2i_rej_bit {
    /* Top-level gates in pvr_volcanic_cmd_copy_buffer_image(). */
    PVR_DIAG_B2I_REJ_GPU_DISABLED     = 1U << 0,
@@ -345,6 +366,7 @@ pvr_volcanic_diag_telemetry_b2i_rej(uint64_t mask);
 void
 pvr_volcanic_diag_telemetry_tess_ovf(uint64_t patches, uint64_t max_level);
 void pvr_volcanic_diag_telemetry_spec_tess(bool ovf, bool replay, bool drop);
+void pvr_volcanic_diag_telemetry_ci_cpu(uint32_t mask);
 void pvr_volcanic_diag_telemetry_spec_tess_obs(uint32_t vpp_x16,
                                                uint32_t ipp_x16);
 void
@@ -486,6 +508,12 @@ pvr_diag_fence_wait_suppress_guard_cleanup(
    do { \
       if (pvr_volcanic_diag_telemetry_is_enabled()) \
          pvr_volcanic_diag_telemetry_spec_tess((_ovf), (_replay), (_drop)); \
+   } while (0)
+
+#define PVR_DIAG_CI_REJ_ADD(_mask) \
+   do { \
+      if (pvr_volcanic_diag_telemetry_is_enabled()) \
+         pvr_volcanic_diag_telemetry_ci_cpu((_mask)); \
    } while (0)
 
 #define PVR_DIAG_SPEC_TESS_OBS(_vpp, _ipp) \
@@ -637,6 +665,7 @@ pvr_diag_fence_wait_suppress_guard_cleanup(
 #define PVR_DIAG_SPEC_TESS_ADD(_ovf, _replay, _drop) \
    ((void)(_ovf), (void)(_replay), (void)(_drop))
 #define PVR_DIAG_SPEC_TESS_OBS(_vpp, _ipp) ((void)(_vpp), (void)(_ipp))
+#define PVR_DIAG_CI_REJ_ADD(_mask) ((void)(_mask))
 #define PVR_DIAG_IND_TESS_OVF_EXPAND_ADD(_tot_v, _tot_i, _reg_draws) \
    ((void)(_tot_v), (void)(_tot_i), (void)(_reg_draws))
 
