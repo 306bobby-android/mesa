@@ -59,6 +59,29 @@
 #include "util/u_math.h"
 #include "vk_alloc.h"
 #include "vk_log.h"
+
+#ifdef __ANDROID__
+#include <sys/system_properties.h>
+#endif
+#include <stdlib.h>
+
+/* Client CCB size for render contexts, as log2 bytes; 0 keeps the kernel
+ * default. NMS issues ~290 kicks a frame and the default queue holds a few
+ * dozen, so submit spends its time waiting for room.
+ */
+static uint32_t pvr_srv_render_ccb_log2(void)
+{
+   const char *env = getenv("PVR_VOLCANIC_RENDER_CCB_LOG2");
+   char buf[16] = { 0 };
+#ifdef __ANDROID__
+   if (!env && __system_property_get("debug.freepvr.ccb_log2", buf) > 0)
+      env = buf;
+#endif
+   if (!env)
+      return 0U;
+   const unsigned long v = strtoul(env, NULL, 10);
+   return (v >= 12UL && v <= 22UL) ? (uint32_t)v : 0U;
+}
 #include "vk_util.h"
 
 #define PVR_VOLCANIC_PM_PAGE_SIZE 4096U
@@ -852,6 +875,8 @@ VkResult pvr_srv_winsys_render_ctx_create(
       }
       memcpy(frag_ctx_data + 0x08, &ipp_state_va, sizeof(ipp_state_va));
 
+      const uint32_t ccb_log2 = pvr_srv_render_ccb_log2();
+      const uint32_t ccb_max_log2 = ccb_log2 ? MIN2(ccb_log2 + 2U, 22U) : 0U;
       result = pvr_srv_rgx_create_render_context_ddk25(
          ws->render_fd,
          srv_ws->abi,
@@ -863,12 +888,35 @@ VkResult pvr_srv_winsys_render_ctx_create(
          (const uint8_t *)&geom_ctx_data,
          sizeof(frag_ctx_data),
          frag_ctx_data,
-         0U,
+         PVR_U8888_TO_U32(ccb_log2, ccb_max_log2, ccb_log2, ccb_max_log2),
          RGX_CONTEXT_FLAG_DISABLESLR,
          create_info->reset_status_addr,
          UINT_MAX,
          UINT_MAX,
          &srv_ctx->handle);
+      if (result != VK_SUCCESS && ccb_log2) {
+         mesa_logw("render context: kernel refused CCB log2 %u, using default",
+                   ccb_log2);
+         result = pvr_srv_rgx_create_render_context_ddk25(
+            ws->render_fd,
+            srv_ws->abi,
+            pvr_srv_from_winsys_priority(create_info->priority),
+            0U,
+            NULL,
+            srv_ws->server_memctx_data,
+            sizeof(geom_ctx_data),
+            (const uint8_t *)&geom_ctx_data,
+            sizeof(frag_ctx_data),
+            frag_ctx_data,
+            0U,
+            RGX_CONTEXT_FLAG_DISABLESLR,
+            create_info->reset_status_addr,
+            UINT_MAX,
+            UINT_MAX,
+            &srv_ctx->handle);
+      } else if (ccb_log2) {
+         mesa_logi("render context: CCB log2 %u (max %u)", ccb_log2, ccb_max_log2);
+      }
       if (result != VK_SUCCESS)
          goto err_unmap_dce_vma;
 
