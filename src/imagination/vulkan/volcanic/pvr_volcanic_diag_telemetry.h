@@ -344,6 +344,9 @@ void
 pvr_volcanic_diag_telemetry_b2i_rej(uint64_t mask);
 void
 pvr_volcanic_diag_telemetry_tess_ovf(uint64_t patches, uint64_t max_level);
+void pvr_volcanic_diag_telemetry_spec_tess(bool ovf, bool replay, bool drop);
+void pvr_volcanic_diag_telemetry_spec_tess_obs(uint32_t vpp_x16,
+                                               uint32_t ipp_x16);
 void
 pvr_volcanic_diag_telemetry_tess_ovf_expand(uint64_t tot_v,
                                             uint64_t tot_i,
@@ -477,6 +480,18 @@ pvr_diag_fence_wait_suppress_guard_cleanup(
    do { \
       if (pvr_volcanic_diag_telemetry_is_enabled()) \
          pvr_volcanic_diag_telemetry_tess_ovf((_patches), (_lvl)); \
+   } while (0)
+
+#define PVR_DIAG_SPEC_TESS_ADD(_ovf, _replay, _drop) \
+   do { \
+      if (pvr_volcanic_diag_telemetry_is_enabled()) \
+         pvr_volcanic_diag_telemetry_spec_tess((_ovf), (_replay), (_drop)); \
+   } while (0)
+
+#define PVR_DIAG_SPEC_TESS_OBS(_vpp, _ipp) \
+   do { \
+      if (pvr_volcanic_diag_telemetry_is_enabled()) \
+         pvr_volcanic_diag_telemetry_spec_tess_obs((_vpp), (_ipp)); \
    } while (0)
 
 #define PVR_DIAG_IND_TESS_OVF_EXPAND_ADD(_tot_v, _tot_i, _reg_draws) \
@@ -619,6 +634,9 @@ pvr_diag_fence_wait_suppress_guard_cleanup(
 #define PVR_DIAG_B2I_REJ_ADD(_mask) ((void)(_mask))
 #define PVR_DIAG_IND_TESS_OVF_ADD(_patches, _lvl) \
    ((void)(_patches), (void)(_lvl))
+#define PVR_DIAG_SPEC_TESS_ADD(_ovf, _replay, _drop) \
+   ((void)(_ovf), (void)(_replay), (void)(_drop))
+#define PVR_DIAG_SPEC_TESS_OBS(_vpp, _ipp) ((void)(_vpp), (void)(_ipp))
 #define PVR_DIAG_IND_TESS_OVF_EXPAND_ADD(_tot_v, _tot_i, _reg_draws) \
    ((void)(_tot_v), (void)(_tot_i), (void)(_reg_draws))
 

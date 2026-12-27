@@ -19,6 +19,8 @@
 
 #include "pvr_volcanic_diag_telemetry.h"
 
+bool pvr_volcanic_tess_lazy_guard(void);
+
 #include <errno.h>
 #include <inttypes.h>
 #include <poll.h>
@@ -98,6 +100,12 @@ struct pvr_diag_state {
    _Atomic uint64_t max_tess_ovf_tot_v;
    _Atomic uint64_t max_tess_ovf_tot_i;
    _Atomic uint64_t tess_ovf_reg_draws;
+   _Atomic uint64_t spec_tess_guards;
+   _Atomic uint64_t spec_tess_ovf;
+   _Atomic uint64_t spec_tess_replays;
+   _Atomic uint64_t spec_tess_drops;
+   _Atomic uint64_t spec_tess_max_vpp_x16;
+   _Atomic uint64_t spec_tess_max_ipp_x16;
    _Atomic uint64_t spec_rej_mask;
    _Atomic uint64_t spec_rej_last;
    _Atomic uint64_t b2i_rej_mask;
@@ -466,6 +474,20 @@ static int pvr_diag_format_sample(char *line, size_t line_size, uint64_t now_ns)
       compile_stall_json[0] = '\0';
    }
 
+   char spec_tess_json[192];
+   snprintf(spec_tess_json, sizeof(spec_tess_json),
+            ",\"spec_tess\":{\"guards\":%" PRIu64 ",\"ovf\":%" PRIu64
+            ",\"replays\":%" PRIu64 ",\"drops\":%" PRIu64
+            ",\"max_vpp_x16\":%" PRIu64 ",\"max_ipp_x16\":%" PRIu64
+            ",\"lazy\":%d}",
+            atomic_load_explicit(&g_diag.spec_tess_guards, memory_order_relaxed),
+            atomic_load_explicit(&g_diag.spec_tess_ovf, memory_order_relaxed),
+            atomic_load_explicit(&g_diag.spec_tess_replays, memory_order_relaxed),
+            atomic_load_explicit(&g_diag.spec_tess_drops, memory_order_relaxed),
+            atomic_load_explicit(&g_diag.spec_tess_max_vpp_x16, memory_order_relaxed),
+            atomic_load_explicit(&g_diag.spec_tess_max_ipp_x16, memory_order_relaxed),
+            (int)pvr_volcanic_tess_lazy_guard());
+
    int n = snprintf(
       line, line_size,
       "{\"v\":%d,\"seq\":%" PRIu64 ",\"pid\":%d,"
@@ -503,7 +525,7 @@ static int pvr_diag_format_sample(char *line, size_t line_size, uint64_t now_ns)
       ",\"cds\":%" PRIu64 ",\"fb\":%" PRIu64 ",\"ub\":%" PRIu64
       ",\"blt\":%" PRIu64 ",\"fbcdc_src\":%" PRIu64
       ",\"fbcdc_dst\":%" PRIu64
-      ",\"b2i_rej_mask\":%" PRIu64 ",\"b2i_rej_last\":%" PRIu64 "}%s}",
+      ",\"b2i_rej_mask\":%" PRIu64 ",\"b2i_rej_last\":%" PRIu64 "}%s%s}",
       PVR_DIAG_SCHEMA_VERSION, seq, (int)getpid(), epoch, now_ns,
       compile_count, compile_ns,
       fence_wait_count, fence_wait_ns,
@@ -541,7 +563,7 @@ static int pvr_diag_format_sample(char *line, size_t line_size, uint64_t now_ns)
       xfer_rsn[PVR_DIAG_XFER_BLT], xfer_rsn[PVR_DIAG_XFER_FBCDC_SRC],
       xfer_rsn[PVR_DIAG_XFER_FBCDC_DST],
       b2i_rej_mask, b2i_rej_last,
-      compile_stall_json);
+      spec_tess_json, compile_stall_json);
 
    if (n <= 0 || n >= (int)line_size)
       return 0;
@@ -856,6 +878,25 @@ pvr_volcanic_diag_telemetry_tess_ovf_expand(uint64_t tot_v,
       atomic_fetch_add_explicit(&g_diag.tess_ovf_reg_draws, reg_draws,
                                 memory_order_relaxed);
    }
+}
+
+void
+pvr_volcanic_diag_telemetry_spec_tess(bool ovf, bool replay, bool drop)
+{
+   atomic_fetch_add_explicit(&g_diag.spec_tess_guards, 1U, memory_order_relaxed);
+   if (ovf)
+      atomic_fetch_add_explicit(&g_diag.spec_tess_ovf, 1U, memory_order_relaxed);
+   if (replay)
+      atomic_fetch_add_explicit(&g_diag.spec_tess_replays, 1U, memory_order_relaxed);
+   if (drop)
+      atomic_fetch_add_explicit(&g_diag.spec_tess_drops, 1U, memory_order_relaxed);
+}
+
+void
+pvr_volcanic_diag_telemetry_spec_tess_obs(uint32_t vpp_x16, uint32_t ipp_x16)
+{
+   pvr_diag_atomic_max_u64(&g_diag.spec_tess_max_vpp_x16, vpp_x16);
+   pvr_diag_atomic_max_u64(&g_diag.spec_tess_max_ipp_x16, ipp_x16);
 }
 
 void pvr_volcanic_diag_telemetry_present(void)

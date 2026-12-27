@@ -337,6 +337,20 @@ struct pvr_device {
 
       /* Opt-in host-side draw/dispatch/barrier attribution (NULL when off). */
       struct pvr_volcanic_draw_attr *draw_attr;
+
+      /* Tessellation output per patch seen on the GPU, in 1/16ths, keyed by
+       * pipeline address. The key is never dereferenced: guards resolve after
+       * the app may have destroyed the pipeline.
+       */
+#define PVR_VOLCANIC_TESS_EST_SLOTS 16U
+      simple_mtx_t tess_est_mtx;
+      struct pvr_volcanic_tess_est {
+         uint64_t key;
+         uint32_t vtx_pp_x16;
+         uint32_t idx_pp_x16;
+         uint32_t stamp;
+      } tess_est[PVR_VOLCANIC_TESS_EST_SLOTS];
+      uint32_t tess_est_stamp;
    } volcanic;
 
    /* Compute shaders for queries. */

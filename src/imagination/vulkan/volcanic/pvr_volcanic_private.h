@@ -2468,6 +2468,17 @@ uint32_t pvr_volcanic_sub_cmd_collect_tess_draw_cmds(
    const struct pvr_volcanic_sub_cmd *sub_cmd,
    struct pvr_volcanic_tess_draw_cmd **out,
    uint32_t max_out);
+uint32_t pvr_volcanic_sub_cmd_collect_tess_est_keys(
+   const struct pvr_volcanic_sub_cmd *sub_cmd,
+   uint64_t *keys_out,
+   uint32_t *patches_out,
+   uint32_t max_out);
+bool pvr_volcanic_tess_lazy_guard(void);
+void pvr_volcanic_tess_est_update(struct pvr_device *device,
+                                  uint64_t key,
+                                  uint32_t patches,
+                                  uint32_t vtx,
+                                  uint32_t idx);
 VkResult pvr_volcanic_expand_indirect_draws(
    struct pvr_volcanic_cmd_buffer *work,
    const struct pvr_volcanic_cmd_buffer *recorded,

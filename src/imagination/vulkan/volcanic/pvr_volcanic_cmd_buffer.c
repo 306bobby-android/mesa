@@ -58,6 +58,10 @@
 #include "vk_log.h"
 #include "vk_synchronization.h"
 
+#ifdef __ANDROID__
+#include <sys/system_properties.h>
+#endif
+
 bool
 pvr_volcanic_rt_dataset_is_idle(struct pvr_rt_dataset *rt_dataset)
 {
@@ -17452,6 +17456,7 @@ struct pvr_volcanic_indirect_draw {
    uint32_t tess_chunk_vtx_limit;
    uint32_t tess_chunk_idx_limit;
    uint32_t tess_flags;
+   uint64_t tess_est_key;
 };
 
 /* Events and CPU-expanded draws can interrupt both kinds of render pass.
@@ -18266,6 +18271,111 @@ pvr_volcanic_flush_tess_batch(struct pvr_volcanic_cmd_buffer *cmd,
    util_dynarray_clear(&comp_sub->tess_batch_ops);
 }
 
+/* Lazy guards never block a submit on the tessellation pre-pass and never
+ * replay: a draw that overflows its buffers is dropped for that frame, and its
+ * real size feeds the estimate used for the next recording.
+ */
+bool
+pvr_volcanic_tess_lazy_guard(void)
+{
+   static int cached = -1;
+   int v = p_atomic_read(&cached);
+   if (v >= 0)
+      return v;
+   v = 0;
+#ifdef __ANDROID__
+   char prop[PROP_VALUE_MAX] = { 0 };
+   if (__system_property_get("debug.freepvr.tess_lazy", prop) > 0)
+      v = strcmp(prop, "1") == 0;
+#endif
+   const char *env = getenv("PVR_VOLCANIC_TESS_LAZY_GUARD");
+   if (env)
+      v = strcmp(env, "1") == 0;
+   p_atomic_set(&cached, v);
+   return v;
+}
+
+/* Per-patch output at tessellation level 64, the most a patch can emit;
+ * anything above came from a wrapped GPU counter.
+ */
+#define PVR_VOLCANIC_TESS_EST_MAX_VPP 4225U
+#define PVR_VOLCANIC_TESS_EST_MAX_IPP 24576U
+#define PVR_VOLCANIC_TESS_EST_MAX_BYTES (32ULL << 20)
+
+static struct pvr_volcanic_tess_est *
+pvr_volcanic_tess_est_slot(struct pvr_device *device, uint64_t key, bool create)
+{
+   struct pvr_volcanic_tess_est *oldest = &device->volcanic.tess_est[0];
+   for (uint32_t i = 0U; i < PVR_VOLCANIC_TESS_EST_SLOTS; i++) {
+      struct pvr_volcanic_tess_est *e = &device->volcanic.tess_est[i];
+      if (e->key == key)
+         return e;
+      if (e->stamp < oldest->stamp)
+         oldest = e;
+   }
+   if (!create)
+      return NULL;
+   *oldest = (struct pvr_volcanic_tess_est){ .key = key };
+   return oldest;
+}
+
+void
+pvr_volcanic_tess_est_update(struct pvr_device *device,
+                             uint64_t key,
+                             uint32_t patches,
+                             uint32_t vtx,
+                             uint32_t idx)
+{
+   if (!key || !patches)
+      return;
+   const uint32_t vpp = (uint32_t)MIN2(DIV_ROUND_UP((uint64_t)vtx * 16U, patches),
+                                       PVR_VOLCANIC_TESS_EST_MAX_VPP * 16U);
+   const uint32_t ipp = (uint32_t)MIN2(DIV_ROUND_UP((uint64_t)idx * 16U, patches),
+                                       PVR_VOLCANIC_TESS_EST_MAX_IPP * 16U);
+
+   simple_mtx_lock(&device->volcanic.tess_est_mtx);
+   struct pvr_volcanic_tess_est *e = pvr_volcanic_tess_est_slot(device, key, true);
+   /* Draws of one pipeline differ a lot in density: follow the densest, and
+    * decay slowly so one close-up does not pin the size forever.
+    */
+   e->vtx_pp_x16 = MAX2(vpp, e->vtx_pp_x16 - e->vtx_pp_x16 / 256U);
+   e->idx_pp_x16 = MAX2(ipp, e->idx_pp_x16 - e->idx_pp_x16 / 256U);
+   e->stamp = ++device->volcanic.tess_est_stamp;
+   simple_mtx_unlock(&device->volcanic.tess_est_mtx);
+   PVR_DIAG_SPEC_TESS_OBS(vpp, ipp);
+}
+
+static bool
+pvr_volcanic_tess_est_get(struct pvr_device *device,
+                          uint64_t key,
+                          uint32_t *vpp_x16,
+                          uint32_t *ipp_x16)
+{
+   bool found = false;
+   simple_mtx_lock(&device->volcanic.tess_est_mtx);
+   const struct pvr_volcanic_tess_est *e =
+      pvr_volcanic_tess_est_slot(device, key, false);
+   if (e && e->vtx_pp_x16) {
+      *vpp_x16 = e->vtx_pp_x16;
+      *ipp_x16 = e->idx_pp_x16;
+      found = true;
+   }
+   simple_mtx_unlock(&device->volcanic.tess_est_mtx);
+   return found;
+}
+
+/* 50 % over the densest draw seen, plus one worst-case patch. */
+static uint32_t
+pvr_volcanic_tess_est_count(uint32_t patches,
+                            uint32_t pp_x16,
+                            uint32_t slack,
+                            uint64_t cap)
+{
+   uint64_t n = DIV_ROUND_UP((uint64_t)patches * pp_x16, 16U);
+   n += n / 2U + slack;
+   return (uint32_t)MIN2(n, MAX2(cap, (uint64_t)slack));
+}
+
 static VkResult
 pvr_volcanic_encode_tess_prepass(struct pvr_volcanic_cmd_buffer *cmd,
                                  struct pvr_volcanic_sub_cmd *comp_sub,
@@ -18328,6 +18438,20 @@ pvr_volcanic_encode_tess_prepass(struct pvr_volcanic_cmd_buffer *cmd,
                                             &max_vtx, &max_idx);
       alloc_vtx = patch_count * max_vtx;
       alloc_idx = point_mode ? 0U : patch_count * max_idx;
+   }
+   uint32_t est_vpp = 0U, est_ipp = 0U;
+   if (!hw_indirect && !grid && !count_only &&
+       pvr_volcanic_tess_est_get(cmd->device, (uintptr_t)pipe, &est_vpp, &est_ipp)) {
+      const uint64_t vtx_bytes =
+         16U + (pipe->graphics.tess_eval_vs ? 0U : tes_stride_bytes);
+      alloc_vtx = pvr_volcanic_tess_est_count(
+         patch_count, est_vpp, PVR_VOLCANIC_TESS_EST_MAX_VPP,
+         PVR_VOLCANIC_TESS_EST_MAX_BYTES / vtx_bytes);
+      if (!point_mode) {
+         alloc_idx = pvr_volcanic_tess_est_count(
+            patch_count, est_ipp, PVR_VOLCANIC_TESS_EST_MAX_IPP,
+            PVR_VOLCANIC_TESS_EST_MAX_BYTES / 4U);
+      }
    }
 
    const uint32_t tes_group_x =
@@ -18957,6 +19081,7 @@ pvr_volcanic_record_tess_draw(struct pvr_volcanic_cmd_buffer *cmd,
          draw->tess_chunk_vtx_limit = c_vtx_lim;
          draw->tess_chunk_idx_limit = c_idx_lim;
          draw->tess_flags = tess_flags;
+         draw->tess_est_key = (uintptr_t)pipe;
       }
       return;
    }
@@ -19006,6 +19131,7 @@ pvr_volcanic_record_tess_draw(struct pvr_volcanic_cmd_buffer *cmd,
          draw->tess_chunk_vtx_limit = c_vtx_lim;
          draw->tess_chunk_idx_limit = c_idx_lim;
          draw->tess_flags = tess_flags;
+         draw->tess_est_key = (uintptr_t)pipe;
       }
    }
 }
@@ -21251,6 +21377,9 @@ pvr_volcanic_sub_cmd_can_emit_spec_pass_abort(
 {
    if (mixed_out)
       *mixed_out = false;
+   /* The abort only exists to make a replay idempotent. */
+   if (pvr_volcanic_tess_lazy_guard())
+      return false;
    if (!sub_cmd || sub_cmd->type != PVR_SUB_CMD_TYPE_GRAPHICS ||
        !sub_cmd->spec_tess_hw_ind ||
        !pvr_volcanic_sub_cmd_spec_meta_ok(sub_cmd))
@@ -21416,7 +21545,8 @@ pvr_volcanic_sub_cmd_can_speculate_tess(
       single_spec_draw || sub_cmd->spec_tess_pass_abort_guarded;
    const bool idempotent_load =
       pvr_volcanic_sub_cmd_spec_load_idempotent(sub_cmd);
-   if (!loaded_readonly_or_clear && !abort_guarded_pass && !idempotent_load)
+   if (!loaded_readonly_or_clear && !abort_guarded_pass && !idempotent_load &&
+       !pvr_volcanic_tess_lazy_guard())
       return false;
 
    util_dynarray_foreach (&sub_cmd->indirect_draws,
@@ -21532,6 +21662,32 @@ pvr_volcanic_sub_cmd_spec_reject_mask(
    return mask;
 }
 #endif /* PVR_VOLCANIC_DIAG_TELEMETRY */
+
+/* Same draws, in the same order, as pvr_volcanic_sub_cmd_collect_tess_draw_cmds(). */
+uint32_t
+pvr_volcanic_sub_cmd_collect_tess_est_keys(
+   const struct pvr_volcanic_sub_cmd *sub_cmd,
+   uint64_t *keys_out,
+   uint32_t *patches_out,
+   uint32_t max_out)
+{
+   uint32_t count = 0U;
+   if (!sub_cmd)
+      return 0U;
+   util_dynarray_foreach (&sub_cmd->indirect_draws,
+                          const struct pvr_volcanic_indirect_draw,
+                          draw) {
+      if (draw->op == PVR_VOLCANIC_DRAW_TESS && draw->spec_hw_ind &&
+          draw->tess_draw_cmd_map) {
+         if (count < max_out) {
+            keys_out[count] = draw->tess_est_key;
+            patches_out[count] = draw->tess_patch_count;
+         }
+         count++;
+      }
+   }
+   return count;
+}
 
 uint32_t
 pvr_volcanic_sub_cmd_collect_tess_draw_cmds(

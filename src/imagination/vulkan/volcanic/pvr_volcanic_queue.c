@@ -7646,6 +7646,9 @@ struct pvr_volcanic_tess_ovf_guard {
    int done_sync_fd;
    uint32_t draw_cmd_count;
    struct pvr_volcanic_tess_draw_cmd **draw_cmds;
+   /* Parallel to draw_cmds; NULL if the snapshot could not be allocated. */
+   uint64_t *est_keys;
+   uint32_t *est_patches;
 };
 
 static bool
@@ -7705,7 +7708,25 @@ pvr_volcanic_free_tess_guard(struct pvr_device *device,
    if (guard->recorded_batch)
       pvr_volcanic_free_cmd_bo_batch(device, guard->recorded_batch);
    vk_free(&device->vk.alloc, guard->draw_cmds);
+   vk_free(&device->vk.alloc, guard->est_keys);
    vk_free(&device->vk.alloc, guard);
+}
+
+/* Only once the pre-pass has finished: it writes the totals. */
+static void
+pvr_volcanic_tess_guard_learn(struct pvr_device *device,
+                              const struct pvr_volcanic_tess_ovf_guard *guard)
+{
+   if (!guard->est_keys)
+      return;
+   for (uint32_t i = 0U; i < guard->draw_cmd_count; i++) {
+      const struct pvr_volcanic_tess_draw_cmd *dc = guard->draw_cmds[i];
+      if (dc) {
+         pvr_volcanic_tess_est_update(device, guard->est_keys[i],
+                                      guard->est_patches[i],
+                                      dc->vtx_count, dc->idx_count);
+      }
+   }
 }
 
 static bool
@@ -7758,6 +7779,7 @@ pvr_volcanic_queue_resolve_tess_guards_ex(struct pvr_queue *queue,
       return VK_SUCCESS;
 
    struct pvr_device *device = queue->device;
+   const bool lazy = pvr_volcanic_tess_lazy_guard();
    struct list_head to_free;
    struct list_head to_replay;
    list_inithead(&to_free);
@@ -7794,9 +7816,12 @@ pvr_volcanic_queue_resolve_tess_guards_ex(struct pvr_queue *queue,
                const int fd = cdm_only ? guard->cdm_sync_fd : guard->done_sync_fd;
                result = pvr_volcanic_wait_sync_fd_blocking(device, fd);
             }
-            if (result == VK_SUCCESS &&
-                pvr_volcanic_tess_guard_overflowed(guard)) {
-               result = pvr_volcanic_replay_tess_guard(queue, guard);
+            if (result == VK_SUCCESS) {
+               pvr_volcanic_tess_guard_learn(device, guard);
+               const bool ovf = pvr_volcanic_tess_guard_overflowed(guard);
+               PVR_DIAG_SPEC_TESS_ADD(ovf, ovf && !lazy, ovf && lazy);
+               if (ovf && !lazy)
+                  result = pvr_volcanic_replay_tess_guard(queue, guard);
             }
          }
          list_del(&guard->link);
@@ -7811,6 +7836,8 @@ pvr_volcanic_queue_resolve_tess_guards_ex(struct pvr_queue *queue,
                              guard,
                              &to_free,
                              link) {
+      pvr_volcanic_tess_guard_learn(device, guard);
+      PVR_DIAG_SPEC_TESS_ADD(false, false, false);
       list_del(&guard->link);
       p_atomic_dec(&queue->volcanic_tess_ovf_guard_count);
       pvr_volcanic_free_tess_guard(device, guard);
@@ -7955,6 +7982,17 @@ pvr_volcanic_submit_speculative_tess(struct pvr_queue *queue,
    }
 
    pvr_volcanic_sub_cmd_collect_tess_draw_cmds(sub_cmd, draw_cmds, n_cmds);
+   uint64_t *est_keys =
+      n_cmds ? vk_alloc(&device->vk.alloc,
+                        n_cmds * (sizeof(uint64_t) + sizeof(uint32_t)),
+                        8,
+                        VK_SYSTEM_ALLOCATION_SCOPE_DEVICE)
+             : NULL;
+   uint32_t *est_patches = est_keys ? (uint32_t *)(est_keys + n_cmds) : NULL;
+   if (est_keys) {
+      pvr_volcanic_sub_cmd_collect_tess_est_keys(sub_cmd, est_keys,
+                                                 est_patches, n_cmds);
+   }
    *guard = (struct pvr_volcanic_tess_ovf_guard){
       .recorded = recorded,
       .source = sub_cmd,
@@ -7963,6 +8001,8 @@ pvr_volcanic_submit_speculative_tess(struct pvr_queue *queue,
       .done_sync_fd = done_sync_fd,
       .draw_cmd_count = n_cmds,
       .draw_cmds = draw_cmds,
+      .est_keys = est_keys,
+      .est_patches = est_patches,
    };
    simple_mtx_lock(&queue->volcanic_tess_ovf_guard_mtx);
    list_addtail(&guard->link, &queue->volcanic_tess_ovf_guards);
@@ -8068,7 +8108,7 @@ static VkResult pvr_volcanic_driver_queue_submit(struct vk_queue *vk_queue,
          if (&device->queues[qi] == queue)
             continue;
          result = pvr_volcanic_queue_resolve_tess_guards_ex(
-            &device->queues[qi], true, true, false);
+            &device->queues[qi], !pvr_volcanic_tess_lazy_guard(), true, false);
          if (result != VK_SUCCESS)
             goto out;
       }
@@ -8076,8 +8116,8 @@ static VkResult pvr_volcanic_driver_queue_submit(struct vk_queue *vk_queue,
 
    if (submit->wait_count > 0U &&
        p_atomic_read(&queue->volcanic_tess_ovf_guard_count) > 0) {
-      result = pvr_volcanic_queue_resolve_tess_guards_ex(queue, true, true,
-                                                         false);
+      result = pvr_volcanic_queue_resolve_tess_guards_ex(
+         queue, !pvr_volcanic_tess_lazy_guard(), true, false);
       if (result != VK_SUCCESS)
          goto out;
    }
@@ -8200,8 +8240,8 @@ static VkResult pvr_volcanic_driver_queue_submit(struct vk_queue *vk_queue,
           * barrier recorded between passes leaves no trace on the sub-command.
           */
          if (p_atomic_read(&queue->volcanic_tess_ovf_guard_count) > 0) {
-            result = pvr_volcanic_queue_resolve_tess_guards_ex(queue, true,
-                                                               true, true);
+            result = pvr_volcanic_queue_resolve_tess_guards_ex(
+               queue, !pvr_volcanic_tess_lazy_guard(), true, true);
             if (result != VK_SUCCESS)
                goto out;
          }
