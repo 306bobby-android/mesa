@@ -80,6 +80,8 @@ struct pvr_suballocator {
    /* Optional overrides for large variable-size BO pooling (0 = legacy cap). */
    uint64_t max_cached_bo_size;
    uint64_t max_cached_total_bytes;
+   /* Bytes at the end of each backing BO never handed out. */
+   uint32_t tail_reserve;
 
    /* Mutex to protect access to all of the members below this point */
    simple_mtx_t mtx;

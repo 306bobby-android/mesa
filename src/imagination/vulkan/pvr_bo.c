@@ -24,6 +24,7 @@
  * SOFTWARE.
  */
 
+#include <inttypes.h>
 #include <assert.h>
 #include <limits.h>
 #include <stddef.h>
@@ -340,6 +341,59 @@ static inline void pvr_bo_free_bo(const struct pvr_device *const device,
  *
  * \sa #pvr_bo_free()
  */
+#ifdef __ANDROID__
+#include <android/log.h>
+#include <dlfcn.h>
+#include <sys/system_properties.h>
+#include <unwind.h>
+
+struct pvr_pds_bt {
+   uintptr_t pc[8];
+   unsigned n;
+};
+
+static _Unwind_Reason_Code pvr_pds_bt_step(struct _Unwind_Context *ctx, void *arg)
+{
+   struct pvr_pds_bt *bt = arg;
+   if (bt->n >= ARRAY_SIZE(bt->pc))
+      return _URC_END_OF_STACK;
+   bt->pc[bt->n++] = _Unwind_GetIP(ctx);
+   return _URC_NO_REASON;
+}
+
+/* Logs PDS-heap BO lifetimes so a PDSRW MMU fault address can be matched to
+ * the allocation and the code that freed it. Frames are offsets into this
+ * library.
+ */
+static void pvr_bo_pds_log(struct pvr_device *device,
+                           const struct pvr_bo *bo,
+                           const char *what)
+{
+   static int on = -1;
+   if (on < 0) {
+      char v[PROP_VALUE_MAX] = { 0 };
+      on = __system_property_get("debug.freepvr.pds_log", v) > 0 && v[0] == '1';
+   }
+   if (!on || !bo->vma || bo->vma->heap != device->heaps.pds_heap)
+      return;
+   struct pvr_pds_bt bt = { .n = 0 };
+   _Unwind_Backtrace(pvr_pds_bt_step, &bt);
+   Dl_info info = { 0 };
+   dladdr((void *)pvr_bo_pds_log, &info);
+   const uintptr_t base = (uintptr_t)info.dli_fbase;
+   char frames[160] = { 0 };
+   size_t len = 0;
+   for (unsigned i = 1; i < bt.n && len < sizeof(frames); i++)
+      len += snprintf(frames + len, sizeof(frames) - len, " %" PRIxPTR,
+                      bt.pc[i] - base);
+   __android_log_print(ANDROID_LOG_INFO, "FreePVRPds",
+                       "%s 0x%" PRIx64 " size 0x%" PRIx64 " bt%s", what,
+                       bo->vma->dev_addr.addr, bo->vma->size, frames);
+}
+#else
+#define pvr_bo_pds_log(d, b, w) ((void)0)
+#endif
+
 VkResult pvr_bo_alloc(struct pvr_device *device,
                       struct pvr_winsys_heap *heap,
                       uint64_t size,
@@ -399,6 +453,7 @@ VkResult pvr_bo_alloc(struct pvr_device *device,
 
    pvr_bo_store_insert(device->bo_store, pvr_bo);
    PVR_DIAG_ALLOC_ADD(pvr_bo, size);
+   pvr_bo_pds_log(device, pvr_bo, "alloc");
    *pvr_bo_out = pvr_bo;
 
    return VK_SUCCESS;
@@ -497,6 +552,7 @@ static void pvr_bo_destroy_now(struct pvr_device *device, struct pvr_bo *pvr_bo)
 #endif /* defined(HAVE_VALGRIND) */
 
    PVR_DIAG_ALLOC_SUB(pvr_bo);
+   pvr_bo_pds_log(device, pvr_bo, "free");
    pvr_bo_store_remove(device->bo_store, pvr_bo);
 
    device->ws->ops->vma_unmap(pvr_bo->vma);
@@ -877,8 +933,11 @@ VkResult pvr_bo_suballoc(struct pvr_suballocator *allocator,
       const uint64_t aligned_offset =
          ALIGN_POT((uint64_t)allocator->next_offset, (uint64_t)align);
 
-      if (aligned_offset <= allocator->bo->bo->size &&
-          aligned_size64 <= allocator->bo->bo->size - aligned_offset &&
+      const uint64_t usable =
+         allocator->bo->bo->size - MIN2((uint64_t)allocator->tail_reserve,
+                                        allocator->bo->bo->size);
+      if (aligned_offset <= usable &&
+          aligned_size64 <= usable - aligned_offset &&
           aligned_offset + aligned_size64 <= UINT32_MAX) {
          suballoc_bo->allocator = allocator;
          suballoc_bo->bo = pvr_bo_get_ref(allocator->bo);
@@ -908,7 +967,8 @@ VkResult pvr_bo_suballoc(struct pvr_suballocator *allocator,
 
    alloc_size64 = MAX2(aligned_size64,
                        ALIGN_POT((uint64_t)allocator->default_size,
-                                 (uint64_t)align));
+                                 (uint64_t)align)) +
+                  allocator->tail_reserve;
 
    allocator->bo =
       pvr_bo_suballocator_pop_cached_locked(allocator, alloc_size64, align);

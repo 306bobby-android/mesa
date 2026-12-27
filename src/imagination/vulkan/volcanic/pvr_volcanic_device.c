@@ -1221,6 +1221,11 @@ VkResult PVR_PER_ARCH(create_device)(struct pvr_physical_device *pdevice,
                             device->heaps.pds_indirect_heap,
                             device,
                             PVR_VOLCANIC_SUBALLOCATOR_SIZE);
+   /* The PDS fetches past the end of a program; one flush against the end
+    * of a BO faulted on the unmapped next page (PDSRW, 3D lockup).
+    */
+   device->suballoc_pds.tail_reserve = 4096U;
+   device->suballoc_pds_indirect.tail_reserve = 4096U;
    pvr_bo_suballocator_init(&device->suballoc_texture_state,
                             device->heaps.texture_state_heap,
                             device,
