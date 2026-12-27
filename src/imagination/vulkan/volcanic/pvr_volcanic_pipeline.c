@@ -39,6 +39,10 @@
 #include "util/blob.h"
 #include "util/mesa-blake3.h"
 #include "util/os_time.h"
+#include "util/u_debug.h"
+#ifdef __ANDROID__
+#include <sys/system_properties.h>
+#endif
 #include "util/ralloc.h"
 #include "vk_blend.h"
 #include "util/u_math.h"
@@ -7692,12 +7696,31 @@ pvr_volcanic_save_draw_pre_pp(const nir_shader *nir,
    return clone;
 }
 
+/* Alternate schedules are compiled in full and the best kept. Past this much
+ * compile time the alternates cost more as an in-game stall than they win.
+ */
+static bool pvr_volcanic_alt_compile_over_budget(int64_t start_ns)
+{
+   static int64_t budget_ns = -1;
+   if (budget_ns < 0) {
+      budget_ns = (int64_t)debug_get_num_option("PVR_VOLCANIC_ALT_COMPILE_BUDGET_MS",
+                                                250) * 1000000LL;
+#ifdef __ANDROID__
+      char v[PROP_VALUE_MAX] = { 0 };
+      if (__system_property_get("debug.freepvr.alt_compile_ms", v) > 0)
+         budget_ns = (int64_t)strtol(v, NULL, 10) * 1000000LL;
+#endif
+   }
+   return budget_ns > 0 && os_time_get_nano() - start_ns > budget_ns;
+}
+
 static pco_shader *
 pvr_volcanic_compile_smp_war_gated(pco_ctx *ctx,
                                    nir_shader *nir,
                                    const pco_data *data,
                                    void *mem_ctx)
 {
+   const int64_t start_ns = os_time_get_nano();
    pco_data pin_data = *data;
    pin_data.volcanic.disable_smp_war_pin = false;
    pin_data.volcanic.smp_war_pin_applied = false;
@@ -7709,6 +7732,9 @@ pvr_volcanic_compile_smp_war_gated(pco_ctx *ctx,
 
    if (nir->info.internal ||
        !pco_shader_data(shader)->volcanic.smp_war_pin_applied)
+      return shader;
+   if (pco_shader_encode_status(shader) == PCO_ENCODE_STATUS_OK &&
+       pvr_volcanic_alt_compile_over_budget(start_ns))
       return shader;
 
    const pco_data *sdata = pco_shader_data(shader);
@@ -7743,6 +7769,7 @@ pvr_volcanic_compile_sample_gated(pco_ctx *ctx,
                                   const pco_data *data,
                                   void *mem_ctx)
 {
+   const int64_t start_ns = os_time_get_nano();
    pco_data batched_data = *data;
    batched_data.volcanic.disable_sample_schedule = false;
    batched_data.volcanic.sample_schedule_applied = false;
@@ -7753,6 +7780,9 @@ pvr_volcanic_compile_sample_gated(pco_ctx *ctx,
 
    if (nir->info.internal ||
        !pco_shader_data(shader)->volcanic.sample_schedule_applied)
+      return shader;
+   if (pco_shader_encode_status(shader) == PCO_ENCODE_STATUS_OK &&
+       pvr_volcanic_alt_compile_over_budget(start_ns))
       return shader;
 
    const bool batched_ok =
