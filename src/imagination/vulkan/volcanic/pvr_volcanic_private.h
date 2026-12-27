@@ -2371,6 +2371,8 @@ bool pvr_volcanic_try_gpu_bptc_i2i(
    struct pvr_image *src_img,
    struct pvr_image *dst_img,
    const VkImageCopy2 *region);
+/* PVR_DIAG_CI_* bits for the last declined try_gpu_*_i2i on this thread. */
+extern _Thread_local uint32_t pvr_volcanic_i2i_rej;
 bool pvr_volcanic_try_gpu_twiddle_i2i(
    struct pvr_volcanic_cmd_buffer *cmd_buffer,
    struct pvr_image *src_img,

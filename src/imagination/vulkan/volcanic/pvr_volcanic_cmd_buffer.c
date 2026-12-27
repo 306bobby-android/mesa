@@ -8997,7 +8997,7 @@ pvr_volcanic_ci_cpu_class(struct pvr_device *device,
       m |= PVR_DIAG_CI_SUBDWORD;
    if (src->vma->bo == dst->vma->bo)
       m |= PVR_DIAG_CI_SAME_BO;
-   return m;
+   return m | pvr_volcanic_i2i_rej;
 }
 
 static uint32_t pvr_volcanic_dce_topology(VkPrimitiveTopology topology)

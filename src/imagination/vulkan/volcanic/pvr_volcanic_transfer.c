@@ -3402,6 +3402,14 @@ static inline void b2i_rej_set(uint64_t *rej_mask_out, uint64_t bits)
       *rej_mask_out |= bits;
 }
 
+_Thread_local uint32_t pvr_volcanic_i2i_rej;
+
+static inline bool i2i_rej(uint32_t bit)
+{
+   pvr_volcanic_i2i_rej |= bit;
+   return false;
+}
+
 static bool pvr_volcanic_twiddle_surface_info_init(
    const struct pvr_image *img,
    const VkImageSubresourceLayers *sub,
@@ -4294,15 +4302,16 @@ bool pvr_volcanic_try_gpu_bptc_i2i(
    const VkImageCopy2 *r)
 {
    struct pvr_device *device = cmd_buffer->device;
+   pvr_volcanic_i2i_rej = 0U;
    if (!src_img || !dst_img || r->srcOffset.z != 0)
-      return false;
+      return i2i_rej(PVR_DIAG_CI_TW_DEPTH);
 
    struct pvr_volcanic_bptc_decode_constants pc;
    uint32_t layers;
    if (!pvr_volcanic_bptc_decode_dst_init(device, dst_img, &r->dstSubresource,
                                           r->dstOffset, r->extent,
                                           &pc, &layers, NULL))
-      return false;
+      return i2i_rej(PVR_DIAG_CI_BPTC_DST_INIT);
 
    /* The extent is in source texels, so only take sources with 4x4 blocks. */
    struct pvr_volcanic_twiddle_surface_info s;
@@ -4311,14 +4320,14 @@ bool pvr_volcanic_try_gpu_bptc_i2i(
        s.bytes != 16U || s.bw != 4U || s.bh != 4U ||
        r->srcOffset.x < 0 || r->srcOffset.y < 0 ||
        (r->srcOffset.x & 3) != 0 || (r->srcOffset.y & 3) != 0)
-      return false;
+      return i2i_rej(PVR_DIAG_CI_BPTC_SRC_FMT);
 
    const uint32_t sx = (uint32_t)r->srcOffset.x / 4U;
    const uint32_t sy = (uint32_t)r->srcOffset.y / 4U;
    layers = MIN2(layers, s.layers);
    if (sx > s.mip_blk_w || pc.blocks_w > s.mip_blk_w - sx ||
        sy > s.mip_blk_h || pc.blocks_h > s.mip_blk_h - sy)
-      return false;
+      return i2i_rej(PVR_DIAG_CI_BPTC_BOUNDS);
 
    /* The shader computes 32-bit offsets from src_va. */
    const uint64_t src_size =
@@ -4329,11 +4338,11 @@ bool pvr_volcanic_try_gpu_bptc_i2i(
        (uint64_t)(layers - 1U) * s.layer_pitch + src_size > UINT32_MAX ||
        src_size > s.span_bytes - (uint64_t)(s.layers - 1U) * s.layer_pitch ||
        src_img->vma->bo == dst_img->bptc_shadow_bo->bo)
-      return false;
+      return i2i_rej(PVR_DIAG_CI_BPTC_ADDR);
 
    if (!pvr_volcanic_ensure_bptc_decode(device,
                                         pvr_volcanic_bptc_is_bc6h(dst_img)))
-      return false;
+      return i2i_rej(PVR_DIAG_CI_BPTC_NO_PIPE);
 
    /* As for uploads, nothing below can fail and a rejected copy of the blocks
     * records nothing.
@@ -4908,15 +4917,18 @@ bool pvr_volcanic_try_gpu_twiddle_i2i(
    const VkImageCopy2 *r)
 {
    struct pvr_device *device = cmd_buffer->device;
+   pvr_volcanic_i2i_rej = 0U;
    if (!src_img || !dst_img || r->extent.depth != 1U ||
        r->srcOffset.z != 0 || r->dstOffset.z != 0)
-      return false;
+      return i2i_rej(PVR_DIAG_CI_TW_DEPTH);
 
    struct pvr_volcanic_twiddle_surface_info s, d;
-   if (!pvr_volcanic_twiddle_surface_info_init(src_img, &r->srcSubresource, true, &s, NULL) ||
-       !pvr_volcanic_twiddle_surface_info_init(dst_img, &r->dstSubresource, true, &d, NULL) ||
-       s.bytes != d.bytes || s.bw != d.bw || s.bh != d.bh)
-      return false;
+   if (!pvr_volcanic_twiddle_surface_info_init(src_img, &r->srcSubresource, true, &s, NULL))
+      return i2i_rej(PVR_DIAG_CI_TW_SURF_SRC);
+   if (!pvr_volcanic_twiddle_surface_info_init(dst_img, &r->dstSubresource, true, &d, NULL))
+      return i2i_rej(PVR_DIAG_CI_TW_SURF_DST);
+   if (s.bytes != d.bytes || s.bw != d.bw || s.bh != d.bh)
+      return i2i_rej(PVR_DIAG_CI_TW_FMT);
 
    if (r->srcOffset.x < 0 || r->srcOffset.y < 0 ||
        r->dstOffset.x < 0 || r->dstOffset.y < 0 ||
@@ -4924,7 +4936,7 @@ bool pvr_volcanic_try_gpu_twiddle_i2i(
        (r->srcOffset.y % (int32_t)s.bh) != 0 ||
        (r->dstOffset.x % (int32_t)d.bw) != 0 ||
        (r->dstOffset.y % (int32_t)d.bh) != 0)
-      return false;
+      return i2i_rej(PVR_DIAG_CI_TW_ALIGN);
 
    const uint32_t sx = (uint32_t)r->srcOffset.x / s.bw;
    const uint32_t sy = (uint32_t)r->srcOffset.y / s.bh;
@@ -4940,7 +4952,7 @@ bool pvr_volcanic_try_gpu_twiddle_i2i(
        dy > d.mip_blk_h || h > d.mip_blk_h - dy ||
        s.row_pitch > UINT32_MAX || d.row_pitch > UINT32_MAX ||
        s.layer_pitch > UINT32_MAX || d.layer_pitch > UINT32_MAX)
-      return false;
+      return i2i_rej(PVR_DIAG_CI_TW_BOUNDS);
 
    if (s.bytes < 4U) {
       return pvr_volcanic_dispatch_subdword_twiddle_copy(
@@ -4959,10 +4971,10 @@ bool pvr_volcanic_try_gpu_twiddle_i2i(
    if (src_img->vma->bo == dst_img->vma->bo &&
        pvr_volcanic_xfer_ranges_overlap(s.base_bo_offset, s.span_bytes,
                                    d.base_bo_offset, d.span_bytes))
-      return false;
+      return i2i_rej(PVR_DIAG_CI_TW_OVERLAP);
 
    if (!pvr_volcanic_ensure_gpu_comp_xfer(device))
-      return false;
+      return i2i_rej(PVR_DIAG_CI_TW_NO_COMP);
 
    const bool vec2x2 = pvr_volcanic_twiddle_can_vec2x2(
       s.base_va, d.base_va,

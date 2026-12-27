@@ -152,8 +152,22 @@ enum pvr_diag_ci_bit {
    PVR_DIAG_CI_SIZE_MISMATCH = 1U << 11,
    PVR_DIAG_CI_SUBDWORD      = 1U << 12,
    PVR_DIAG_CI_SAME_BO       = 1U << 13,
+   /* First check that declined the GPU copy. */
+   PVR_DIAG_CI_TW_SURF_SRC   = 1U << 14,
+   PVR_DIAG_CI_TW_SURF_DST   = 1U << 15,
+   PVR_DIAG_CI_TW_FMT        = 1U << 16,
+   PVR_DIAG_CI_TW_ALIGN      = 1U << 17,
+   PVR_DIAG_CI_TW_BOUNDS     = 1U << 18,
+   PVR_DIAG_CI_TW_OVERLAP    = 1U << 19,
+   PVR_DIAG_CI_TW_NO_COMP    = 1U << 20,
+   PVR_DIAG_CI_BPTC_DST_INIT = 1U << 21,
+   PVR_DIAG_CI_BPTC_SRC_FMT  = 1U << 22,
+   PVR_DIAG_CI_BPTC_BOUNDS   = 1U << 23,
+   PVR_DIAG_CI_BPTC_ADDR     = 1U << 24,
+   PVR_DIAG_CI_BPTC_NO_PIPE  = 1U << 25,
+   PVR_DIAG_CI_TW_DEPTH      = 1U << 26,
 };
-#define PVR_DIAG_CI_BITS 14U
+#define PVR_DIAG_CI_BITS 27U
 
 enum pvr_diag_b2i_rej_bit {
    /* Top-level gates in pvr_volcanic_cmd_copy_buffer_image(). */
