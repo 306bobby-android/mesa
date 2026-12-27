@@ -5168,6 +5168,10 @@ static VkResult pvr_volcanic_submit_graphics_sub_cmd(
    const bool wait_frag_in_geom = effective_geom_wait_frag ||
                                   sub_cmd->writes_external_bo ||
                                   !geom_overlap_ok;
+   PVR_DIAG_GEO_WAIT_ADD(1U | (effective_geom_wait_frag ? 2U : 0U) |
+                         (sub_cmd->writes_external_bo ? 4U : 0U) |
+                         (!geom_overlap_ok ? 8U : 0U) |
+                         (sub_cmd->geom_wait_frag && !effective_geom_wait_frag ? 16U : 0U));
    const bool elide_in_frag_wait =
       device->ws->features.volcanic_direct_kmd_info &&
       queue->volcanic_wait_sync_is_frag_only &&

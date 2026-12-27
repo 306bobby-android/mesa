@@ -381,6 +381,9 @@ void
 pvr_volcanic_diag_telemetry_tess_ovf(uint64_t patches, uint64_t max_level);
 void pvr_volcanic_diag_telemetry_spec_tess(bool ovf, bool replay, bool drop);
 void pvr_volcanic_diag_telemetry_ci_cpu(uint32_t mask);
+/* Geometry kick waits: [kicks, geom_wait_frag, external write, no overlap, deferred]. */
+#define PVR_DIAG_GEO_WAIT_BITS 5U
+void pvr_volcanic_diag_telemetry_geo_wait(uint32_t mask);
 void pvr_volcanic_diag_telemetry_spec_tess_obs(uint32_t vpp_x16,
                                                uint32_t ipp_x16);
 void
@@ -530,6 +533,12 @@ pvr_diag_fence_wait_suppress_guard_cleanup(
          pvr_volcanic_diag_telemetry_ci_cpu((_mask)); \
    } while (0)
 
+#define PVR_DIAG_GEO_WAIT_ADD(_mask) \
+   do { \
+      if (pvr_volcanic_diag_telemetry_is_enabled()) \
+         pvr_volcanic_diag_telemetry_geo_wait((_mask)); \
+   } while (0)
+
 #define PVR_DIAG_SPEC_TESS_OBS(_vpp, _ipp) \
    do { \
       if (pvr_volcanic_diag_telemetry_is_enabled()) \
@@ -676,6 +685,7 @@ pvr_diag_fence_wait_suppress_guard_cleanup(
 #define PVR_DIAG_B2I_REJ_ADD(_mask) ((void)(_mask))
 #define PVR_DIAG_IND_TESS_OVF_ADD(_patches, _lvl) \
    ((void)(_patches), (void)(_lvl))
+#define PVR_DIAG_GEO_WAIT_ADD(_mask) ((void)(_mask))
 #define PVR_DIAG_SPEC_TESS_ADD(_ovf, _replay, _drop) \
    ((void)(_ovf), (void)(_replay), (void)(_drop))
 #define PVR_DIAG_SPEC_TESS_OBS(_vpp, _ipp) ((void)(_vpp), (void)(_ipp))

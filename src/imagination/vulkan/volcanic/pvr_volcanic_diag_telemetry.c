@@ -102,6 +102,7 @@ struct pvr_diag_state {
    _Atomic uint64_t tess_ovf_reg_draws;
    _Atomic uint64_t ci_cpu[PVR_DIAG_CI_BITS];
    _Atomic uint64_t spec_tess_guards;
+   _Atomic uint64_t geo_wait[PVR_DIAG_GEO_WAIT_BITS];
    _Atomic uint64_t spec_tess_ovf;
    _Atomic uint64_t spec_tess_replays;
    _Atomic uint64_t spec_tess_drops;
@@ -475,7 +476,7 @@ static int pvr_diag_format_sample(char *line, size_t line_size, uint64_t now_ns)
       compile_stall_json[0] = '\0';
    }
 
-   char spec_tess_json[384];
+   char spec_tess_json[768];
    snprintf(spec_tess_json, sizeof(spec_tess_json),
             ",\"spec_tess\":{\"guards\":%" PRIu64 ",\"ovf\":%" PRIu64
             ",\"replays\":%" PRIu64 ",\"drops\":%" PRIu64
@@ -494,6 +495,13 @@ static int pvr_diag_format_sample(char *line, size_t line_size, uint64_t now_ns)
       sl += snprintf(spec_tess_json + sl, sizeof(spec_tess_json) - sl, "%s%" PRIu64,
                      b ? "," : "",
                      atomic_load_explicit(&g_diag.ci_cpu[b], memory_order_relaxed));
+   }
+   if (sl < sizeof(spec_tess_json))
+      sl += snprintf(spec_tess_json + sl, sizeof(spec_tess_json) - sl, "],\"geo_wait\":[");
+   for (uint32_t b = 0U; b < PVR_DIAG_GEO_WAIT_BITS && sl < sizeof(spec_tess_json); b++) {
+      sl += snprintf(spec_tess_json + sl, sizeof(spec_tess_json) - sl, "%s%" PRIu64,
+                     b ? "," : "",
+                     atomic_load_explicit(&g_diag.geo_wait[b], memory_order_relaxed));
    }
    if (sl < sizeof(spec_tess_json))
       snprintf(spec_tess_json + sl, sizeof(spec_tess_json) - sl, "]");
@@ -890,6 +898,14 @@ pvr_volcanic_diag_telemetry_tess_ovf_expand(uint64_t tot_v,
    }
 }
 
+void pvr_volcanic_diag_telemetry_geo_wait(uint32_t mask)
+{
+   for (uint32_t b = 0U; b < PVR_DIAG_GEO_WAIT_BITS; b++) {
+      if (mask & (1U << b))
+         atomic_fetch_add_explicit(&g_diag.geo_wait[b], 1U, memory_order_relaxed);
+   }
+}
+
 void
 pvr_volcanic_diag_telemetry_spec_tess(bool ovf, bool replay, bool drop)
 {
@@ -1164,6 +1180,10 @@ struct pvr_kick_prof {
    uint32_t last_job_num;
 
    uint64_t engine_end_ns[PVR_KICK_ENGINE_COUNT];
+   /* Fragment engine idle time, by what the next fragment kick waited on:
+    * [submit by the host, geometry, compute].
+    */
+   uint64_t frag_idle_ns[3];
    uint32_t untimed_engines;
 
    volatile uint32_t *reset_status[PVR_KICK_CTX_COUNT];
@@ -1492,6 +1512,19 @@ static void pvr_kick_prof_drain(struct pvr_kick_prof *prof)
       u_foreach_bit (e, rec->info.deps | engines)
          start_ns = MAX2(start_ns, prof->engine_end_ns[e]);
 
+      const uint64_t frag_prev = prof->engine_end_ns[PVR_KICK_ENGINE_FRAG];
+      if ((engines & PVR_KICK_DEP(FRAG)) && frag_prev != 0U && end_ns != 0U &&
+          start_ns > frag_prev) {
+         /* Idle until the host submitted, then idle on whatever ended last. */
+         const uint64_t host_end = MIN2(MAX2(rec->info.submit_ns, frag_prev), start_ns);
+         prof->frag_idle_ns[0] += host_end - frag_prev;
+         uint32_t why = 1U;
+         if ((rec->info.deps & PVR_KICK_DEP(COMP)) &&
+             prof->engine_end_ns[PVR_KICK_ENGINE_COMP] == start_ns)
+            why = 2U;
+         prof->frag_idle_ns[why] += start_ns - host_end;
+      }
+
       if (rec->info.kind != PVR_KICK_WAIT) {
          if (end_ns != 0U && !rec->unknown_start) {
             pvr_kick_prof_record(prof, rec, start_ns, end_ns);
@@ -1572,9 +1605,12 @@ static void pvr_kick_prof_emit(struct pvr_kick_prof *prof, uint64_t now_ns)
    if (kicks != 0U || prof->untimed != 0U) {
       pvr_kick_prof_log("q=%u win_ms=%" PRIu64 " kicks=%" PRIu64
                         " untimed=%" PRIu64 " pending=%u busy_ms=%.3f"
+                        " frag_idle_ms host=%.1f geom=%.1f comp=%.1f"
                         " resets=%u%s",
                         prof->id, (now_ns - prof->window_start_ns) / 1000000U,
                         kicks, prof->untimed, prof->count, prof->busy_ns / 1e6,
+                        prof->frag_idle_ns[0] / 1e6, prof->frag_idle_ns[1] / 1e6,
+                        prof->frag_idle_ns[2] / 1e6,
                         prof->resets,
                         prof->reset_status[PVR_KICK_CTX_RENDER] &&
                               prof->reset_status[PVR_KICK_CTX_COMPUTE]
@@ -1651,6 +1687,7 @@ static void pvr_kick_prof_emit(struct pvr_kick_prof *prof, uint64_t now_ns)
    prof->untimed = 0U;
    prof->resets = 0U;
    prof->busy_ns = 0U;
+   memset(prof->frag_idle_ns, 0, sizeof(prof->frag_idle_ns));
    prof->window_start_ns = now_ns;
 }
 
