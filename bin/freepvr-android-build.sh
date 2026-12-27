@@ -370,7 +370,7 @@ build_host_precomp() {
       src/compiler/clc/mesa_clc \
       src/compiler/spirv/vtn_bindgen2 \
       src/imagination/pco/uscgen/pco_clc \
-      src/imagination/pdsc/pdsc_precomp
+      src/imagination/pdsc/pdsc_precomp:executable
 
    PRECOMP_DIR="$precomp_build_dir"
 }
