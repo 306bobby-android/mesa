@@ -17512,6 +17512,27 @@ struct pvr_volcanic_indirect_draw {
    uint64_t tess_est_key;
 };
 
+/* Whether a later hardware draw would run ahead of an earlier draw that only
+ * gets expanded at submit time. Speculative tess draws are already in the
+ * control stream; with lazy guards they are never replayed either.
+ */
+static bool
+pvr_volcanic_sub_cmd_has_deferred_draws(const struct pvr_volcanic_sub_cmd *sub_cmd)
+{
+   if (!sub_cmd->indirect_draws.size)
+      return false;
+   if (!pvr_volcanic_tess_lazy_guard())
+      return true;
+   util_dynarray_foreach (&sub_cmd->indirect_draws,
+                          const struct pvr_volcanic_indirect_draw,
+                          draw) {
+      if (draw->op != PVR_VOLCANIC_DRAW_TESS || !draw->spec_hw_ind ||
+          draw->xfb_active)
+         return true;
+   }
+   return false;
+}
+
 /* Events and CPU-expanded draws can interrupt both kinds of render pass.
  * Resume from the attachment contents left by the preceding graphics job.
  */
@@ -19831,7 +19852,7 @@ pvr_volcanic_try_hw_non_indexed_indirect(struct pvr_volcanic_cmd_buffer *cmd,
             pvr_volcanic_diag_set_ind_reason(rsn_out, PVR_DIAG_IND_BARRIER);
             return false;
          }
-         if (s->indirect_draws.size || s->has_xfb_writes) {
+         if (pvr_volcanic_sub_cmd_has_deferred_draws(s) || s->has_xfb_writes) {
             pvr_volcanic_diag_set_ind_reason(rsn_out, PVR_DIAG_IND_ORDER);
             return false;
          }
@@ -19846,7 +19867,7 @@ pvr_volcanic_try_hw_non_indexed_indirect(struct pvr_volcanic_cmd_buffer *cmd,
          pvr_volcanic_diag_set_ind_reason(rsn_out, PVR_DIAG_IND_BARRIER);
          return false;
       }
-      if (s->indirect_draws.size || s->has_xfb_writes) {
+      if (pvr_volcanic_sub_cmd_has_deferred_draws(s) || s->has_xfb_writes) {
          pvr_volcanic_diag_set_ind_reason(rsn_out, PVR_DIAG_IND_ORDER);
          return false;
       }
@@ -19970,7 +19991,7 @@ pvr_volcanic_try_hw_indexed_indirect(struct pvr_volcanic_cmd_buffer *cmd,
             pvr_volcanic_diag_set_ind_reason(rsn_out, PVR_DIAG_IND_BARRIER);
             return false;
          }
-         if (s->indirect_draws.size || s->has_xfb_writes) {
+         if (pvr_volcanic_sub_cmd_has_deferred_draws(s) || s->has_xfb_writes) {
             pvr_volcanic_diag_set_ind_reason(rsn_out, PVR_DIAG_IND_ORDER);
             return false;
          }
@@ -19985,7 +20006,7 @@ pvr_volcanic_try_hw_indexed_indirect(struct pvr_volcanic_cmd_buffer *cmd,
          pvr_volcanic_diag_set_ind_reason(rsn_out, PVR_DIAG_IND_BARRIER);
          return false;
       }
-      if (s->indirect_draws.size || s->has_xfb_writes) {
+      if (pvr_volcanic_sub_cmd_has_deferred_draws(s) || s->has_xfb_writes) {
          pvr_volcanic_diag_set_ind_reason(rsn_out, PVR_DIAG_IND_ORDER);
          return false;
       }
