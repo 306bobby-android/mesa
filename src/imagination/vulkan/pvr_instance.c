@@ -31,7 +31,11 @@
 #include "pvr_entrypoints.h"
 #include "pvr_macros.h"
 #include "pvr_physical_device.h"
+#include "util/mesa-blake3.h"
 #include "pvr_winsys.h"
+#ifdef __ANDROID__
+#include <sys/system_properties.h>
+#endif
 #include "pvr_wsi.h"
 #include "volcanic/pvr_volcanic_diag_telemetry.h"
 
@@ -338,6 +342,17 @@ pvr_get_driver_build_sha(struct pvr_instance *instance)
 
    STATIC_ASSERT(sizeof(instance->driver_build_sha) == BLAKE3_KEY_LEN);
    copy_build_id_to_sha1(instance->driver_build_sha, note);
+
+#ifdef __ANDROID__
+   /* Development only: keeps the shader caches across rebuilds that don't
+    * change generated code. Stale binaries if the compiler did change.
+    */
+   char cache_id[PROP_VALUE_MAX] = { 0 };
+   if (__system_property_get("debug.freepvr.cache_id", cache_id) > 0) {
+      _mesa_blake3_compute(cache_id, strlen(cache_id),
+                           instance->driver_build_sha);
+   }
+#endif
 
    return true;
 }
