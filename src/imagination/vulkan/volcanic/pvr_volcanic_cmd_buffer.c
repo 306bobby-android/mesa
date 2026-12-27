@@ -18983,7 +18983,16 @@ pvr_volcanic_record_tess_draw(struct pvr_volcanic_cmd_buffer *cmd,
        !can_spec_pre && !can_hw_ind_pre)
       tess_flags |= PVR_VOLCANIC_TESS_COUNT_ONLY_BIT;
    const uint32_t density = level ? level : 16U;
-   const uint64_t triangles = MIN2(patches, UINT32_MAX) * 2 * density * density;
+   uint64_t triangles = MIN2(patches, UINT32_MAX) * 2 * density * density;
+   /* Measured output beats the density guess, which is 256x too high for
+    * typical distance-scaled terrain patches and split every pass.
+    */
+   uint32_t est_vpp = 0U, est_ipp = 0U;
+   if (!level &&
+       pvr_volcanic_tess_est_get(cmd->device, (uintptr_t)pipe, &est_vpp, &est_ipp) &&
+       est_ipp) {
+      triangles = DIV_ROUND_UP(MIN2(patches, UINT32_MAX) * est_ipp * 3U, 16U * 3U * 2U);
+   }
    /* Bound parameter-buffer pressure on long overlapping draws. Only
     * interrupt passes whose live attachments can be stored and reloaded.
     */
