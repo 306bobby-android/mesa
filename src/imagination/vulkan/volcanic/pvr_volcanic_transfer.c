@@ -4306,24 +4306,40 @@ bool pvr_volcanic_try_gpu_bptc_i2i(
    if (!src_img || !dst_img || r->srcOffset.z != 0)
       return i2i_rej(PVR_DIAG_CI_TW_DEPTH);
 
-   struct pvr_volcanic_bptc_decode_constants pc;
-   uint32_t layers;
-   if (!pvr_volcanic_bptc_decode_dst_init(device, dst_img, &r->dstSubresource,
-                                          r->dstOffset, r->extent,
-                                          &pc, &layers, NULL))
-      return i2i_rej(PVR_DIAG_CI_BPTC_DST_INIT);
-
-   /* The extent is in source texels, so only take sources with 4x4 blocks. */
+   /* The extent is in source texels: 4x4 blocks, or one texel per block for a
+    * size-compatible uncompressed source.
+    */
    struct pvr_volcanic_twiddle_surface_info s;
    if (!pvr_volcanic_twiddle_surface_info_init(src_img, &r->srcSubresource,
                                                false, &s, NULL) ||
-       s.bytes != 16U || s.bw != 4U || s.bh != 4U ||
+       s.bytes != 16U || s.bw != s.bh || (s.bw != 4U && s.bw != 1U) ||
        r->srcOffset.x < 0 || r->srcOffset.y < 0 ||
-       (r->srcOffset.x & 3) != 0 || (r->srcOffset.y & 3) != 0)
+       (r->srcOffset.x % (int32_t)s.bw) != 0 || (r->srcOffset.y % (int32_t)s.bh) != 0)
       return i2i_rej(PVR_DIAG_CI_BPTC_SRC_FMT);
 
-   const uint32_t sx = (uint32_t)r->srcOffset.x / 4U;
-   const uint32_t sy = (uint32_t)r->srcOffset.y / 4U;
+   VkExtent3D dst_extent = r->extent;
+   if (s.bw == 1U) {
+      const VkExtent3D mip = vk_image_mip_level_extent(&dst_img->vk,
+                                                       r->dstSubresource.mipLevel);
+      if (r->dstOffset.x < 0 || r->dstOffset.y < 0 ||
+          (uint32_t)r->dstOffset.x > mip.width ||
+          (uint32_t)r->dstOffset.y > mip.height)
+         return i2i_rej(PVR_DIAG_CI_BPTC_DST_INIT);
+      dst_extent.width = (uint32_t)MIN2((uint64_t)r->extent.width * 4U,
+                                        mip.width - (uint32_t)r->dstOffset.x);
+      dst_extent.height = (uint32_t)MIN2((uint64_t)r->extent.height * 4U,
+                                         mip.height - (uint32_t)r->dstOffset.y);
+   }
+
+   struct pvr_volcanic_bptc_decode_constants pc;
+   uint32_t layers;
+   if (!pvr_volcanic_bptc_decode_dst_init(device, dst_img, &r->dstSubresource,
+                                          r->dstOffset, dst_extent,
+                                          &pc, &layers, NULL))
+      return i2i_rej(PVR_DIAG_CI_BPTC_DST_INIT);
+
+   const uint32_t sx = (uint32_t)r->srcOffset.x / s.bw;
+   const uint32_t sy = (uint32_t)r->srcOffset.y / s.bh;
    layers = MIN2(layers, s.layers);
    if (sx > s.mip_blk_w || pc.blocks_w > s.mip_blk_w - sx ||
        sy > s.mip_blk_h || pc.blocks_h > s.mip_blk_h - sy)
@@ -4927,7 +4943,10 @@ bool pvr_volcanic_try_gpu_twiddle_i2i(
       return i2i_rej(PVR_DIAG_CI_TW_SURF_SRC);
    if (!pvr_volcanic_twiddle_surface_info_init(dst_img, &r->dstSubresource, true, &d, NULL))
       return i2i_rej(PVR_DIAG_CI_TW_SURF_DST);
-   if (s.bytes != d.bytes || s.bw != d.bw || s.bh != d.bh)
+   /* Size-compatible copies (e.g. BC7 <-> RGBA32UI) are allowed: the shader
+    * moves whole elements, and the extent is in source texels.
+    */
+   if (s.bytes != d.bytes)
       return i2i_rej(PVR_DIAG_CI_TW_FMT);
 
    if (r->srcOffset.x < 0 || r->srcOffset.y < 0 ||
