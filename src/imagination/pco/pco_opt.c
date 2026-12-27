@@ -35,6 +35,83 @@ struct pco_opt_ctx {
    struct util_dynarray mods;
 };
 
+/* SSA users in program order, built once per function. Walking every later
+ * instruction per candidate was quadratic on big shaders.
+ */
+struct pco_ssa_users {
+   unsigned num_ssas;
+   unsigned *start; /* num_ssas + 1 offsets into instrs/pos */
+   pco_instr **instrs;
+   unsigned *pos;
+   unsigned *def_pos;
+};
+
+static bool pco_ssa_users_build(struct pco_ssa_users *u, pco_func *func,
+                                void *mem_ctx)
+{
+   const unsigned n = func->next_ssa;
+   unsigned *count = rzalloc_array_size(mem_ctx, sizeof(unsigned), n + 1U);
+   u->def_pos = ralloc_array_size(mem_ctx, sizeof(unsigned), MAX2(n, 1U));
+   memset(u->def_pos, 0xff, MAX2(n, 1U) * sizeof(unsigned));
+
+   unsigned total = 0;
+   pco_foreach_instr_in_func (instr, func) {
+      unsigned prev = ~0U;
+      pco_foreach_instr_src_ssa (psrc, instr) {
+         if (psrc->val >= n)
+            return false;
+         /* Each instr once per SSA; the walkers look at every source anyway. */
+         bool seen = psrc->val == prev;
+         for (pco_ref *q = instr->src; !seen && q < psrc; ++q)
+            seen = pco_ref_is_ssa(*q) && q->val == psrc->val;
+         if (seen)
+            continue;
+         prev = psrc->val;
+         count[psrc->val]++;
+         total++;
+      }
+   }
+
+   u->num_ssas = n;
+   u->start = ralloc_array_size(mem_ctx, sizeof(unsigned), n + 1U);
+   u->instrs = ralloc_array_size(mem_ctx, sizeof(pco_instr *), MAX2(total, 1U));
+   u->pos = ralloc_array_size(mem_ctx, sizeof(unsigned), MAX2(total, 1U));
+   unsigned acc = 0;
+   for (unsigned v = 0; v < n; ++v) {
+      u->start[v] = acc;
+      acc += count[v];
+      count[v] = u->start[v];
+   }
+   u->start[n] = acc;
+
+   unsigned pos = 0;
+   pco_foreach_instr_in_func (instr, func) {
+      pco_foreach_instr_dest_ssa (pdest, instr) {
+         if (pdest->val < n && u->def_pos[pdest->val] == ~0U)
+            u->def_pos[pdest->val] = pos;
+      }
+      pco_foreach_instr_src_ssa (psrc, instr) {
+         bool seen = false;
+         for (pco_ref *q = instr->src; !seen && q < psrc; ++q)
+            seen = pco_ref_is_ssa(*q) && q->val == psrc->val;
+         if (seen)
+            continue;
+         u->instrs[count[psrc->val]] = instr;
+         u->pos[count[psrc->val]] = pos;
+         count[psrc->val]++;
+      }
+      pos++;
+   }
+   return true;
+}
+
+#define pco_foreach_ssa_user_after(user, u, ssa)                              \
+   for (unsigned _i = (u)->start[ssa], _p = (u)->def_pos[ssa];                \
+        _i < (u)->start[(ssa) + 1]; ++_i)                                     \
+      for (pco_instr *user = (u)->pos[_i] > _p ? (u)->instrs[_i] : NULL; user; \
+           user = NULL)
+
+
 /**
  * \brief Prepares modifiers and their users for propagation.
  *
@@ -61,6 +138,8 @@ static inline bool pco_opt_prep_mods(pco_shader *shader,
     * and where modifiers might need to be applied on more than one source.
     */
    pco_foreach_func_in_shader (func, shader) {
+      struct pco_ssa_users users;
+      const bool indexed = pco_ssa_users_build(&users, func, ctx->mem_ctx);
       pco_foreach_instr_in_func_safe (mod, func) {
          /* Volcanic FOP.FADD/FMUL/FMAD have no hardware .flr input modifier,
           * whereas FOP.FMOV natively computes src2.flr. Keep PCO_OP_FFLR
@@ -71,7 +150,28 @@ static inline bool pco_opt_prep_mods(pco_shader *shader,
              (volcanic || mod->op != PCO_OP_FFLR))
             continue;
 
-         pco_foreach_instr_in_func_from (instr, mod) {
+         pco_instr *const *cands;
+         unsigned ncands, base;
+         struct util_dynarray all;
+         util_dynarray_init(&all, NULL);
+         const unsigned mod_ssa = mod->dest[0].val;
+         const bool use_idx = indexed && pco_ref_is_ssa(mod->dest[0]) &&
+                              mod_ssa < users.num_ssas;
+         if (use_idx) {
+            base = users.start[mod_ssa];
+            cands = &users.instrs[base];
+            ncands = users.start[mod_ssa + 1] - base;
+         } else {
+            pco_foreach_instr_in_func_from (it, mod)
+               util_dynarray_append(&all, it);
+            base = 0;
+            cands = all.data;
+            ncands = util_dynarray_num_elements(&all, pco_instr *);
+         }
+         for (unsigned k = 0; k < ncands; ++k) {
+            if (use_idx && users.pos[base + k] <= users.def_pos[mod_ssa])
+               continue;
+            pco_instr *instr = cands[k];
             if (instr->op != PCO_OP_FADD && instr->op != PCO_OP_FMUL)
                continue;
 
@@ -133,6 +233,8 @@ static inline bool pco_opt_prep_mods(pco_shader *shader,
 
             progress = true;
          }
+
+         util_dynarray_fini(&all);
 
          /* Rewrite the mod op to a mov. */
          pco_ref src = mod->src[0];
@@ -924,9 +1026,30 @@ static inline bool pco_opt_fwd_prop(pco_shader *shader)
  * \param[in] from Instruction to try and propagate from.
  * \return True if propagation was successful.
  */
-static inline bool try_prop_hw_comp(pco_ref src, pco_ref repl, pco_instr *from)
+static inline bool try_prop_hw_comp(pco_ref src, pco_ref repl, pco_instr *from,
+                                    const struct pco_ssa_users *u)
 {
    bool progress = false;
+
+   if (u && src.val < u->num_ssas) {
+      for (unsigned i = u->start[src.val]; i < u->start[src.val + 1]; ++i) {
+         if (u->pos[i] <= u->def_pos[src.val])
+            continue;
+         pco_foreach_instr_src_ssa (psrc, u->instrs[i]) {
+            if (psrc->val != src.val)
+               continue;
+            pco_ref _repl = repl;
+            if (psrc->flr)
+               _repl = pco_ref_flr(_repl);
+            else if (psrc->abs)
+               _repl = pco_ref_abs(_repl);
+            _repl.neg ^= psrc->neg;
+            *psrc = _repl;
+            progress = true;
+         }
+      }
+      return progress;
+   }
 
    pco_foreach_instr_in_func_from (instr, from) {
       pco_foreach_instr_src_ssa (psrc, instr) {
@@ -961,7 +1084,10 @@ static inline bool try_prop_hw_comp(pco_ref src, pco_ref repl, pco_instr *from)
 static inline bool pco_opt_prop_hw_comps(pco_shader *shader)
 {
    bool progress = false;
+   void *mem_ctx = ralloc_context(NULL);
    pco_foreach_func_in_shader (func, shader) {
+      struct pco_ssa_users users;
+      const bool indexed = pco_ssa_users_build(&users, func, mem_ctx);
       pco_foreach_instr_in_func_safe (instr, func) {
          if (instr->op != PCO_OP_COMP)
             continue;
@@ -980,11 +1106,12 @@ static inline bool pco_opt_prop_hw_comps(pco_shader *shader)
          repl = pco_ref_chans(repl, 1);
          repl = pco_ref_offset(repl, offset);
 
-         progress |= try_prop_hw_comp(dest, repl, instr);
+         progress |= try_prop_hw_comp(dest, repl, instr, indexed ? &users : NULL);
 
          pco_instr_delete(instr);
       }
    }
+   ralloc_free(mem_ctx);
 
    return progress;
 }
