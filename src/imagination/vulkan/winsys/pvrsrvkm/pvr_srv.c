@@ -21,6 +21,10 @@
  * SOFTWARE.
  */
 
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
+#include <inttypes.h>
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -323,17 +327,25 @@ static VkResult pvr_srv_memctx_init(struct pvr_srv_winsys *srv_ws)
    assert(heap_count > 0);
 
    for (uint32_t i = 0; i < heap_count; i++) {
+      pvr_dev_addr_t heap_base = PVR_DEV_ADDR_INVALID;
+      uint64_t heap_size = 0U;
       result = pvr_srv_get_heap_details(srv_ws->base.render_fd,
                                         srv_ws->abi,
                                         i,
                                         sizeof(heap_name),
                                         heap_name,
-                                        NULL,
-                                        NULL,
+                                        &heap_base,
+                                        &heap_size,
                                         NULL,
                                         NULL);
       if (result != VK_SUCCESS)
          goto err_pvr_srv_int_ctx_destroy;
+#ifdef __ANDROID__
+      /* MMU fault reports give only a device address. */
+      __android_log_print(ANDROID_LOG_INFO, "FreePVRHeap",
+                          "heap %u %s base 0x%" PRIx64 " size 0x%" PRIx64,
+                          i, heap_name, heap_base.addr, heap_size);
+#endif
 
 #define pvr_srv_heap_needs_init(heap_index, name1, name2) \
    ((heap_index) == -1 &&                                 \
