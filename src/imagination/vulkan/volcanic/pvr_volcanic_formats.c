@@ -26,6 +26,7 @@
 #define FLAGS_VTR_ (_V | _T | _R)
 #define FLAGS_VTRI (_V | _T | _R | _I)
 #define FLAGS__T_Z (_T | _Z)
+#define FLAGS__T_I (_T | _I)
 
 #define FORMAT_PBE(vk, tex_fmt, pbe_fmt, bind_)                            \
    [PIPE_FORMAT_##vk] = {                                     \
@@ -129,6 +130,9 @@ static const struct pvr_format pvr_volcanic_format_table[] = {
    FORMAT(R32G32_UINT,         U32U32,       VTRI), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
    FORMAT(R32G32_SINT,         S32S32,       VTRI), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
    FORMAT(R32G32_FLOAT,        F32F32,       VTRI), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
+   /* Only for 64-bit image atomics, which address texels directly. */
+   FORMAT(R64_UINT,            U32U32,       _T_I),
+   FORMAT(R64_SINT,            S32S32,       _T_I),
    FORMAT(R32G32B32_UINT,      U32U32U32,    VTR_), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
    FORMAT(R32G32B32_SINT,      S32S32S32,    VTR_), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
    FORMAT(R32G32B32_FLOAT,     F32F32F32,    VTR_), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */

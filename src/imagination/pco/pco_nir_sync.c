@@ -884,34 +884,73 @@ static bool lower_global_atomic_intrinsic(nir_builder *b,
       return false;
    }
 
-   nir_src *addr_src = &intrin->src[0];
-   nir_src *data_src = &intrin->src[1];
-   nir_src *data2_src;
-   if (is_swap)
-      data2_src = &intrin->src[2];
+   const bool is64 = intrin->def.bit_size == 64;
+   nir_def *addr = intrin->src[0].ssa;
+   nir_def *val = intrin->src[1].ssa;
+   nir_def *val2 = is_swap ? intrin->src[2].ssa : NULL;
 
    b->cursor = nir_before_instr(&intrin->instr);
 
-   nir_def *new_src = nir_pad_vector(b, addr_src->ssa, is_swap ? 4 : 3);
-   new_src = nir_vector_insert_imm(b, new_src, data_src->ssa, 2);
-   if (is_swap)
-      new_src = nir_vector_insert_imm(b, new_src, data2_src->ssa, 3);
+   nir_def *comps[6] = { nir_channel(b, addr, 0), nir_channel(b, addr, 1) };
+   unsigned n = 2;
+   if (is64) {
+      nir_def *d = nir_unpack_64_2x32(b, val);
+      comps[n++] = nir_channel(b, d, 0);
+      comps[n++] = nir_channel(b, d, 1);
+      if (is_swap) {
+         nir_def *d2 = nir_unpack_64_2x32(b, val2);
+         comps[n++] = nir_channel(b, d2, 0);
+         comps[n++] = nir_channel(b, d2, 1);
+      }
+   } else {
+      comps[n++] = val;
+      if (is_swap)
+         comps[n++] = val2;
+   }
 
    nir_intrinsic_instr *new_intrin = nir_intrinsic_instr_create(b->shader, op);
-   new_intrin->num_components = intrin->num_components;
+   new_intrin->num_components = is64 ? 2 : intrin->num_components;
    nir_def_init(&new_intrin->instr,
                 &new_intrin->def,
-                intrin->def.num_components,
-                intrin->def.bit_size);
-   new_intrin->src[0] = nir_src_for_ssa(new_src);
+                is64 ? 2 : intrin->def.num_components,
+                32);
+   new_intrin->src[0] = nir_src_for_ssa(nir_vec(b, comps, n));
    nir_intrinsic_set_access(new_intrin, nir_intrinsic_access(intrin));
    assert(nir_intrinsic_has_atomic_op(intrin));
    nir_intrinsic_set_atomic_op(new_intrin, nir_intrinsic_atomic_op(intrin));
 
    nir_builder_instr_insert(b, &new_intrin->instr);
-   nir_def_rewrite_uses(&intrin->def, &new_intrin->def);
+   nir_def *result = is64 ? nir_pack_64_2x32(b, &new_intrin->def)
+                          : &new_intrin->def;
+   nir_def_rewrite_uses(&intrin->def, result);
    nir_instr_remove(&intrin->instr);
 
+   return true;
+}
+
+/* Volcanic has DMA.ATOM64. Carry the operands as 32-bit pairs so the
+ * translator never sees a 64-bit register.
+ */
+static bool lower_ssbo_atomic64(nir_builder *b,
+                                nir_intrinsic_instr *intrin,
+                                UNUSED void *data)
+{
+   if ((intrin->intrinsic != nir_intrinsic_ssbo_atomic &&
+        intrin->intrinsic != nir_intrinsic_ssbo_atomic_swap) ||
+       intrin->def.bit_size != 64)
+      return false;
+
+   b->cursor = nir_before_instr(&intrin->instr);
+   nir_src_rewrite(&intrin->src[2], nir_unpack_64_2x32(b, intrin->src[2].ssa));
+   if (intrin->intrinsic == nir_intrinsic_ssbo_atomic_swap)
+      nir_src_rewrite(&intrin->src[3], nir_unpack_64_2x32(b, intrin->src[3].ssa));
+   intrin->num_components = 2;
+   intrin->def.num_components = 2;
+   intrin->def.bit_size = 32;
+
+   b->cursor = nir_after_instr(&intrin->instr);
+   nir_def *packed = nir_pack_64_2x32(b, &intrin->def);
+   nir_def_rewrite_uses_after(&intrin->def, packed);
    return true;
 }
 
@@ -941,6 +980,11 @@ bool pco_nir_lower_atomics(nir_shader *shader,
                                           lower_global_atomic_intrinsic,
                                           nir_metadata_control_flow,
                                           NULL);
+   if (is_volcanic)
+      progress |= nir_shader_intrinsics_pass(shader,
+                                             lower_ssbo_atomic64,
+                                             nir_metadata_control_flow,
+                                             NULL);
    /* Volcanic supports native DMA.ATOM32 compare-exchange for both address
     * forms. The per-instance mutex loop can lock up a CDM task there.
     */

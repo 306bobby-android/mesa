@@ -2515,7 +2515,8 @@ static pco_instr *trans_atomic_buffer(trans_ctx *tctx,
    const pco_common_data *common = &tctx->shader->data.common;
    const enum pco_atom_op atom_op = to_atom_op(nir_intrinsic_atomic_op(intr));
    const bool swap = atom_op == PCO_ATOM_OP_CMPXCHG;
-   assert(pco_ref_get_chans(dest) == 1);
+   const unsigned words = pco_ref_get_chans(dest);
+   assert(words == 1 || words == 2);
    if (pco_ref_get_bits(dest) != 32)
       UNREACHABLE("Unsupported buffer atomic width");
 
@@ -2542,8 +2543,22 @@ static pco_instr *trans_atomic_buffer(trans_ctx *tctx,
    unsigned set, binding;
    pco_unpack_desc(packed_desc, &set, &binding);
 
-   /* DMA.ATOM32 expects [address, swap, compare], in contrast to NIR. */
-   pco_ref comps[4] = { [2] = swap ? swap_src : data_src, [3] = data_src };
+   /* DMA.ATOM expects [address, swap, compare], in contrast to NIR. */
+   pco_ref comps[6];
+   pco_ref first = swap ? swap_src : data_src;
+   if (words == 1) {
+      comps[2] = first;
+      comps[3] = data_src;
+   } else {
+      for (unsigned w = 0; w < 2; ++w) {
+         comps[2 + w] = pco_ref_new_ssa32(tctx->func);
+         pco_comp(&tctx->b, comps[2 + w], first, pco_ref_val16(w));
+         if (swap) {
+            comps[4 + w] = pco_ref_new_ssa32(tctx->func);
+            pco_comp(&tctx->b, comps[4 + w], data_src, pco_ref_val16(w));
+         }
+      }
+   }
    if (is_in_memory_binding(common, set, binding, false)) {
       trans_in_memory_buffer_addr(tctx, set, binding, is_dynidx, elem,
                                   dynidx_elem, offset_src, comps);
@@ -2555,8 +2570,9 @@ static pco_instr *trans_atomic_buffer(trans_ctx *tctx,
                         offset_src, comps);
    }
 
-   pco_ref addr_data = pco_ref_new_ssa_addr_data(tctx->func, swap ? 2 : 1);
-   pco_vec(&tctx->b, addr_data, swap ? 4 : 3, comps);
+   const unsigned data_words = words * (swap ? 2 : 1);
+   pco_ref addr_data = pco_ref_new_ssa_addr_data(tctx->func, data_words);
+   pco_vec(&tctx->b, addr_data, 2 + data_words, comps);
    return pco_atomic(&tctx->b,
                      dest,
                      pco_ref_drc(PCO_DRC_0),
@@ -2575,26 +2591,32 @@ static pco_instr *trans_global_atomic_buffer(trans_ctx *tctx,
           (tctx->pco_ctx->dev_info &&
            tctx->pco_ctx->dev_info->ident.arch == PVR_DEVICE_ARCH_VOLCANIC));
 
-   ASSERTED unsigned chans = pco_ref_get_chans(dest);
+   unsigned words = pco_ref_get_chans(dest);
    unsigned bits = pco_ref_get_bits(dest);
 
-   assert(chans == 1);
+   assert(words == 1 || words == 2);
 
    switch (bits) {
    case 32:
       if (atom_op == PCO_ATOM_OP_CMPXCHG) {
-         /* Volcanic DMA.ATOM32 CMPXCHG reads [swap, compare] from data[0..1],
-          * whereas global_atomic_swap_pco packs [addr_lo, addr_hi, cmp, swap].
+         /* Volcanic DMA.ATOM CMPXCHG reads [swap, compare] from the data
+          * words, whereas global_atomic_swap_pco packs
+          * [addr_lo, addr_hi, cmp, swap].
           */
-         pco_ref comps[4];
-         for (unsigned c = 0; c < ARRAY_SIZE(comps); ++c)
+         pco_ref comps[6];
+         const unsigned n = 2 + 2 * words;
+         for (unsigned c = 0; c < n; ++c)
             comps[c] = pco_ref_new_ssa32(tctx->func);
          pco_comp(&tctx->b, comps[0], addr_data, pco_ref_val16(0));
          pco_comp(&tctx->b, comps[1], addr_data, pco_ref_val16(1));
-         pco_comp(&tctx->b, comps[2], addr_data, pco_ref_val16(3));
-         pco_comp(&tctx->b, comps[3], addr_data, pco_ref_val16(2));
-         pco_ref hw_addr_data = pco_ref_new_ssa_addr_data(tctx->func, 2);
-         pco_vec(&tctx->b, hw_addr_data, ARRAY_SIZE(comps), comps);
+         for (unsigned w = 0; w < words; ++w) {
+            pco_comp(&tctx->b, comps[2 + w], addr_data,
+                     pco_ref_val16(2 + words + w));
+            pco_comp(&tctx->b, comps[2 + words + w], addr_data,
+                     pco_ref_val16(2 + w));
+         }
+         pco_ref hw_addr_data = pco_ref_new_ssa_addr_data(tctx->func, 2 * words);
+         pco_vec(&tctx->b, hw_addr_data, n, comps);
          addr_data = hw_addr_data;
       }
       return pco_atomic(&tctx->b,

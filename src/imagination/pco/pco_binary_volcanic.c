@@ -4577,7 +4577,8 @@ static bool vemit_try_rename_w0_to_w1(struct vemit_ctx *vc)
 static bool vemit_dma(struct vemit_ctx *vc, struct pco_volcanic_dma d)
 {
    const bool batch = vemit_can_batch_load(vc, &d);
-   const bool atomic_d0 = d.op == PCO_VOLCANIC_DMA_ATOM32 && d.sf == 1U;
+   const bool atomic_d0 = (d.op == PCO_VOLCANIC_DMA_ATOM32 ||
+                           d.op == PCO_VOLCANIC_DMA_ATOM64) && d.sf == 1U;
    if ((batch || atomic_d0) && vc->optimize_waits && !d.fence_wait) {
       /* Let D0 wait on the producer chain via W1 instead of a W0 CTRL.NOP.
        * This only changes the incoming dependency: ATOM32 still self-waits
@@ -7863,8 +7864,9 @@ static unsigned vinstr_src_chans(const pco_instr *instr, unsigned idx)
       if (chans < 2U)
          chans = 2U;
    } else if (instr->op == PCO_OP_ATOMIC && idx == 1U) {
-      const unsigned min_chans =
-         pco_instr_get_atom_op(instr) == PCO_ATOM_OP_CMPXCHG ? 4U : 3U;
+      const unsigned words = pco_ref_get_chans(instr->dest[0]);
+      const unsigned min_chans = 2U + words *
+         (pco_instr_get_atom_op(instr) == PCO_ATOM_OP_CMPXCHG ? 2U : 1U);
       if (chans < min_chans)
          chans = min_chans;
    } else if (instr->op == PCO_OP_ST32 && idx == 0U && pco_ref_is_imm(instr->src[2])) {
@@ -13269,9 +13271,12 @@ imadd64_unfolded:
       const uint32_t cdm_csf =
          dev_info ? PVR_GET_FEATURE_VALUE(dev_info, cdm_control_stream_format, 5U)
                   : 5U;
+      const bool is64 = pco_ref_get_chans(instr->dest[0]) == 2U;
       uint16_t bytes = (aop == PCO_VOLCANIC_ATOM_CMPXCHG) ? 8U : 4U;
+      if (is64)
+         bytes *= 2U;
       struct pco_volcanic_dma at = {
-         .op = PCO_VOLCANIC_DMA_ATOM32,
+         .op = is64 ? PCO_VOLCANIC_DMA_ATOM64 : PCO_VOLCANIC_DMA_ATOM32,
          .atomop = aop,
          .cc = cc,
          /* Volcanic hardware forbids Wait-Fence (sf=4/5) on DMA.ATOM32: emit

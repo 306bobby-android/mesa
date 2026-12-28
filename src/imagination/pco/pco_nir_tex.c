@@ -2259,11 +2259,14 @@ lower_image(nir_builder *b, nir_intrinsic_instr *intr, void *cb_data)
       assert(util_format_is_pure_integer(format) ||
              atomic_op == nir_atomic_op_xchg);
 
-      assert(util_format_get_nr_components(format) == 1);
+      /* vkd3d-proton issues 64-bit atomics through R32G32_UINT views. */
+      const bool is64 = intr->def.bit_size == 64;
+      const unsigned texel_size = is64 ? 8U : sizeof(uint32_t);
+      assert(is64 || util_format_get_nr_components(format) == 1);
       assert(util_format_get_blockwidth(format) == 1);
       assert(util_format_get_blockheight(format) == 1);
       assert(util_format_get_blockdepth(format) == 1);
-      assert(util_format_get_blocksize(format) == sizeof(uint32_t));
+      assert(util_format_get_blocksize(format) == texel_size);
 
       if (image_dim == GLSL_SAMPLER_DIM_CUBE) {
          image_dim = GLSL_SAMPLER_DIM_2D;
@@ -2278,7 +2281,7 @@ lower_image(nir_builder *b, nir_intrinsic_instr *intr, void *cb_data)
       case GLSL_SAMPLER_DIM_1D: {
          twiddled_offset = nir_channel(b, coords, 0);
          twiddled_offset =
-            nir_imul_imm(b, twiddled_offset, util_format_get_blocksize(format));
+            nir_imul_imm(b, twiddled_offset, texel_size);
          if (is_array)
             array_index = nir_channel(b, coords, 1);
          break;
@@ -2333,7 +2336,7 @@ lower_image(nir_builder *b, nir_intrinsic_instr *intr, void *cb_data)
          data->common.uses.usclib = true;
 
          twiddled_offset =
-            nir_imul_imm(b, twiddled_offset, util_format_get_blocksize(format));
+            nir_imul_imm(b, twiddled_offset, texel_size);
 
          if (is_array)
             array_index = nir_channel(b, coords, 2);
@@ -2388,7 +2391,7 @@ lower_image(nir_builder *b, nir_intrinsic_instr *intr, void *cb_data)
          data->common.uses.usclib = true;
 
          twiddled_offset =
-            nir_imul_imm(b, twiddled_offset, util_format_get_blocksize(format));
+            nir_imul_imm(b, twiddled_offset, texel_size);
 
          break;
       }
@@ -2446,14 +2449,26 @@ lower_image(nir_builder *b, nir_intrinsic_instr *intr, void *cb_data)
          nir_def *compare = intr->src[3].ssa;
          nir_def *dma_data = intr->src[4].ssa;
 
-         nir_def *addr_data = nir_vec4(b, addr_lo, addr_hi, compare, dma_data);
+         nir_def *addr_data;
+         if (is64) {
+            nir_def *c = nir_unpack_64_2x32(b, compare);
+            nir_def *d = nir_unpack_64_2x32(b, dma_data);
+            nir_def *comps[6] = { addr_lo, addr_hi,
+                                  nir_channel(b, c, 0), nir_channel(b, c, 1),
+                                  nir_channel(b, d, 0), nir_channel(b, d, 1) };
+            addr_data = nir_vec(b, comps, 6);
+         } else {
+            addr_data = nir_vec4(b, addr_lo, addr_hi, compare, dma_data);
+         }
 
          nir_def *atomic_swap = nir_global_atomic_swap_pco(
             b,
-            intr->num_components,
+            is64 ? 2 : intr->num_components,
             addr_data,
             .access = access,
             .atomic_op = atomic_op);
+         if (is64)
+            atomic_swap = nir_pack_64_2x32(b, atomic_swap);
          nir_def_rewrite_uses(&intr->def, atomic_swap);
          nir_instr_remove(&intr->instr);
 
@@ -2465,14 +2480,23 @@ lower_image(nir_builder *b, nir_intrinsic_instr *intr, void *cb_data)
 
       nir_def *dma_data = intr->src[3].ssa;
 
-      nir_def *addr_data = nir_vec3(b, addr_lo, addr_hi, dma_data);
+      nir_def *addr_data;
+      if (is64) {
+         nir_def *d = nir_unpack_64_2x32(b, dma_data);
+         addr_data = nir_vec4(b, addr_lo, addr_hi,
+                              nir_channel(b, d, 0), nir_channel(b, d, 1));
+      } else {
+         addr_data = nir_vec3(b, addr_lo, addr_hi, dma_data);
+      }
 
       nir_def *atomic =
          nir_global_atomic_pco(b,
-                               intr->num_components,
+                               is64 ? 2 : intr->num_components,
                                addr_data,
                                .access = access,
                                .atomic_op = atomic_op);
+      if (is64)
+         atomic = nir_pack_64_2x32(b, atomic);
       nir_def_rewrite_uses(&intr->def, atomic);
       nir_instr_remove(&intr->instr);
 
