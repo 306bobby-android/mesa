@@ -11589,6 +11589,7 @@ pvr_volcanic_build_bgnd_load_usc(unsigned bytes,
 static void
 pvr_volcanic_bgnd_load_prepare_image(const struct pvr_image_view *iview,
                                      uint32_t view_index,
+                                     uint32_t layers,
                                      uint64_t img_words[4],
                                      unsigned *out_bytes,
                                      enum pvr_pbe_accum_format *out_accum_fmt,
@@ -11606,6 +11607,17 @@ pvr_volcanic_bgnd_load_prepare_image(const struct pvr_image_view *iview,
       const uint64_t offset = (uint64_t)view_index * img->planes[0].layer_size;
       assert((img_words[1] & BITFIELD64_MASK(45)) + offset <= BITFIELD64_MASK(45));
       img_words[1] += offset;
+   }
+   if (layers > 1U && img->memlayout == PVR_MEMLAYOUT_TWIDDLED) {
+      /* The load program indexes the layers as a 2D array, cube views too. */
+      pvr_cmd_struct(TEXSTATE_IMAGE_WORD0) word0 =
+         pvr_csb_unpack(img_words, TEXSTATE_IMAGE_WORD0);
+      word0.textype = VOLCANIC_TEXSTATE_TEXTYPE_2D;
+      pvr_cmd_pack(TEXSTATE_IMAGE_WORD0)(img_words, &word0);
+      pvr_cmd_struct(TEXSTATE_IMAGE_WORD1) word1 =
+         pvr_csb_unpack(img_words + 1, TEXSTATE_IMAGE_WORD1);
+      word1.depth = layers - 1U;
+      pvr_cmd_pack(TEXSTATE_IMAGE_WORD1)(img_words + 1, &word1);
    }
    const unsigned bytes = vk_format_get_blocksize(iview->vk.format);
    const enum pvr_pbe_accum_format accum_fmt =
@@ -11662,6 +11674,7 @@ struct pvr_volcanic_bgnd_mrt_rt {
    uint8_t load_channels;
    bool load_raw;
    bool volume;
+   bool layered;
    uint32_t zslice;
    uint8_t clear_word_count;
    uint32_t clear_words[PVR_CLEAR_COLOR_ARRAY_SIZE];
@@ -11980,7 +11993,8 @@ pvr_volcanic_build_bgnd_mrt_usc(const struct pvr_volcanic_bgnd_mrt_rt *rts,
          if (!coord_packed) {
             if (load_samples > 1U &&
                 !emit_sample_lookup(out, out_cap, &n,
-                                    pco_vreg(PCO_VOLCANIC_BANK_TEMP, 2U)))
+                                    pco_vreg(PCO_VOLCANIC_BANK_TEMP,
+                                             rt->layered ? 3U : 2U)))
                return 0U;
             /* Pack screen-space pixel coordinates (sr27=x, sr29=y) into r0 (sf=W0). */
             if (!pvr_volcanic_usc_append(out, out_cap, &n, coord_pack, 2U))
@@ -11990,8 +12004,8 @@ pvr_volcanic_build_bgnd_mrt_usc(const struct pvr_volcanic_bgnd_mrt_rt *rts,
 
          /* The Z coordinate and the sample lookup word share r2. */
          assert(!rt->volume || load_samples <= 1U);
-         if (rt->volume) {
-            /* The unnormalized nearest fetch needs a third coordinate in
+         if (rt->volume || rt->layered) {
+            /* The unnormalized nearest fetch needs a slice or layer in
              * r2. Unlike PBE, SMP doesn't add the render target ID for us.
              */
             const struct pco_volcanic_reg z = pco_vreg(PCO_VOLCANIC_BANK_TEMP, 2);
@@ -12031,6 +12045,7 @@ pvr_volcanic_build_bgnd_mrt_usc(const struct pvr_volcanic_bgnd_mrt_rt *rts,
             .sb_mode = 3U,
             .fcnorm = !rt->load_raw,
             .sno = load_samples > 1U,
+            .array = rt->layered,
             .img_base = pco_vreg(PCO_VOLCANIC_BANK_SH, 0U),
             .smp_base = pco_vreg(PCO_VOLCANIC_BANK_SH, 0U),
             .coord = pco_vreg(PCO_VOLCANIC_BANK_TEMP, 0U),
@@ -12298,6 +12313,7 @@ pvr_volcanic_get_cached_bgnd_mrt(struct pvr_volcanic_cmd_buffer *cmd_buffer,
             (rt->in_tile_buffer ? 1U : 0U) |
             (rt->load_raw ? 2U : 0U) |
             (rt->volume ? 4U : 0U) |
+            (rt->layered ? 8U : 0U) |
             ((uint32_t)rt->tile_buffer_idx << 8) |
             ((uint32_t)rt->tile_offset_dw << 16) |
             ((uint32_t)rt->pout_offset << 24);
@@ -12656,7 +12672,7 @@ pvr_volcanic_emit_bgnd_load_object(struct pvr_volcanic_cmd_buffer *cmd_buffer,
 
    /* The single-RT0 fast path only emits a 2D fetch. */
    if (active_clear_mask == 0U && active_load_mask == 1U &&
-       cmd_buffer->color_views[0] &&
+       sub_cmd->layers == 1U && cmd_buffer->color_views[0] &&
        pvr_image_view_get_image(cmd_buffer->color_views[0])->memlayout !=
           PVR_MEMLAYOUT_3DTWIDDLED) {
       if (!device->heaps.texture_state_heap) {
@@ -12719,7 +12735,7 @@ pvr_volcanic_emit_bgnd_load_object(struct pvr_volcanic_cmd_buffer *cmd_buffer,
       enum pvr_pbe_accum_format accum_fmt = PVR_PBE_ACCUM_FORMAT_INVALID;
       unsigned accum_bytes = 0U;
       bool raw = false;
-      pvr_volcanic_bgnd_load_prepare_image(color0, sub_cmd->view_index,
+      pvr_volcanic_bgnd_load_prepare_image(color0, sub_cmd->view_index, 1U,
                                            tex_block + 4, &bytes, &accum_fmt,
                                            &accum_bytes, &raw);
       pvr_dev_addr_t tex_addr = PVR_DEV_ADDR_INVALID;
@@ -12830,6 +12846,7 @@ pvr_volcanic_emit_bgnd_load_object(struct pvr_volcanic_cmd_buffer *cmd_buffer,
             unsigned accum_bytes = 0U;
             bool raw = false;
             pvr_volcanic_bgnd_load_prepare_image(iview, sub_cmd->view_index,
+                                                 sub_cmd->layers,
                                                  tex_block + 4U * tex_slot,
                                                  &bytes, &accum_fmt,
                                                  &accum_bytes, &raw);
@@ -12852,7 +12869,11 @@ pvr_volcanic_emit_bgnd_load_object(struct pvr_volcanic_cmd_buffer *cmd_buffer,
             rt->load_raw = raw;
             rt->volume = pvr_image_view_get_image(iview)->memlayout ==
                          PVR_MEMLAYOUT_3DTWIDDLED;
-            rt->zslice = iview->vk.base_array_layer + sub_cmd->view_index;
+            rt->layered = sub_cmd->layers > 1U &&
+                          pvr_image_view_get_image(iview)->memlayout ==
+                             PVR_MEMLAYOUT_TWIDDLED;
+            rt->zslice = rt->volume
+                            ? iview->vk.base_array_layer + sub_cmd->view_index : 0U;
             if (rt->in_tile_buffer)
                tb_used_mask |= BITFIELD_BIT(rt->tile_buffer_idx);
             load_count++;
@@ -24977,7 +24998,10 @@ static void clear_partial_attachments(struct pvr_volcanic_cmd_buffer *cmd,
          .clearValue.depthStencil = sub->ds_clear_value,
       };
    }
-   const VkClearRect rect = { .rect = sub->render_area, .layerCount = 1 };
+   const VkClearRect rect = {
+      .rect = sub->render_area,
+      .layerCount = MAX2(sub->layers, 1U),
+   };
    clear_view(cmd, sub, count, attachments, 1, &rect, false);
 }
 

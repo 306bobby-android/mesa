@@ -89,8 +89,12 @@ static void pvr_image_init_memlayout(struct pvr_device *device,
                !pvr_volcanic_needs_twiddled_depth(image) &&
                !(image->vk.create_flags & VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT) &&
                !(image->vk.array_layers > 1U &&
+                 /* Strided images can't be fetched by layer, which attachment
+                  * loads of layered renders need too.
+                  */
                  (image->vk.usage & (VK_IMAGE_USAGE_SAMPLED_BIT |
-                                     VK_IMAGE_USAGE_STORAGE_BIT))) &&
+                                     VK_IMAGE_USAGE_STORAGE_BIT |
+                                     VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT))) &&
                (image->vk.image_type == VK_IMAGE_TYPE_1D ||
                 image->vk.image_type == VK_IMAGE_TYPE_2D))
          image->memlayout = PVR_MEMLAYOUT_LINEAR;
