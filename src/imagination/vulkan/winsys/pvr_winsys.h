@@ -125,6 +125,12 @@ enum pvr_winsys_bo_type {
  * accessible to the Parameter Manager unit and firmware processor.
  */
 #define PVR_WINSYS_BO_FLAG_PM_FW_PROTECT BITFIELD_BIT(2U)
+/**
+ * \brief Flag passed to #pvr_winsys_ops.buffer_create to request a CPU-cached,
+ * non-coherent CPU mapping. Callers must use #pvr_winsys_ops.buffer_cpu_sync
+ * around CPU access.
+ */
+#define PVR_WINSYS_BO_FLAG_CPU_CACHED BITFIELD_BIT(3U)
 
 struct pvr_winsys_bo {
    struct pvr_winsys *ws;
@@ -135,6 +141,7 @@ struct pvr_winsys_bo {
    uint64_t size;
 
    bool cpu_accessible;
+   bool cpu_cached;
    bool is_imported;
    bool is_exported;
 

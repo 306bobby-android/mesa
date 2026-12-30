@@ -4773,7 +4773,7 @@ int main(void)
 
    VkPhysicalDeviceMemoryProperties mp = { 0 };
    p_vkGetPhysicalDeviceMemoryProperties(pdev, &mp);
-   assert(mp.memoryTypeCount == 2U);
+   assert(mp.memoryTypeCount == 3U);
 
    const float prio = 1.0f;
    VkDevice device = VK_NULL_HANDLE;

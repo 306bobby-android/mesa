@@ -10957,12 +10957,16 @@ static int run_shim_test_cache(enum fence_mode mode,
 
       VkPhysicalDeviceMemoryProperties mp = { 0 };
       p_vkGetPhysicalDeviceMemoryProperties(pdev, &mp);
-      assert(mp.memoryTypeCount == 2U);
+      assert(mp.memoryTypeCount == 3U);
       assert(mp.memoryTypes[0].propertyFlags == VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
       assert(mp.memoryTypes[1].propertyFlags ==
              (VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT |
               VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
               VK_MEMORY_PROPERTY_HOST_COHERENT_BIT));
+      assert(mp.memoryTypes[2].propertyFlags ==
+             (VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT |
+              VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+              VK_MEMORY_PROPERTY_HOST_CACHED_BIT));
 
       VkDeviceMemory dl_mem = VK_NULL_HANDLE;
       const VkMemoryAllocateInfo dl_ai = {

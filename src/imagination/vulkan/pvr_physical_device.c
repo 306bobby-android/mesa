@@ -16,6 +16,7 @@
 
 #include "git_sha1.h"
 
+#include "util/cache_ops.h"
 #include "util/disk_cache.h"
 #include "util/ralloc.h"
 #include "util/os_misc.h"
@@ -1462,13 +1463,15 @@ VkResult pvr_physical_device_init(struct pvr_physical_device *pdevice,
     * Expose a DEVICE_LOCAL-only type first (matching stock PowerVR, allowing
     * Android wrappers to skip dma-buf/FD placement for device-only resources
     * and allowing pvrsrvkm to enable GPU SLC caching), followed by the
-    * HOST_VISIBLE | HOST_COHERENT type.
+    * HOST_VISIBLE | HOST_COHERENT type and a HOST_VISIBLE | HOST_CACHED type.
+    * Stock PowerVR also exposes a cached type, and gfxstream's
+    * VulkanDisableCoherentMemoryAndEmulate (AVF's crosvm) aborts without one.
     */
    pdevice->memory.memoryHeapCount = 1;
    pdevice->memory.memoryHeaps[0].size = pvr_compute_heap_size(instance);
    pdevice->memory.memoryHeaps[0].flags = VK_MEMORY_HEAP_DEVICE_LOCAL_BIT;
 
-   pdevice->memory.memoryTypeCount = 2;
+   pdevice->memory.memoryTypeCount = util_has_cache_ops() ? 3 : 2;
    pdevice->memory.memoryTypes[0].propertyFlags =
       VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
    pdevice->memory.memoryTypes[0].heapIndex = 0;
@@ -1478,6 +1481,12 @@ VkResult pvr_physical_device_init(struct pvr_physical_device *pdevice,
       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
       VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
    pdevice->memory.memoryTypes[1].heapIndex = 0;
+
+   pdevice->memory.memoryTypes[2].propertyFlags =
+      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT |
+      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+      VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+   pdevice->memory.memoryTypes[2].heapIndex = 0;
 
    pvr_physical_device_get_supported_extensions(&pdevice->dev_info,
                                                 &supported_extensions,

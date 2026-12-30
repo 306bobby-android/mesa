@@ -64,6 +64,7 @@
 #include "pvr_winsys.h"
 #include "pvr_wsi.h"
 #include "util/log.h"
+#include "util/cache_ops.h"
 #include "util/macros.h"
 #include "util/mesa-blake3.h"
 #include "util/os_misc.h"
@@ -438,6 +439,8 @@ VkResult pvr_AllocateMemory(VkDevice _device,
        */
       if (export_info && export_info->handleTypes != 0U)
          ws_flags |= PVR_WINSYS_BO_FLAG_GPU_UNCACHED;
+      if (mem_type->propertyFlags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT)
+         ws_flags |= PVR_WINSYS_BO_FLAG_CPU_CACHED;
 
       while (!pvr_device_charge_memory(device, aligned_alloc_size, false)) {
          if (!device->ws->is_volcanic || !pvr_volcanic_scratch_trim(device)) {
@@ -688,11 +691,23 @@ pvr_sync_mapped_memory_ranges(VkDevice _device,
                               bool flush)
 {
    VK_FROM_HANDLE(pvr_device, device, _device);
-   if (!device->ws->ops->buffer_cpu_sync)
-      return VK_SUCCESS;
 
    for (uint32_t i = 0; i < memoryRangeCount; i++) {
       VK_FROM_HANDLE(pvr_device_memory, mem, pMemoryRanges[i].memory);
+      if (mem && mem->bo && mem->bo->cpu_cached && mem->bo->map) {
+         const VkDeviceSize offset = pMemoryRanges[i].offset;
+         const VkDeviceSize size =
+            vk_device_memory_range(&mem->vk, offset, pMemoryRanges[i].size);
+         uint8_t *ptr = (uint8_t *)mem->bo->map + offset;
+
+         if (flush)
+            util_flush_range(ptr, size);
+         else
+            util_flush_inval_range(ptr, size);
+         continue;
+      }
+      if (!device->ws->ops->buffer_cpu_sync)
+         continue;
       if (!mem || !mem->bo || !(mem->bo->is_imported || mem->bo->is_exported))
          continue;
       VkResult res = device->ws->ops->buffer_cpu_sync(mem->bo,

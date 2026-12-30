@@ -40,6 +40,7 @@
 #include "pvr_winsys_helper.h"
 #include "util/u_atomic.h"
 #include "util/bitscan.h"
+#include "util/cache_ops.h"
 #include "util/macros.h"
 #include "util/u_math.h"
 #include "vk_alloc.h"
@@ -167,6 +168,11 @@ static uint64_t pvr_srv_get_alloc_flags(bool is_ddk25_plus, uint32_t ws_flags)
                    PVR_SRV_MEMALLOCFLAG_CPU_WRITEABLE;
    }
 
+   if ((ws_flags & PVR_WINSYS_BO_FLAG_CPU_CACHED) && util_has_cache_ops()) {
+      srv_flags &= ~PVR_SRV_MEMALLOCFLAG_CPU_CACHE_MODE_MASK;
+      srv_flags |= PVR_SRV_MEMALLOCFLAG_CPU_CACHE_INCOHERENT;
+   }
+
    srv_flags |= pvr_srv_get_gpu_cache_flag(
       is_ddk25_plus,
       ws_flags & PVR_WINSYS_BO_FLAG_GPU_UNCACHED,
@@ -243,6 +249,9 @@ VkResult pvr_srv_winsys_buffer_create(struct pvr_winsys *ws,
    srv_bo->base.cpu_accessible = !!(ws_flags & PVR_WINSYS_BO_FLAG_CPU_ACCESS);
    srv_bo->dmabuf_fd = -1;
    srv_bo->flags = srv_flags;
+
+   srv_bo->base.cpu_cached =
+      !!(srv_flags & PVR_SRV_MEMALLOCFLAG_CPU_CACHE_MODE_MASK);
 
    simple_mtx_init(&srv_bo->base.map_mtx, mtx_plain);
    p_atomic_set(&srv_bo->ref_count, 1);
@@ -443,6 +452,16 @@ VkResult pvr_srv_winsys_buffer_cpu_sync(struct pvr_winsys_bo *bo,
                                         bool write)
 {
    simple_mtx_lock(&bo->map_mtx);
+   /* pvrsrvkm's dma-buf begin/end_cpu_access only maintains PMRs whose flags
+    * hold the internal CPU_CACHED mode, never a user CPU_CACHE_INCOHERENT
+    * allocation, so cached BOs are maintained by VA here.
+    */
+   if (bo->cpu_cached && bo->map) {
+      if (start)
+         util_flush_inval_range(bo->map, bo->size);
+      else if (write)
+         util_flush_range(bo->map, bo->size);
+   }
    VkResult result = pvr_dmabuf_cpu_sync(to_pvr_srv_winsys_bo(bo)->dmabuf_fd,
                                          start, read, write);
    simple_mtx_unlock(&bo->map_mtx);
