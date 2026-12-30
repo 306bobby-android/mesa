@@ -1205,6 +1205,12 @@ nir_lower_blend_instr(nir_builder *b, nir_intrinsic_instr *store, void *data)
    if (options->logicop_enable) {
       blended = nir_color_logicop(b, src, dst, options->logicop_func, format);
    } else if (options->rt[rt].advanced_blend) {
+      /* As in nir_color_blend, clamp the source to the format, and read 1.0 for
+       * the destination alpha of a format without one.
+       */
+      src = nir_fsat_to_format(b, src, format);
+      if (!util_format_has_alpha(format))
+         dst = nir_vector_insert_imm(b, dst, nir_imm_floatN_t(b, 1.0, dst->bit_size), 3);
       blended = nir_blend_advanced(b, options, rt, src, dst);
    } else if (!util_format_is_pure_integer(format) &&
               !nir_blend_replace_rt(&options->rt[rt])) {
