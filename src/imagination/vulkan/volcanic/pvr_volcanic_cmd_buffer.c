@@ -2841,6 +2841,15 @@ pvr_volcanic_consume_compute_wait_lanes(struct pvr_volcanic_cmd_buffer *cmd_buff
    cmd_buffer->wait_lanes_pending &= ~PVR_VOLCANIC_LANE_COMPUTE;
 }
 
+static uint32_t
+pvr_volcanic_current_view_mask(const struct pvr_volcanic_cmd_buffer *cmd)
+{
+   if (cmd->in_dynamic_rendering)
+      return cmd->dyn_view_mask;
+   return cmd->render_pass
+             ? cmd->render_pass->subpasses[cmd->subpass_idx].view_mask : 0U;
+}
+
 /* Multiview framebuffers have one layer. Record a separate single-layer
  * render for each active bit so even background clears, loads and stores
  * without geometry skip the holes in a sparse mask. The ordinary submit
@@ -2849,9 +2858,7 @@ pvr_volcanic_consume_compute_wait_lanes(struct pvr_volcanic_cmd_buffer *cmd_buff
 static struct pvr_volcanic_sub_cmd *
 start_render_views(struct pvr_volcanic_cmd_buffer *cmd)
 {
-   uint32_t mask = cmd->in_dynamic_rendering
-                      ? cmd->dyn_view_mask
-                      : cmd->render_pass->subpasses[cmd->subpass_idx].view_mask;
+   uint32_t mask = pvr_volcanic_current_view_mask(cmd);
    struct pvr_volcanic_sub_cmd *sub =
       pvr_volcanic_cmd_buffer_start_sub_cmd(cmd, PVR_SUB_CMD_TYPE_GRAPHICS);
    cmd->render_sub_cmd = sub;
@@ -16599,7 +16606,6 @@ static void pvr_volcanic_emit_dce_draw_common(
          .clip_cull_planes = pipe ? pipe->graphics.vs_clip_cull_planes : 0U,
          .output_clip_planes = pipe ? pipe->graphics.vs_output_clip_planes : 0U,
          .winding_ccw = (front_face == VK_FRONT_FACE_COUNTER_CLOCKWISE),
-         .pres_prim_id_mode = generate_prim_id || bisect_ppp_prim_id ||
                               bisect_ppp_mode_words,
          .clip_mode = clip_mode,
          .flatshade_vtx = VOLCANIC_TA_FLATSHADE_VTX_VERTEX_0 + flat_vertex,
@@ -18961,9 +18967,7 @@ static void end_render_with_resolves(struct pvr_volcanic_cmd_buffer *cmd)
    sources[PVR_VOLCANIC_RESOLVE_STENCIL] = cmd->ds_view;
    const VkRect2D area = cmd->render_sub_cmd->render_area;
    const uint32_t layer_count = cmd->render_sub_cmd->layers;
-   const uint32_t views = cmd->in_dynamic_rendering
-                             ? cmd->dyn_view_mask
-                             : cmd->render_pass->subpasses[cmd->subpass_idx].view_mask;
+   const uint32_t views = pvr_volcanic_current_view_mask(cmd);
    const uint32_t mask = cmd->resolve_mask;
    const VkImageAspectFlags clear_aspects = cmd->resolve_clear_aspects;
    cmd->resolve_mask = 0;
@@ -25264,10 +25268,7 @@ void PVR_PER_ARCH(CmdBeginQueryIndexedEXT)(VkCommandBuffer commandBuffer,
          cmd->pgq_prims = 0;
          cmd->pgq_views = 1;
          if (cmd->in_render_pass) {
-            const uint32_t view_mask =
-               cmd->in_dynamic_rendering
-                  ? cmd->dyn_view_mask
-                  : cmd->render_pass->subpasses[cmd->subpass_idx].view_mask;
+            const uint32_t view_mask = pvr_volcanic_current_view_mask(cmd);
             cmd->pgq_views = MAX2(1U, util_bitcount(view_mask));
             /* The views run one after another, so they can't share jobs with
              * draws outside of the query.
@@ -25414,11 +25415,7 @@ void PVR_PER_ARCH(CmdEndQueryIndexedEXT)(VkCommandBuffer commandBuffer,
    /* A multiview query reserves one slot per view. Vulkan allows the ISP
     * aggregate in the first slot and zero in the remaining reset slots.
     */
-   uint32_t view_mask = 0;
-   if (cmd->in_dynamic_rendering)
-      view_mask = cmd->dyn_view_mask;
-   else if (cmd->render_pass)
-      view_mask = cmd->render_pass->subpasses[cmd->subpass_idx].view_mask;
+   const uint32_t view_mask = pvr_volcanic_current_view_mask(cmd);
    op->kind = PVR_VOLCANIC_QUERY_OP_END_OCCLUSION;
    op->query_pool = queryPool;
    op->first_query = query;
@@ -25620,14 +25617,23 @@ void PVR_PER_ARCH(CmdWriteTimestamp2)(VkCommandBuffer commandBuffer,
       target = &sub_cmd->query_ops;
    }
 
-   struct pvr_volcanic_query_op *op =
-      pvr_volcanic_append_query_op(cmd_buffer, target);
-   if (!op)
-      return;
+   /* A multiview pass uses one query per view. */
+   uint32_t count = 1U;
+   if (cmd_buffer->in_render_pass) {
+      count = MAX2(1U, util_bitcount(pvr_volcanic_current_view_mask(cmd_buffer)));
+      count = MIN2(count, pool->query_count - query);
+   }
 
-   op->kind = PVR_VOLCANIC_QUERY_OP_WRITE_TIMESTAMP;
-   op->stage = stage;
-   op->query_pool = queryPool;
-   op->first_query = query;
-   op->query_count = 1U;
+   for (uint32_t i = 0U; i < count; i++) {
+      struct pvr_volcanic_query_op *op =
+         pvr_volcanic_append_query_op(cmd_buffer, target);
+      if (!op)
+         return;
+
+      op->kind = PVR_VOLCANIC_QUERY_OP_WRITE_TIMESTAMP;
+      op->stage = stage;
+      op->query_pool = queryPool;
+      op->first_query = query + i;
+      op->query_count = 1U;
+   }
 }
