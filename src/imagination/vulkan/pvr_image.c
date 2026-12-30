@@ -283,10 +283,13 @@ static void pvr_image_setup_plane_layout(struct pvr_image *image,
       volcanic_linear_ds ? 8U : extent_alignment;
    const unsigned int cpp = vk_format_get_blocksize(plane_format);
 
+   const bool volcanic =
+      device->pdevice->dev_info.ident.arch == PVR_DEVICE_ARCH_VOLCANIC;
    const bool volcanic_blocks =
-      device->pdevice->dev_info.ident.arch == PVR_DEVICE_ARCH_VOLCANIC &&
-      image->memlayout != PVR_MEMLAYOUT_LINEAR &&
+      volcanic && image->memlayout != PVR_MEMLAYOUT_LINEAR &&
       vk_format_is_block_compressed(plane_format);
+   const uint32_t chain_levels =
+      util_logbase2(MAX3(extent.width, extent.height, extent.depth)) + 1U;
 
    assert(image->vk.mip_levels <= ARRAY_SIZE(plane->mip_levels));
 
@@ -323,6 +326,7 @@ static void pvr_image_setup_plane_layout(struct pvr_image *image,
                                  image->vk.extent.depth)) + 1U : 0U;
 
       while (volcanic_blocks ? level < block_levels :
+             volcanic        ? level < chain_levels :
              extent.height != 1 || extent.width != 1 || extent.depth != 1) {
          if (volcanic_blocks)
             extent = pvr_volcanic_twiddled_level_blocks(image, plane_format, level);
@@ -338,6 +342,10 @@ static void pvr_image_setup_plane_layout(struct pvr_image *image,
          extent.width = u_minify(extent.width, 1);
          extent.depth = u_minify(extent.depth, 1);
       }
+
+      /* An 8-bit 128x1 chain is 255 bytes, but has a stride of 512. */
+      if (volcanic && !volcanic_blocks)
+         plane->layer_size += 2U;
    }
 
    /* TODO: It might be useful to store the alignment in the image so it can be
