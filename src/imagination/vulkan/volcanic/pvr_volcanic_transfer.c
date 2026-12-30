@@ -3172,6 +3172,7 @@ bool pvr_volcanic_try_gpu_blit_2d(struct pvr_volcanic_cmd_buffer *cmd_buffer,
    const struct pvr_volcanic_draw_state saved_draw = cmd_buffer->draw;
    const struct vk_dynamic_graphics_state saved_dyn =
       cmd_buffer->vk.dynamic_graphics_state;
+   cmd_buffer->draw.occlusion_pool = NULL;
 
    VkDevice dev_h = pvr_device_to_handle(device);
    VkCommandBuffer cb_h = pvr_volcanic_cmd_buffer_to_handle(cmd_buffer);
@@ -7458,6 +7459,7 @@ bool pvr_volcanic_try_gpu_fbcdc_b2i(
    const struct pvr_volcanic_draw_state saved_draw = cmd_buffer->draw;
    const struct vk_dynamic_graphics_state saved_dyn =
       cmd_buffer->vk.dynamic_graphics_state;
+   cmd_buffer->draw.occlusion_pool = NULL;
 
    VkCommandBuffer cb_h = pvr_volcanic_cmd_buffer_to_handle(cmd_buffer);
    const VkViewport vp = {
@@ -8355,6 +8357,7 @@ bool pvr_volcanic_try_gpu_fbcdc_i2i(
    const struct pvr_volcanic_draw_state saved_draw = cmd_buffer->draw;
    const struct vk_dynamic_graphics_state saved_dyn =
       cmd_buffer->vk.dynamic_graphics_state;
+   cmd_buffer->draw.occlusion_pool = NULL;
 
    VkDevice dev_h = pvr_device_to_handle(device);
    VkCommandBuffer cb_h = pvr_volcanic_cmd_buffer_to_handle(cmd_buffer);
