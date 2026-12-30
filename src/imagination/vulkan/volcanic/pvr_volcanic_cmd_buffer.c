@@ -4209,6 +4209,25 @@ stage_access_needs_render_split(VkPipelineStageFlags2 src_stages,
    return (dst_exp & ~external_only) != 0ULL;
 }
 
+/* In a render pass object, only fragment shaders can read what earlier draws of
+ * the subpass wrote to the attachments.
+ */
+static bool
+barrier_reaches_fragment_shader(const VkDependencyInfo *info)
+{
+   VkPipelineStageFlags2 dst = VK_PIPELINE_STAGE_2_NONE;
+
+   for (uint32_t i = 0U; info && i < info->memoryBarrierCount; i++)
+      dst |= info->pMemoryBarriers[i].dstStageMask;
+   for (uint32_t i = 0U; info && i < info->bufferMemoryBarrierCount; i++)
+      dst |= info->pBufferMemoryBarriers[i].dstStageMask;
+   for (uint32_t i = 0U; info && i < info->imageMemoryBarrierCount; i++)
+      dst |= info->pImageMemoryBarriers[i].dstStageMask;
+
+   return vk_expand_dst_stage_flags2(dst) &
+          VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+}
+
 static bool
 dynamic_barrier_needs_split(const struct pvr_volcanic_cmd_buffer *cmd,
                             const VkDependencyInfo *info)
@@ -4748,7 +4767,10 @@ void PVR_PER_ARCH(CmdPipelineBarrier2)(
          sub->uses_barrier = true;
          sub->has_api_barrier = true;
       }
-      if (cmd_buffer->in_dynamic_rendering && had_gfx_work) {
+      if (had_gfx_work &&
+          (cmd_buffer->in_dynamic_rendering ||
+           (cmd_buffer->in_render_pass &&
+            barrier_reaches_fragment_shader(pDependencyInfo)))) {
          /* A load-op clear is a write even before the first draw. Only split
           * when the barrier can observe an active attachment or shader write.
           */
