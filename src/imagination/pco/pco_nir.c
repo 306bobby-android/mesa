@@ -2976,7 +2976,14 @@ static bool volcanic_merge_block_loads(nir_shader *nir, const pco_common_data *c
                   continue;
                if (!(mask & BITFIELD_BIT(load->dword)))
                   continue;
-               nir_def_replace(&load->intr->def, nir_channel(&b, vec, load->dword - start));
+               nir_def *old = &load->intr->def;
+               nir_def *chan = nir_channel(&b, vec, load->dword - start);
+               /* Later loads may be addressed by this one. */
+               util_dynarray_foreach (&loads, struct volcanic_dword_load, user) {
+                  if (user->block.base.def == old)
+                     user->block.base = nir_get_scalar(chan, 0);
+               }
+               nir_def_replace(old, chan);
                load->intr = NULL;
             }
             impl_progress = true;
