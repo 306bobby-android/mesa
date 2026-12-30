@@ -5378,6 +5378,9 @@ static void pvr_volcanic_setup_fragment_data(
          data->fs.num_tile_buffers =
             MAX2(data->fs.num_tile_buffers, (unsigned)rt_loc->pout_or_tb + 1U);
          data->fs.output_tile_buffers |= BITFIELD_BIT(loc_idx);
+         /* A tile store only writes the sample it runs for. */
+         if (data->fs.rasterization_samples > 1U)
+            data->fs.uses.sample_shading = true;
          data->fs.outputs[loc] = (pco_range){
             .start = rt_loc->pout_or_tb,
             .offset = rt_loc->offset_dw,
@@ -13417,6 +13420,9 @@ static VkResult pvr_volcanic_gpl_get_fs_epilogue(
          epilog_data.fs.num_tile_buffers =
             MAX2(epilog_data.fs.num_tile_buffers, (unsigned)rt_loc->pout_or_tb + 1U);
          epilog_data.fs.output_tile_buffers |= BITFIELD_BIT(loc_idx);
+         /* A tile store only writes the sample it runs for. */
+         if (pipeline->graphics.fout_rasterization_samples > 1U)
+            pipeline->graphics.fs_sample_rate = true;
          epilog_data.fs.outputs[loc] = (pco_range){
             .start = rt_loc->pout_or_tb,
             .offset = rt_loc->offset_dw,

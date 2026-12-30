@@ -361,6 +361,29 @@ static pco_instr *trans_load_reg(trans_ctx *tctx,
    return pco_mov(&tctx->b, dest, src, .rpt = chans);
 }
 
+/* The special registers only address sample 0 on Volcanic. */
+static pco_ref tile_buffer_offset(trans_ctx *tctx, unsigned sr_index)
+{
+   const unsigned samples = tctx->shader->data.fs.rasterization_samples;
+   pco_ref offset = pco_ref_hwreg(sr_index, PCO_REG_CLASS_SPEC);
+   if (samples <= 1U || !tctx->pco_ctx->dev_info ||
+       tctx->pco_ctx->dev_info->ident.arch != PVR_DEVICE_ARCH_VOLCANIC)
+      return offset;
+
+   pco_ref stride = pco_ref_new_ssa32(tctx->func);
+   pco_movi32(&tctx->b,
+              stride,
+              pco_ref_imm32(PCO_VOLCANIC_TILE_SAMPLE_STRIDE(samples)));
+   pco_ref sample_offset = pco_ref_new_ssa32(tctx->func);
+   pco_imadd32(&tctx->b,
+               sample_offset,
+               pco_ref_hwreg(PCO_SR_SAMP_NUM, PCO_REG_CLASS_SPEC),
+               stride,
+               offset,
+               pco_ref_null());
+   return sample_offset;
+}
+
 static pco_instr *trans_load_tiled_offset(trans_ctx *tctx,
                                           nir_intrinsic_instr *intr,
                                           pco_ref dest)
@@ -375,7 +398,7 @@ static pco_instr *trans_load_tiled_offset(trans_ctx *tctx,
    unsigned sr_index = component < 4 ? component + base0
                                      : component + base4 - 4;
 
-   pco_ref tiled_offset = pco_ref_hwreg(sr_index, PCO_REG_CLASS_SPEC);
+   pco_ref tiled_offset = tile_buffer_offset(tctx, sr_index);
 
    return pco_mov(&tctx->b, dest, tiled_offset, .olchk = tctx->olchk);
 }
@@ -807,7 +830,7 @@ trans_store_output_fs(trans_ctx *tctx, nir_intrinsic_instr *intr, pco_ref src)
 
    unsigned sr_index = component < 4 ? component + PCO_SR_TILED_ST_COMP0
                                      : component + PCO_SR_TILED_ST_COMP4 - 4;
-   pco_ref tiled_offset = pco_ref_hwreg(sr_index, PCO_REG_CLASS_SPEC);
+   pco_ref tiled_offset = tile_buffer_offset(tctx, sr_index);
 
    pco_add64_32(&tctx->b,
                 addr_data_comps[0],
@@ -1412,7 +1435,7 @@ trans_load_output_fs(trans_ctx *tctx, nir_intrinsic_instr *intr, pco_ref dest)
 
    unsigned sr_index = component < 4 ? component + PCO_SR_TILED_LD_COMP0
                                      : component + PCO_SR_TILED_LD_COMP4 - 4;
-   pco_ref tiled_offset = pco_ref_hwreg(sr_index, PCO_REG_CLASS_SPEC);
+   pco_ref tiled_offset = tile_buffer_offset(tctx, sr_index);
 
    pco_add64_32(&tctx->b,
                 addr_comps[0],

@@ -24456,11 +24456,13 @@ static void check_bgnd_reload(struct pvr_device *dev,
    assert(usc && pco_volcanic_validate_binary(usc, dwords, NULL));
 
    /* CSF4 holds the TEMP pair count at [41:35]. */
-   const unsigned temps = loads == 1 ? 6 : 20;
+   const bool ms_tile_buffer = loads == 4 && samples > 1;
+   const unsigned temps = loads == 1 ? 6 : ms_tile_buffer ? 22 : 20;
    if (csf4)
       assert(((doutu >> 35) & 0x7f) == temps * samples / 2);
 
-   bool imm = false, lookup = false, coords = false;
+   bool imm = false, lookup = false, coords = false, sample_offset = false;
+   uint32_t slot3 = 0;
    unsigned fetches = 0, writes = 0;
    for (unsigned pos = 0, len; pos < dwords; pos += len) {
       const uint32_t *w = usc + pos;
@@ -24472,12 +24474,21 @@ static void check_bgnd_reload(struct pvr_device *dev,
       switch (pco_volcanic_classify_w0(w[0])) {
       case PCO_VOLCANIC_FAM_CTRL:
          assert(pco_volcanic_decode_ctrl(w, len, &ctrl, NULL));
-         if (ctrl.op == PCO_VOLCANIC_CTRL_LIMM && ctrl.dst == 3)
+         if (ctrl.op == PCO_VOLCANIC_CTRL_LIMM && ctrl.dst == 3) {
+            slot3 = ctrl.imm;
             imm = ctrl.imm == 1U << 16;
+         }
          break;
       case PCO_VOLCANIC_FAM_INT:
          assert(pco_volcanic_decode_int(w, len, &alu, NULL));
-         if (alu.src0.bank == PCO_VOLCANIC_BANK_SR &&
+         if (ms_tile_buffer && alu.dst0.bank == PCO_VOLCANIC_BANK_TEMP &&
+             alu.dst0.index == 20) {
+            /* TILE_ST only addresses sample 0. */
+            assert(alu.src0.index == PCO_VOLCANIC_SR_TASK_OFFSET &&
+                   alu.res_fmt == PCO_VOLCANIC_INT_ALU_MUL &&
+                   slot3 == 16384 / samples);
+            sample_offset = true;
+         } else if (alu.src0.bank == PCO_VOLCANIC_BANK_SR &&
              alu.src0.index == PCO_VOLCANIC_SR_TASK_OFFSET) {
             assert(imm && !coords && alu.res_fmt == PCO_VOLCANIC_INT_ALU_MUL);
             assert(alu.src2.bank == PCO_VOLCANIC_BANK_SLOT && alu.src2.index == 3);
@@ -24502,7 +24513,7 @@ static void check_bgnd_reload(struct pvr_device *dev,
          break;
       }
    }
-   assert(fetches == loads && writes);
+   assert(fetches == loads && writes && sample_offset == ms_tile_buffer);
 }
 
 static struct {

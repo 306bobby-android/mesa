@@ -145,6 +145,11 @@ enum pco_volcanic_sr {
    PCO_VOLCANIC_SR_UNDEF = 61,
 };
 
+/* Tile buffers mirror the 64 KiB output storage: pairs of registers, with the
+ * samples of a pair behind each other. TILE_LD/TILE_ST address sample 0.
+ */
+#define PCO_VOLCANIC_TILE_SAMPLE_STRIDE(samples) (16384U / (samples))
+
 /* ---- ISA_CTRL (0x1c) ---- */
 
 enum pco_volcanic_ctrl_op {

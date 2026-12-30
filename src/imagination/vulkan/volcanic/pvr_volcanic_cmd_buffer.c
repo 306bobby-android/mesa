@@ -10873,6 +10873,11 @@ static uint32_t pvr_volcanic_build_eot_usc_path_a(
          uint32_t data_size = tile_x * tile_y * out_regs;
          if (samples > 1U)
             data_size *= samples;
+         /* Tiles larger than the output storage run as several EOT tasks, and
+          * a load larger than the storage is dropped.
+          */
+         data_size = MIN2(data_size,
+                          device->pdevice->dev_runtime_info.total_reserved_partition_size);
 
          const uint32_t burst_dw = MIN2(data_size, 512U);
          const uint32_t bytes = burst_dw * 4U;
@@ -11677,12 +11682,20 @@ struct pvr_volcanic_bgnd_mrt_rt {
    uint32_t clear_words[PVR_CLEAR_COLOR_ARRAY_SIZE];
 };
 
+#define PVR_VOLCANIC_BGND_SAMPLE_OFFSET_TEMP 20U
+
+static uint32_t bgnd_mrt_temps(uint32_t tb_count, uint32_t samples)
+{
+   return tb_count && samples > 1U ? PVR_VOLCANIC_BGND_SAMPLE_OFFSET_TEMP + 2U : 20U;
+}
+
 static bool
 pvr_volcanic_emit_bgnd_tile_store(uint32_t tb_sh_start,
                                   uint8_t tile_buffer_idx,
                                   uint8_t tile_offset_dw,
                                   uint8_t src_temp_reg,
                                   uint8_t off_temp_reg,
+                                  bool sample_rate,
                                   enum pco_volcanic_cc store_cc,
                                   uint32_t *out,
                                   unsigned out_cap,
@@ -11695,24 +11708,33 @@ pvr_volcanic_emit_bgnd_tile_store(uint32_t tb_sh_start,
                             : (PCO_VOLCANIC_SR_TILE_ST4 + tile_offset_dw - 4U);
    const uint16_t addr_sh = (uint16_t)(tb_sh_start + (uint32_t)tile_buffer_idx * 2U);
 
-   /* r_off = sr(TILE_ST*), sf=W0. */
-   len = pco_volcanic_encode_bit(&(struct pco_volcanic_bit){
-      .cc = PCO_VOLCANIC_CC_ALWAYS,
-      .sf = PCO_VOLCANIC_SF_0,
-      .fence_wait = 0U,
-      .mask_en = false,
-      .tst_op0 = 2U,
-      .src_sel = 2U,
-      .lut = 0xccccU,
-      .dst0 = pco_vreg(PCO_VOLCANIC_BANK_TEMP, off_temp_reg),
-      .dst1 = pco_vreg_none(),
-      .src0 = pco_vreg(PCO_VOLCANIC_BANK_SC, 0U),
-      .src1 = pco_vreg(PCO_VOLCANIC_BANK_SR, sr_st),
-      .src2 = pco_vreg(PCO_VOLCANIC_BANK_SC, 0U),
-      .src3 = pco_vreg(PCO_VOLCANIC_BANK_SC, 0U),
-   }, w);
-   if (!pvr_volcanic_usc_append(out, out_cap, n, w, len))
-      return false;
+   /* r_off = sr(TILE_ST*), sf=W0. The register always addresses sample 0. */
+   if (sample_rate) {
+      if (!emit_layer_op(out, out_cap, n, PCO_VOLCANIC_INT_ALU_ADD,
+                         pco_vreg(PCO_VOLCANIC_BANK_TEMP, off_temp_reg),
+                         pco_vreg(PCO_VOLCANIC_BANK_SR, sr_st),
+                         pco_vreg(PCO_VOLCANIC_BANK_TEMP, PVR_VOLCANIC_BGND_SAMPLE_OFFSET_TEMP),
+                         pco_vreg(PCO_VOLCANIC_BANK_SC, 0)))
+         return false;
+   } else {
+      len = pco_volcanic_encode_bit(&(struct pco_volcanic_bit){
+         .cc = PCO_VOLCANIC_CC_ALWAYS,
+         .sf = PCO_VOLCANIC_SF_0,
+         .fence_wait = 0U,
+         .mask_en = false,
+         .tst_op0 = 2U,
+         .src_sel = 2U,
+         .lut = 0xccccU,
+         .dst0 = pco_vreg(PCO_VOLCANIC_BANK_TEMP, off_temp_reg),
+         .dst1 = pco_vreg_none(),
+         .src0 = pco_vreg(PCO_VOLCANIC_BANK_SC, 0U),
+         .src1 = pco_vreg(PCO_VOLCANIC_BANK_SR, sr_st),
+         .src2 = pco_vreg(PCO_VOLCANIC_BANK_SC, 0U),
+         .src3 = pco_vreg(PCO_VOLCANIC_BANK_SC, 0U),
+      }, w);
+      if (!pvr_volcanic_usc_append(out, out_cap, n, w, len))
+         return false;
+   }
 
    /* Cached write-back DMA.ST via hardware SH base + TEMP offset:
     * sf=5 (W1), fw=1 (W0: src_temp_reg + off_temp_reg).
@@ -11862,6 +11884,18 @@ pvr_volcanic_build_bgnd_mrt_usc(const struct pvr_volcanic_bgnd_mrt_rt *rts,
     * tile_buffer plane has a planar 4 KiB stride).
     */
    bool coord_packed = false;
+   const unsigned tb_samples = MAX2(load_samples, tile_clear_samples);
+   bool tb_sample_rate = false;
+   for (unsigned r = 0U; r < rt_count; r++)
+      tb_sample_rate |= rts[r].in_tile_buffer && tb_samples > 1U;
+   if (tb_sample_rate &&
+       (!emit_layer_imm(out, out_cap, &n, PCO_VOLCANIC_TILE_SAMPLE_STRIDE(tb_samples)) ||
+        !emit_layer_op(out, out_cap, &n, PCO_VOLCANIC_INT_ALU_MUL,
+                       pco_vreg(PCO_VOLCANIC_BANK_TEMP, PVR_VOLCANIC_BGND_SAMPLE_OFFSET_TEMP),
+                       pco_vreg(PCO_VOLCANIC_BANK_SR, PCO_VOLCANIC_SR_TASK_OFFSET),
+                       pco_vreg(PCO_VOLCANIC_BANK_SC, 0),
+                       pco_vreg(PCO_VOLCANIC_BANK_SLOT, 3))))
+      return 0U;
    uint32_t tb_w1_slot_mask = 0U;
    uint32_t tb_w1_bank_mask = 0U;
    unsigned tb_ring = 0U;
@@ -11955,7 +11989,7 @@ pvr_volcanic_build_bgnd_mrt_usc(const struct pvr_volcanic_bgnd_mrt_rt *rts,
                if (rt->in_tile_buffer) {
                   if (!pvr_volcanic_emit_bgnd_tile_store(
                          tb_sh_start, rt->tile_buffer_idx, rt->tile_offset_dw + i,
-                         data_reg, off_reg,
+                         data_reg, off_reg, tb_sample_rate,
                          tile_clear_samples ? PCO_VOLCANIC_CC_P0 : PCO_VOLCANIC_CC_EXEC_MASK,
                          out, out_cap, &n))
                      return 0U;
@@ -12100,7 +12134,7 @@ pvr_volcanic_build_bgnd_mrt_usc(const struct pvr_volcanic_bgnd_mrt_rt *rts,
                   (uint8_t)(rt->load_raw ? (smp_dst + i) : (12U + (slot & 3U)));
                if (!pvr_volcanic_emit_bgnd_tile_store(
                       tb_sh_start, rt->tile_buffer_idx, rt->tile_offset_dw + i,
-                      st_src, off_reg, PCO_VOLCANIC_CC_EXEC_MASK, out, out_cap, &n))
+                      st_src, off_reg, tb_sample_rate, PCO_VOLCANIC_CC_EXEC_MASK, out, out_cap, &n))
                   return 0U;
                tb_w1_slot_mask |= BITFIELD_BIT(slot);
                if (rt->load_raw)
@@ -12920,7 +12954,8 @@ pvr_volcanic_emit_bgnd_load_object(struct pvr_volcanic_cmd_buffer *cmd_buffer,
                                          &tex_data_offset,
                                          &tex_code_offset)) {
             const uint32_t bgnd_temps =
-               (load_count > 0U || tb_count > 0U) ? 20U : 2U;
+               (load_count > 0U || tb_count > 0U)
+                  ? bgnd_mrt_temps(tb_count, sub_cmd->samples) : 2U;
             uint32_t bgnd_blob[9];
             bool bgnd_oom = false;
             if (pvr_volcanic_get_cached_bgnd_mrt(cmd_buffer,
@@ -12929,7 +12964,11 @@ pvr_volcanic_emit_bgnd_load_object(struct pvr_volcanic_cmd_buffer *cmd_buffer,
                                                  lod_sh_reg,
                                                  tb_sh_start,
                                                  bgnd_temps,
-                                                 load_count > 0U ? sub_cmd->samples : 1U,
+                                                 /* A tile store only writes the
+                                                  * sample it runs for.
+                                                  */
+                                                 load_count > 0U || tb_count > 0U
+                                                    ? sub_cmd->samples : 1U,
                                                  usc_words_out,
                                                  ARRAY_SIZE(local_usc_words),
                                                  usc_dwords_out,
@@ -24616,6 +24655,7 @@ static void clear_view(struct pvr_volcanic_cmd_buffer *cmd_buffer,
    uint32_t fs_usc[PVR_VOLCANIC_BGND_USC_MAX_DW];
    uint32_t fs_usc_dw;
    uint32_t fs_temps;
+   bool sample_rate = false;
    uint32_t sh_dw = 0, sh_data_offset = 0, sh_code_offset = 0, sh_data_dw = 0;
    if (targets.color_mask) {
       /* Allocate the full pass layout, not a compacted set of cleared RTs. */
@@ -24643,8 +24683,15 @@ static void clear_view(struct pvr_volcanic_cmd_buffer *cmd_buffer,
          cmd_buffer->status = vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
          return;
       }
-      fs_temps = tb_count ? 20U : 2U;
+      fs_temps = tb_count ? bgnd_mrt_temps(tb_count, sub_cmd->samples) : 2U;
       if (tb_count) {
+         /* A tile store only writes the sample it runs for. TEMPs are
+          * allocated per pixel.
+          */
+         if (sub_cmd->samples > 1U) {
+            sample_rate = true;
+            fs_temps *= sub_cmd->samples;
+         }
          /* PBE setup already allocated the pass's spill buffers. */
          uint32_t sh[ALIGN_POT(2 * PVR_MAX_TILE_BUFFER_COUNT, 4)] = { 0 };
          sh_dw = ALIGN_POT(2 * tb_count, 4);
@@ -24683,7 +24730,7 @@ static void clear_view(struct pvr_volcanic_cmd_buffer *cmd_buffer,
    pvr_volcanic_emit_fragment_pds(&device->pdevice->dev_info,
                                   fs_exec_off,
                                   fs_temps,
-                                  false,
+                                  sample_rate,
                                   &fs_pds);
    assert(fs_pds.data_size_dw == 3U && fs_pds.code_size_dw == 1U);
 
