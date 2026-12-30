@@ -66,6 +66,16 @@
 #define PVR_VOLCANIC_GPL_DEPTH_LTO_CACHE_MAGIC 0x50564744U /* "PVGD" */
 #define PVR_VOLCANIC_CACHE_VERSION             53U
 
+/* Only the low 8 bits count, and the rest would spill into other PPP fields. */
+static VkStencilOpState pvr_volcanic_stencil_state(const VkStencilOpState *in)
+{
+   VkStencilOpState out = *in;
+   out.compareMask &= 0xffU;
+   out.writeMask &= 0xffU;
+   out.reference &= 0xffU;
+   return out;
+}
+
 /* Take ownership of the returned reference, which may be an existing
  * binary after a concurrent insertion. Readers hold independent references.
  */
@@ -10901,8 +10911,8 @@ static void pvr_volcanic_gpl_capture_fs_state(
          pipeline->graphics.depth_compare_op = VK_COMPARE_OP_ALWAYS;
       }
       pipeline->graphics.stencil_test_enable = ds->stencilTestEnable == VK_TRUE;
-      pipeline->graphics.stencil_front = ds->front;
-      pipeline->graphics.stencil_back = ds->back;
+      pipeline->graphics.stencil_front = pvr_volcanic_stencil_state(&ds->front);
+      pipeline->graphics.stencil_back = pvr_volcanic_stencil_state(&ds->back);
    } else {
       const VkStencilOpState default_stencil = {
          .failOp = VK_STENCIL_OP_KEEP,
@@ -14885,8 +14895,8 @@ VkResult PVR_PER_ARCH(CreateGraphicsPipelines)(
             pipeline->graphics.depth_compare_op = VK_COMPARE_OP_ALWAYS;
          }
          pipeline->graphics.stencil_test_enable = ds->stencilTestEnable == VK_TRUE;
-         pipeline->graphics.stencil_front = ds->front;
-         pipeline->graphics.stencil_back = ds->back;
+         pipeline->graphics.stencil_front = pvr_volcanic_stencil_state(&ds->front);
+         pipeline->graphics.stencil_back = pvr_volcanic_stencil_state(&ds->back);
       } else {
          const VkStencilOpState default_stencil = {
             .failOp = VK_STENCIL_OP_KEEP,
