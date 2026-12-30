@@ -249,6 +249,8 @@ enum border_bank {
    BORDER_AR,
    BORDER_RGA,
    BORDER_BGRA,
+   BORDER_BGA,
+   BORDER_ARGB,
    BORDER_BANK_COUNT,
 };
 
@@ -294,6 +296,14 @@ unsigned pvr_volcanic_border_bank(VkFormat format)
    case VK_FORMAT_X8_D24_UNORM_PACK32:
    case VK_FORMAT_D24_UNORM_S8_UINT:
    case VK_FORMAT_D32_SFLOAT_S8_UINT:
+   case VK_FORMAT_BC4_UNORM_BLOCK:
+   case VK_FORMAT_BC4_SNORM_BLOCK:
+   case VK_FORMAT_BC5_UNORM_BLOCK:
+   case VK_FORMAT_BC5_SNORM_BLOCK:
+   case VK_FORMAT_EAC_R11_UNORM_BLOCK:
+   case VK_FORMAT_EAC_R11_SNORM_BLOCK:
+   case VK_FORMAT_EAC_R11G11_UNORM_BLOCK:
+   case VK_FORMAT_EAC_R11G11_SNORM_BLOCK:
       return BORDER_AR;
    case VK_FORMAT_R8G8B8_UINT:
    case VK_FORMAT_R16G16B16_UINT:
@@ -303,9 +313,18 @@ unsigned pvr_volcanic_border_bank(VkFormat format)
    case VK_FORMAT_B10G11R11_UFLOAT_PACK32:
    case VK_FORMAT_E5B9G9R9_UFLOAT_PACK32:
    case VK_FORMAT_B5G6R5_UNORM_PACK16:
+   case VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK:
+   case VK_FORMAT_ETC2_R8G8B8_SRGB_BLOCK:
       return BORDER_RGA;
+   case VK_FORMAT_R5G6B5_UNORM_PACK16:
+      return BORDER_BGA;
+   case VK_FORMAT_B4G4R4A4_UNORM_PACK16:
+      return BORDER_ARGB;
    case VK_FORMAT_B8G8R8A8_UNORM:
    case VK_FORMAT_B8G8R8A8_SRGB:
+   case VK_FORMAT_A1R5G5B5_UNORM_PACK16:
+   case VK_FORMAT_A4R4G4B4_UNORM_PACK16:
+   case VK_FORMAT_A2R10G10B10_UNORM_PACK32:
       return BORDER_BGRA;
    default:
       return BORDER_RGBA;
@@ -322,14 +341,15 @@ uint32_t pvr_volcanic_border_index(const struct pvr_sampler *sampler,
       return index;
 
    /* For formats without alpha the image swizzle supplies one. */
-   if (bank == BORDER_AR || bank == BORDER_RGA) {
+   if (bank == BORDER_AR || bank == BORDER_RGA || bank == BORDER_BGA) {
       if (index == VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK)
          return VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
       if (index == VK_BORDER_COLOR_INT_OPAQUE_BLACK)
          return VK_BORDER_COLOR_INT_TRANSPARENT_BLACK;
    }
 
-   if (index < PVR_VOLCANIC_BORDER_BUILTIN_COUNT ||
+   /* The other built-in colors are the same in any order. */
+   if ((index < PVR_VOLCANIC_BORDER_BUILTIN_COUNT && bank != BORDER_ARGB) ||
        sampler->vk.format != VK_FORMAT_UNDEFINED)
       return index;
 
@@ -354,6 +374,7 @@ static void pvr_volcanic_border_fill_entry(
          [BORDER_AR] = *color,
          [BORDER_RGA] = *color,
          [BORDER_BGRA] = *color,
+         [BORDER_BGA] = *color,
       };
       entries[BORDER_AR].ui[3] = color->ui[0];
       entries[BORDER_AR].ui[0] = color->ui[1];
@@ -361,6 +382,12 @@ static void pvr_volcanic_border_fill_entry(
 
       entries[BORDER_BGRA].ui[0] = color->ui[2];
       entries[BORDER_BGRA].ui[2] = color->ui[0];
+
+      entries[BORDER_BGA].ui[0] = color->ui[2];
+      entries[BORDER_BGA].ui[3] = color->ui[0];
+
+      for (unsigned i = 0; i < 4; i++)
+         entries[BORDER_ARGB].ui[(i + 1) % 4] = color->ui[i];
 
       /* Typed samplers also work without a combined descriptor. */
       if (vk_format != VK_FORMAT_UNDEFINED)

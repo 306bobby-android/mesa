@@ -12318,8 +12318,8 @@ static int run_shim_test_cache(enum fence_mode mode,
                { t_buf, ARRAY_SIZE(t_buf), sizeof(struct pvr_buffer_descriptor), 0U },
                { t_img, ARRAY_SIZE(t_img), sizeof(struct pvr_image_descriptor), 32U },
                { t_comb, ARRAY_SIZE(t_comb), sizeof(struct pvr_combined_image_sampler_descriptor), 64U },
-               { t_full, ARRAY_SIZE(t_full), sizeof(struct pvr_combined_image_sampler_descriptor), 128U },
-               { NULL, 0U, sizeof(struct pvr_combined_image_sampler_descriptor), 128U },
+               { t_full, ARRAY_SIZE(t_full), sizeof(struct pvr_combined_image_sampler_descriptor), sizeof(struct pvr_volcanic_sampler_states) },
+               { NULL, 0U, sizeof(struct pvr_combined_image_sampler_descriptor), sizeof(struct pvr_volcanic_sampler_states) },
             };
             for (unsigned c = 0; c < ARRAY_SIZE(size_cases); c++) {
                const VkMutableDescriptorTypeListEXT ml = {
@@ -12545,7 +12545,7 @@ static int run_shim_test_cache(enum fence_mode mode,
             uint8_t *slot2_desc = (uint8_t *)mset->mapping + mb1->offset + 2U * mb1->stride;
             uint8_t *slot2_tex = (uint8_t *)mset->tex_state_mapping + mb1->tex_state_offset + 2U * mb1->tex_state_stride;
             uint8_t *slot3_desc = (uint8_t *)mset->mapping + mb1->offset + 3U * mb1->stride;
-            uint8_t mzero[128] = { 0 };
+            uint8_t mzero[sizeof(struct pvr_volcanic_sampler_states)] = { 0 };
 
             const VkDescriptorBufferInfo mbi = { .buffer = buf, .offset = 0, .range = 256 };
             const VkDescriptorImageInfo mii_samp = { .imageView = smp_iv, .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };

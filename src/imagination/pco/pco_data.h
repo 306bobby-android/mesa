@@ -253,7 +253,7 @@ enum pco_image_meta {
 };
 
 /* Separate Volcanic samplers have normal and gather runs of heap slots. */
-#define PCO_VOLCANIC_SAMPLER_BANK_COUNT 4U
+#define PCO_VOLCANIC_SAMPLER_BANK_COUNT 6U
 
 /** PCO sampler descriptor metadata. */
 enum pco_sampler_meta {
