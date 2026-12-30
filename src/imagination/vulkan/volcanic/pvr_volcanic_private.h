@@ -597,8 +597,6 @@ struct pvr_volcanic_pipeline {
          struct vk_pipeline_layout *fs_layout;
 
          bool vs_gpl_decoupled;
-         bool vs_gpl_has_clip_xy;
-         uint8_t vs_gpl_clip_xy_off;
          struct pvr_volcanic_gpl_vs_input vs_gpl_inputs[PVR_VOLCANIC_MAX_VERTEX_ATTRIBS];
          uint8_t vs_gpl_output_count;
          struct pvr_volcanic_gpl_vs_output vs_gpl_outputs[PVR_VOLCANIC_MAX_GPL_VARYINGS];
@@ -606,8 +604,6 @@ struct pvr_volcanic_pipeline {
          bool fs_gpl_decoupled;
          bool fs_gpl_has_outputs;
          bool fs_gpl_olchk_emitted;
-         bool fs_gpl_uses_clip_xy;
-         uint16_t fs_gpl_clip_xy_cf;
          uint8_t fs_gpl_abi_temps;
          uint8_t fs_gpl_output_mask;
          bool fs_gpl_dual_src;

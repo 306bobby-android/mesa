@@ -4190,6 +4190,21 @@ static void volcanic_blend_precision(nir_lower_blend_options *opts)
    }
 }
 
+/* gl_FragCoord.xy is the sample position on Volcanic, go to the pixel center. */
+static bool center_fragcoord_xy(nir_builder *b, nir_intrinsic_instr *intr, UNUSED void *data)
+{
+   if ((intr->intrinsic != nir_intrinsic_load_input &&
+        intr->intrinsic != nir_intrinsic_load_interpolated_input) ||
+       nir_intrinsic_io_semantics(intr).location != VARYING_SLOT_POS ||
+       nir_intrinsic_component(intr) >= 2)
+      return false;
+
+   b->cursor = nir_after_instr(&intr->instr);
+   nir_def *center = nir_fadd_imm(b, nir_ffloor(b, &intr->def), 0.5f);
+   nir_def_rewrite_uses_after(&intr->def, center);
+   return true;
+}
+
 /**
  * \brief Lowers a NIR shader.
  *
@@ -4886,6 +4901,11 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
                frag_in_scalar_filter,
                nir);
    }
+
+   if (is_volcanic && nir->info.stage == MESA_SHADER_FRAGMENT &&
+       !data->fs.uses.sample_shading && !nir->info.fs.uses_sample_shading)
+      NIR_PASS(_, nir, nir_shader_intrinsics_pass, center_fragcoord_xy,
+               nir_metadata_control_flow, NULL);
 
    pco_nir_opt(ctx, nir, data, true);
 

@@ -64,7 +64,7 @@
 #define PVR_VOLCANIC_GPL_PROLOG_CACHE_MAGIC    0x50564750U /* "PVGP" */
 #define PVR_VOLCANIC_GPL_EPILOG_CACHE_MAGIC    0x50564745U /* "PVGE" */
 #define PVR_VOLCANIC_GPL_DEPTH_LTO_CACHE_MAGIC 0x50564744U /* "PVGD" */
-#define PVR_VOLCANIC_CACHE_VERSION             56U
+#define PVR_VOLCANIC_CACHE_VERSION             57U
 
 /* Only the low 8 bits count, and the rest would spill into other PPP fields. */
 static VkStencilOpState pvr_volcanic_stencil_state(const VkStencilOpState *in)
@@ -515,7 +515,6 @@ struct pvr_volcanic_clamp_state {
    pco_data fs_data;
    pco_data vs_data;
    struct vk_pipeline_layout *layout;
-   unsigned clip_xy_loc;
    uint32_t fs_vp_start;
    uint32_t fs_vp_count;
 };
@@ -4063,102 +4062,6 @@ static VkResult pvr_volcanic_lower_xfb(nir_shader *nir, pco_data *data,
    return VK_SUCCESS;
 }
 
-/* POS loads are scalar after pco_lower_nir, including those generated for
- * input attachments. Link the private varying here so application linkage
- * and dead-component elimination have already finished.
- */
-struct fragcoord_state {
-   unsigned location;
-   unsigned vp_start;
-   bool pixel_center;
-};
-
-static bool is_fragcoord_xy(nir_intrinsic_instr *intr)
-{
-   return (intr->intrinsic == nir_intrinsic_load_input ||
-           intr->intrinsic == nir_intrinsic_load_interpolated_input) &&
-          nir_intrinsic_io_semantics(intr).location == VARYING_SLOT_POS &&
-          nir_intrinsic_component(intr) < 2;
-}
-
-static bool reads_fragcoord_xy(nir_shader *fs)
-{
-   nir_foreach_block (block, nir_shader_get_entrypoint(fs)) {
-      nir_foreach_instr (instr, block) {
-         if (instr->type == nir_instr_type_intrinsic &&
-             is_fragcoord_xy(nir_instr_as_intrinsic(instr)))
-            return true;
-      }
-   }
-   return false;
-}
-
-static bool lower_fragcoord_xy(nir_builder *b, nir_intrinsic_instr *intr, void *data)
-{
-   const struct fragcoord_state *state = data;
-   if (!is_fragcoord_xy(intr))
-      return false;
-
-   unsigned axis = nir_intrinsic_component(intr);
-   assert(intr->def.num_components == 1);
-   b->cursor = nir_before_instr(&intr->instr);
-   nir_def *zero = nir_imm_int(b, 0);
-   nir_def *clip = nir_load_input(b, 1, 32, zero,
-      .component = axis, .dest_type = nir_type_float32,
-      .io_semantics = { .location = state->location, .num_slots = 1 });
-   /* FITRP returns sum(lambda * clip / w) / sum(lambda / w).
-    * POS.w is sum(lambda / w), so their product is the screen-linear NDC.
-    */
-   nir_def *rhw = nir_load_input(b, 1, 32, zero,
-      .component = 3, .dest_type = nir_type_float32,
-      .io_semantics = { .location = VARYING_SLOT_POS, .num_slots = 1 });
-   nir_def *center = nir_load_preamble(b, 1, 32, .base = state->vp_start + axis);
-   nir_def *half = nir_load_preamble(b, 1, 32, .base = state->vp_start + 2 + axis);
-   nir_def *coord = nir_ffma(b, nir_fmul(b, clip, rhw), half, center);
-   /* Cancel interpolation error before e.g. converting x + y to a UBO
-    * index. Single-sample fragment coordinates are exact pixel centers.
-    */
-   if (state->pixel_center)
-      coord = nir_fadd_imm(b, nir_ffloor(b, coord), 0.5f);
-   nir_def_replace(&intr->def, coord);
-   return true;
-}
-
-/* Without room for the varying, take the sample position. The registers with the
- * pixel position are relative to the tile. Go back to the center of the pixel.
- */
-static bool center_fragcoord_xy(nir_builder *b, nir_intrinsic_instr *intr, void *data)
-{
-   if (!is_fragcoord_xy(intr))
-      return false;
-
-   b->cursor = nir_after_instr(&intr->instr);
-   nir_def *center = nir_fadd_imm(b, nir_ffloor(b, &intr->def), 0.5f);
-   nir_def_rewrite_uses_after(&intr->def, center);
-   return true;
-}
-
-static bool export_clip_xy(nir_builder *b, nir_intrinsic_instr *intr, void *data)
-{
-   const struct fragcoord_state *state = data;
-   if (intr->intrinsic != nir_intrinsic_store_output ||
-       nir_intrinsic_io_semantics(intr).location != VARYING_SLOT_POS)
-      return false;
-
-   unsigned component = nir_intrinsic_component(intr);
-   unsigned mask = nir_intrinsic_write_mask(intr) & (3u >> component);
-   if (!mask)
-      return false;
-
-   b->cursor = nir_before_instr(&intr->instr);
-   u_foreach_bit (i, mask) {
-      nir_store_output(b, nir_channel(b, intr->src[0].ssa, i), intr->src[1].ssa,
-         .write_mask = 1, .component = component + i, .src_type = nir_type_float32,
-         .io_semantics = { .location = state->location, .num_slots = 1 });
-   }
-   return true;
-}
-
 static uint32_t generic_varying_slots(const nir_variable *var)
 {
    const unsigned slot = var->data.location - VARYING_SLOT_VAR0;
@@ -4167,14 +4070,6 @@ static uint32_t generic_varying_slots(const nir_variable *var)
 
    const unsigned count = glsl_count_attribute_slots(var->type, false);
    return BITFIELD_RANGE(slot, MIN2(count, MAX_VARYING - slot));
-}
-
-static uint32_t generic_varying_mask(nir_shader *nir, nir_variable_mode mode)
-{
-   uint32_t mask = 0;
-   nir_foreach_variable_with_modes (var, nir, mode)
-      mask |= generic_varying_slots(var);
-   return mask;
 }
 
 static void lower_fragment_ex(struct pvr_volcanic_pipeline *pipeline,
@@ -4221,129 +4116,6 @@ static void lower_fragment(struct pvr_volcanic_pipeline *pipeline,
          pvr_volcanic_compute_fs_uncond_color_mask(pipeline, fs, pre_disc);
    }
    lower_fragment_ex(pipeline, ctx, vs, fs, data, false);
-}
-
-/* Vertices of up to 128 components work. Beyond that the fragment job locks
- * up. Applications can use all of them, so only take two if they are free.
- */
-#define PVR_VOLCANIC_MAX_VERTEX_OUTPUT_COMPONENTS 128U
-
-static bool has_room_for_clip_xy(nir_shader *vs)
-{
-   unsigned comps = 0U;
-   nir_foreach_shader_out_variable (var, vs)
-      comps += glsl_get_component_slots(var->type);
-   return comps + 2U <= PVR_VOLCANIC_MAX_VERTEX_OUTPUT_COMPONENTS;
-}
-
-/* Per-sample MSAA shading reads hardware POSITIONSAMPLE.{x,y} (SR 28/30)
- * directly via PCO_SR_X_S/Y_S; pixel-center clip_xy lowering loses subpixel
- * sample offsets.
- */
-static bool needs_clip_xy(nir_shader *fs, const pco_data *fs_data)
-{
-   return reads_fragcoord_xy(fs) &&
-          !(fs_data->fs.uses.sample_shading && fs_data->fs.rasterization_samples > 1U);
-}
-
-static VkResult link_fragcoord_xy(struct pvr_volcanic_pipeline *pipeline,
-                                  nir_shader *vs, nir_shader *fs, pco_data *fs_data)
-{
-   if (!needs_clip_xy(fs, fs_data))
-      return VK_SUCCESS;
-
-   uint32_t free_slots = ~(generic_varying_mask(vs, nir_var_shader_out) |
-                           generic_varying_mask(fs, nir_var_shader_in));
-   if (!free_slots || !has_room_for_clip_xy(vs)) {
-      fs_data->fs.fragcoord_from_sample = true;
-      nir_shader_intrinsics_pass(fs, center_fragcoord_xy,
-                                 nir_metadata_control_flow, NULL);
-      return VK_SUCCESS;
-   }
-   struct fragcoord_state state = {
-      .location = VARYING_SLOT_VAR0 + u_bit_scan(&free_slots),
-      .vp_start = MAX2(fs_data->common.preamble.count, fs_data->common.shareds),
-      .pixel_center = fs_data->fs.rasterization_samples == 1,
-   };
-
-   nir_variable *out = nir_variable_create(vs, nir_var_shader_out, glsl_vec2_type(), "clip_xy");
-   nir_variable *in = nir_variable_create(fs, nir_var_shader_in, glsl_vec2_type(), "clip_xy");
-   out->data.location = in->data.location = state.location;
-   out->data.interpolation = in->data.interpolation = INTERP_MODE_SMOOTH;
-
-   if (fs_data->fs.depth_clamp.count) {
-      state.vp_start = pipeline->graphics.fs_fragcoord_vp_start;
-   } else {
-      fs_data->common.shareds = fs_data->common.preamble.count = state.vp_start + 4;
-      pipeline->graphics.fs_fragcoord_vp_start = state.vp_start;
-      pipeline->graphics.fs_fragcoord_vp_count = 4;
-   }
-   nir_shader_intrinsics_pass(vs, export_clip_xy, nir_metadata_control_flow, &state);
-   nir_shader_intrinsics_pass(fs, lower_fragcoord_xy, nir_metadata_control_flow, &state);
-   return VK_SUCCESS;
-}
-
-static unsigned
-pvr_volcanic_fs_clip_xy_loc(const nir_shader *fs)
-{
-   nir_foreach_shader_in_variable (in, fs) {
-      if (in->name && strcmp(in->name, "clip_xy") == 0)
-         return in->data.location;
-   }
-   return ~0U;
-}
-
-/* The vertex shader already exports clip_xy. Rebuild only the fragment side. */
-static void
-pvr_volcanic_reapply_fs_fragcoord_xy(struct pvr_volcanic_pipeline *pipeline,
-                                     nir_shader *fs, pco_data *fs_data,
-                                     unsigned clip_xy_loc)
-{
-   if (!needs_clip_xy(fs, fs_data))
-      return;
-   if (clip_xy_loc == ~0U) {
-      fs_data->fs.fragcoord_from_sample = true;
-      nir_shader_intrinsics_pass(fs, center_fragcoord_xy,
-                                 nir_metadata_control_flow, NULL);
-      return;
-   }
-
-   nir_variable *in =
-      nir_variable_create(fs, nir_var_shader_in, glsl_vec2_type(), "clip_xy");
-   in->data.location = clip_xy_loc;
-   in->data.interpolation = INTERP_MODE_SMOOTH;
-
-   struct fragcoord_state state = {
-      .location = clip_xy_loc,
-      .vp_start = pipeline->graphics.fs_fragcoord_vp_start,
-      .pixel_center = fs_data->fs.rasterization_samples == 1,
-   };
-   if (!fs_data->fs.depth_clamp.count) {
-      state.vp_start = MAX2(fs_data->common.preamble.count, fs_data->common.shareds);
-      fs_data->common.shareds = fs_data->common.preamble.count = state.vp_start + 4U;
-      pipeline->graphics.fs_fragcoord_vp_start = state.vp_start;
-      pipeline->graphics.fs_fragcoord_vp_count = 4U;
-   }
-   nir_shader_intrinsics_pass(fs, lower_fragcoord_xy, nir_metadata_control_flow,
-                              &state);
-}
-
-/* The fragment shader already reads clip_xy at clip_xy_loc. Rebuild only the
- * vertex side.
- */
-static void
-pvr_volcanic_reapply_vs_fragcoord_xy(nir_shader *vs, unsigned clip_xy_loc)
-{
-   if (clip_xy_loc == ~0U)
-      return;
-
-   nir_variable *out =
-      nir_variable_create(vs, nir_var_shader_out, glsl_vec2_type(), "clip_xy");
-   out->data.location = clip_xy_loc;
-   out->data.interpolation = INTERP_MODE_SMOOTH;
-   struct fragcoord_state state = { .location = clip_xy_loc };
-   nir_shader_intrinsics_pass(vs, export_clip_xy, nir_metadata_control_flow,
-                              &state);
 }
 
 static bool
@@ -9228,15 +9000,12 @@ static void
 pvr_volcanic_setup_gpl_fs_data(struct pvr_volcanic_pipeline *pipeline,
                                pco_data *fs_data,
                                nir_shader *fs_nir,
-                               struct vk_pipeline_layout *stage_layout,
-                               unsigned clip_xy_loc)
+                               struct vk_pipeline_layout *stage_layout)
 {
    /* Allocate independent FS coefficients, linked to the VS via PDS DOUTI. */
    pvr_volcanic_setup_builtin_coeffs(pipeline, fs_data, NULL, fs_nir);
 
    pipeline->graphics.fs_gpl_input_count = 0U;
-   pipeline->graphics.fs_gpl_uses_clip_xy = false;
-   pipeline->graphics.fs_gpl_clip_xy_cf = 0U;
    for (unsigned loc = VARYING_SLOT_VAR0; loc < VARYING_SLOT_MAX; loc++) {
       nir_variable *var = nir_find_variable_with_location(fs_nir, nir_var_shader_in, loc);
       if (!var)
@@ -9248,10 +9017,7 @@ pvr_volcanic_setup_gpl_fs_data(struct pvr_volcanic_pipeline *pipeline,
       };
       fs_data->fs.varyings[loc] = range;
       fs_data->common.coeffs += range.count;
-      if (loc == clip_xy_loc) {
-         pipeline->graphics.fs_gpl_uses_clip_xy = true;
-         pipeline->graphics.fs_gpl_clip_xy_cf = (uint16_t)range.start;
-      } else if (pipeline->graphics.fs_gpl_input_count < PVR_VOLCANIC_MAX_GPL_VARYINGS) {
+      if (pipeline->graphics.fs_gpl_input_count < PVR_VOLCANIC_MAX_GPL_VARYINGS) {
          enum glsl_interp_mode mode = var->data.interpolation;
          if (mode == INTERP_MODE_NONE)
             mode = INTERP_MODE_SMOOTH;
@@ -9332,8 +9098,6 @@ struct pvr_volcanic_pre_pp_src {
    uint32_t samples;
    uint32_t vp_start;
    uint32_t vp_count;
-   unsigned clip_xy_loc;
-   unsigned gpl_vs_clip_xy_loc;
 };
 
 static void
@@ -9440,9 +9204,6 @@ pvr_volcanic_rebuild_clamp_fs_pre_pp(const struct pvr_volcanic_pre_pp_src *src,
    src->pipeline->graphics.fs_fragcoord_vp_start = src->vp_start;
    src->pipeline->graphics.fs_fragcoord_vp_count = src->vp_count;
    lower_fragment_ex(src->pipeline, src->ctx, NULL, nir, &tmp_data, true);
-   if (src->clip_xy_loc != ~0U)
-      pvr_volcanic_reapply_fs_fragcoord_xy(src->pipeline, nir, &tmp_data,
-                                           src->clip_xy_loc);
    ralloc_free(tmp_ctx);
    return nir;
 }
@@ -9481,16 +9242,6 @@ pvr_volcanic_rebuild_gpl_vs_pre_pp(const struct pvr_volcanic_pre_pp_src *src,
    if (src->desc_in_memory)
       pvr_volcanic_keep_draw_desc_in_memory(&tmp_data);
    pvr_volcanic_gpl_lower_vs(src->ctx, vs_nir, &tmp_data);
-   if (src->clip_xy_loc != ~0U) {
-      nir_variable *out_clip =
-         nir_variable_create(vs_nir, nir_var_shader_out, glsl_vec2_type(),
-                             "gpl_clip_xy");
-      out_clip->data.location = src->clip_xy_loc;
-      out_clip->data.interpolation = INTERP_MODE_SMOOTH;
-      struct fragcoord_state fc_state = { .location = src->clip_xy_loc };
-      nir_shader_intrinsics_pass(vs_nir, export_clip_xy,
-                                 nir_metadata_control_flow, &fc_state);
-   }
    ralloc_free(tmp_ctx);
    return vs_nir;
 }
@@ -9533,24 +9284,6 @@ pvr_volcanic_rebuild_gpl_fs_pre_pp(const struct pvr_volcanic_pre_pp_src *src,
    if (src->desc_in_memory)
       pvr_volcanic_keep_draw_desc_in_memory(&tmp_data);
    pco_lower_nir(src->ctx, fs_nir, &tmp_data);
-   if (reads_fragcoord_xy(fs_nir) && src->clip_xy_loc != ~0U) {
-      struct fragcoord_state fc_state = {
-         .location = src->clip_xy_loc,
-         .vp_start = MAX2(tmp_data.common.preamble.count, tmp_data.common.shareds),
-         .pixel_center = tmp_data.fs.rasterization_samples == 1,
-      };
-      nir_variable *in_clip =
-         nir_variable_create(fs_nir, nir_var_shader_in, glsl_vec2_type(),
-                             "gpl_clip_xy");
-      in_clip->data.location = src->clip_xy_loc;
-      in_clip->data.interpolation = INTERP_MODE_SMOOTH;
-      tmp_data.common.shareds = tmp_data.common.preamble.count = fc_state.vp_start + 4U;
-      tmp_data.fs.uses.w = true;
-      src->pipeline->graphics.fs_fragcoord_vp_start = fc_state.vp_start;
-      src->pipeline->graphics.fs_fragcoord_vp_count = 4U;
-      nir_shader_intrinsics_pass(fs_nir, lower_fragcoord_xy,
-                                 nir_metadata_control_flow, &fc_state);
-   }
    ralloc_free(tmp_ctx);
    return fs_nir;
 }
@@ -9643,9 +9376,6 @@ pvr_volcanic_rebuild_linked_pre_pp(const struct pvr_volcanic_pre_pp_src *src,
       src->pipeline->graphics.fs_fragcoord_vp_start = src->vp_start;
       src->pipeline->graphics.fs_fragcoord_vp_count = src->vp_count;
       lower_fragment(src->pipeline, src->ctx, vs_nir, fs_nir, &fs_data);
-      if (vs_nir)
-         pvr_volcanic_reapply_fs_fragcoord_xy(src->pipeline, fs_nir, &fs_data,
-                                              src->clip_xy_loc);
       ralloc_free(tmp_ctx);
       return fs_nir;
    }
@@ -9656,18 +9386,6 @@ pvr_volcanic_rebuild_linked_pre_pp(const struct pvr_volcanic_pre_pp_src *src,
       pco_lower_nir(src->ctx, vs_nir, &vs_data);
    else
       pvr_volcanic_gpl_lower_vs(src->ctx, vs_nir, &vs_data);
-   if (fs_nir) {
-      pvr_volcanic_reapply_vs_fragcoord_xy(vs_nir, src->clip_xy_loc);
-   } else if (!src->depth_only && src->gpl_vs_clip_xy_loc != ~0U) {
-      nir_variable *out_clip =
-         nir_variable_create(vs_nir, nir_var_shader_out, glsl_vec2_type(),
-                             "gpl_clip_xy");
-      out_clip->data.location = src->gpl_vs_clip_xy_loc;
-      out_clip->data.interpolation = INTERP_MODE_SMOOTH;
-      struct fragcoord_state fc_state = { .location = src->gpl_vs_clip_xy_loc };
-      nir_shader_intrinsics_pass(vs_nir, export_clip_xy,
-                                 nir_metadata_control_flow, &fc_state);
-   }
    ralloc_free(tmp_ctx);
    return vs_nir;
 }
@@ -10072,7 +9790,6 @@ pvr_volcanic_compile_fragment_with_retry(
    const pco_data *vs_data,
    struct vk_pipeline_layout *layout,
    bool is_gpl,
-   unsigned gpl_clip_xy_loc,
    nir_shader **fs_nir_inout,
    pco_data *fs_data,
    const struct pvr_volcanic_pre_pp_src *pre_pp_src,
@@ -10093,12 +9810,8 @@ pvr_volcanic_compile_fragment_with_retry(
    const uint32_t orig_vp_count = pipeline->graphics.fs_fragcoord_vp_count;
    struct pvr_volcanic_gpl_fs_input orig_gpl_inputs[PVR_VOLCANIC_MAX_GPL_VARYINGS];
    uint32_t orig_gpl_input_count = 0U;
-   bool orig_gpl_uses_clip_xy = false;
-   uint16_t orig_gpl_clip_xy_cf = 0U;
    if (is_gpl) {
       orig_gpl_input_count = pipeline->graphics.fs_gpl_input_count;
-      orig_gpl_uses_clip_xy = pipeline->graphics.fs_gpl_uses_clip_xy;
-      orig_gpl_clip_xy_cf = pipeline->graphics.fs_gpl_clip_xy_cf;
       memcpy(orig_gpl_inputs, pipeline->graphics.fs_gpl_inputs,
              orig_gpl_input_count * sizeof(orig_gpl_inputs[0]));
    }
@@ -10121,7 +9834,7 @@ pvr_volcanic_compile_fragment_with_retry(
          pco_postprocess_nir(ctx, pre_pp_nir, &retry_data);
          if (is_gpl)
             pvr_volcanic_setup_gpl_fs_data(pipeline, &retry_data, pre_pp_nir,
-                                           layout, gpl_clip_xy_loc);
+                                           layout);
          else
             pvr_volcanic_setup_fragment_data(dev_info, pipeline, &retry_data,
                                              vs_data, pre_pp_nir, layout);
@@ -10147,8 +9860,6 @@ pvr_volcanic_compile_fragment_with_retry(
          pipeline->graphics.fs_fragcoord_vp_count = orig_vp_count;
          if (is_gpl) {
             pipeline->graphics.fs_gpl_input_count = orig_gpl_input_count;
-            pipeline->graphics.fs_gpl_uses_clip_xy = orig_gpl_uses_clip_xy;
-            pipeline->graphics.fs_gpl_clip_xy_cf = orig_gpl_clip_xy_cf;
             memcpy(pipeline->graphics.fs_gpl_inputs, orig_gpl_inputs,
                    orig_gpl_input_count * sizeof(orig_gpl_inputs[0]));
          }
@@ -10186,8 +9897,7 @@ pvr_volcanic_compile_fragment_with_retry(
    retry_data.volcanic.high_reg_pressure = true;
    pco_postprocess_nir(ctx, pre_pp_nir, &retry_data);
    if (is_gpl)
-      pvr_volcanic_setup_gpl_fs_data(pipeline, &retry_data, pre_pp_nir, layout,
-                                     gpl_clip_xy_loc);
+      pvr_volcanic_setup_gpl_fs_data(pipeline, &retry_data, pre_pp_nir, layout);
    else
       pvr_volcanic_setup_fragment_data(dev_info, pipeline, &retry_data, vs_data,
                                        pre_pp_nir, layout);
@@ -10223,8 +9933,6 @@ pvr_volcanic_compile_fragment_with_retry(
    pipeline->graphics.fs_fragcoord_vp_count = orig_vp_count;
    if (is_gpl) {
       pipeline->graphics.fs_gpl_input_count = orig_gpl_input_count;
-      pipeline->graphics.fs_gpl_uses_clip_xy = orig_gpl_uses_clip_xy;
-      pipeline->graphics.fs_gpl_clip_xy_cf = orig_gpl_clip_xy_cf;
       memcpy(pipeline->graphics.fs_gpl_inputs, orig_gpl_inputs,
              orig_gpl_input_count * sizeof(orig_gpl_inputs[0]));
    }
@@ -10440,7 +10148,6 @@ pvr_volcanic_save_clamp_state(struct pvr_device *device,
    mtx_init(&cs->lock, mtx_plain);
    pvr_volcanic_save_draw_desc_data(&cs->fs_data, fs_data, cs->mem_ctx);
    cs->layout = layout ? vk_pipeline_layout_ref(layout) : NULL;
-   cs->clip_xy_loc = ~0U;
    cs->fs_vp_start = pipeline->graphics.fs_fragcoord_vp_start;
    cs->fs_vp_count = pipeline->graphics.fs_fragcoord_vp_count;
    pipeline->graphics.clamp_state = cs;
@@ -10537,8 +10244,6 @@ pvr_volcanic_get_clamp_pipeline(struct pvr_device *device,
    cp->graphics.fs_fragcoord_vp_start = cs->fs_vp_start;
    cp->graphics.fs_fragcoord_vp_count = cs->fs_vp_count;
    lower_fragment_ex(cp, ctx, NULL, fs_nir, &fs_data, true);
-   if (cs->clip_xy_loc != ~0U)
-      pvr_volcanic_reapply_fs_fragcoord_xy(cp, fs_nir, &fs_data, cs->clip_xy_loc);
    pco_data fs_pre_pp_data = { 0 };
    pvr_volcanic_save_draw_pre_pp_data(fs_nir, &fs_data, &fs_pre_pp_data, mem_ctx);
    struct pvr_volcanic_pre_pp_src fs_pre_pp_src = {
@@ -10552,7 +10257,6 @@ pvr_volcanic_get_clamp_pipeline(struct pvr_device *device,
       .is_fs = true,
       .vp_start = cs->fs_vp_start,
       .vp_count = cs->fs_vp_count,
-      .clip_xy_loc = cs->clip_xy_loc,
    };
    pco_postprocess_nir(ctx, fs_nir, &fs_data);
    pvr_volcanic_setup_fragment_data(&device->pdevice->dev_info,
@@ -10572,8 +10276,6 @@ pvr_volcanic_get_clamp_pipeline(struct pvr_device *device,
       cp->graphics.fs_fragcoord_vp_start = cs->fs_vp_start;
       cp->graphics.fs_fragcoord_vp_count = cs->fs_vp_count;
       lower_fragment_ex(cp, ctx, NULL, fs_nir, &fs_data, true);
-      if (cs->clip_xy_loc != ~0U)
-         pvr_volcanic_reapply_fs_fragcoord_xy(cp, fs_nir, &fs_data, cs->clip_xy_loc);
       pvr_volcanic_save_draw_pre_pp_data(fs_nir, &fs_data, &fs_pre_pp_data, mem_ctx);
       pco_postprocess_nir(ctx, fs_nir, &fs_data);
       pvr_volcanic_setup_fragment_data(&device->pdevice->dev_info,
@@ -10588,7 +10290,7 @@ pvr_volcanic_get_clamp_pipeline(struct pvr_device *device,
 
    pco_shader *fs_shader = pvr_volcanic_compile_fragment_with_retry(
       ctx, &device->pdevice->dev_info, cp, &cs->vs_data, cs->layout,
-      false, ~0U, &fs_nir, &fs_data, &fs_pre_pp_src, &fs_pre_pp_data, mem_ctx);
+      false, &fs_nir, &fs_data, &fs_pre_pp_src, &fs_pre_pp_data, mem_ctx);
    uint8_t *tmp_bin = NULL;
    VkResult res = pvr_volcanic_upload_encoded_graphics_shader(
       device, &device->vk.alloc, fs_shader, &cp->graphics.fs_shader_bo,
@@ -11312,8 +11014,6 @@ static VkResult pvr_volcanic_gpl_merge_library(
          dst->graphics.vs_f32_npc = src->graphics.vs_f32_npc;
          dst->graphics.vs_f32_flat = src->graphics.vs_f32_flat;
          dst->graphics.vs_gpl_decoupled = src->graphics.vs_gpl_decoupled;
-         dst->graphics.vs_gpl_has_clip_xy = src->graphics.vs_gpl_has_clip_xy;
-         dst->graphics.vs_gpl_clip_xy_off = src->graphics.vs_gpl_clip_xy_off;
          memcpy(dst->graphics.vs_gpl_inputs, src->graphics.vs_gpl_inputs,
                 sizeof(dst->graphics.vs_gpl_inputs));
          dst->graphics.vs_gpl_output_count = src->graphics.vs_gpl_output_count;
@@ -11460,8 +11160,6 @@ static VkResult pvr_volcanic_gpl_merge_library(
          dst->graphics.fs_gpl_decoupled = src->graphics.fs_gpl_decoupled;
          dst->graphics.fs_gpl_has_outputs = src->graphics.fs_gpl_has_outputs;
          dst->graphics.fs_gpl_olchk_emitted = src->graphics.fs_gpl_olchk_emitted;
-         dst->graphics.fs_gpl_uses_clip_xy = src->graphics.fs_gpl_uses_clip_xy;
-         dst->graphics.fs_gpl_clip_xy_cf = src->graphics.fs_gpl_clip_xy_cf;
          dst->graphics.fs_gpl_abi_temps = src->graphics.fs_gpl_abi_temps;
          dst->graphics.fs_gpl_output_mask = src->graphics.fs_gpl_output_mask;
          dst->graphics.fs_gpl_dual_src = src->graphics.fs_gpl_dual_src;
@@ -11578,8 +11276,6 @@ struct pvr_volcanic_gpl_vs_cache_hdr {
    uint32_t vs_f32_npc;
    uint32_t vs_f32_flat;
    bool vs_gpl_decoupled;
-   bool vs_gpl_has_clip_xy;
-   uint8_t vs_gpl_clip_xy_off;
    struct pvr_volcanic_gpl_vs_input vs_gpl_inputs[PVR_VOLCANIC_MAX_VERTEX_ATTRIBS];
    uint8_t vs_gpl_output_count;
    struct pvr_volcanic_gpl_vs_output vs_gpl_outputs[PVR_VOLCANIC_MAX_GPL_VARYINGS];
@@ -11642,8 +11338,6 @@ struct pvr_volcanic_gpl_fs_cache_hdr {
    bool fs_gpl_decoupled;
    bool fs_gpl_has_outputs;
    bool fs_gpl_olchk_emitted;
-   bool fs_gpl_uses_clip_xy;
-   uint16_t fs_gpl_clip_xy_cf;
    uint8_t fs_gpl_abi_temps;
    uint8_t fs_gpl_output_mask;
    bool fs_gpl_dual_src;
@@ -11758,8 +11452,6 @@ pvr_volcanic_gpl_fill_vs_cache_hdr(
    hdr->vs_f32_npc = pipeline->graphics.vs_f32_npc;
    hdr->vs_f32_flat = pipeline->graphics.vs_f32_flat;
    hdr->vs_gpl_decoupled = pipeline->graphics.vs_gpl_decoupled;
-   hdr->vs_gpl_has_clip_xy = pipeline->graphics.vs_gpl_has_clip_xy;
-   hdr->vs_gpl_clip_xy_off = pipeline->graphics.vs_gpl_clip_xy_off;
    memcpy(hdr->vs_gpl_inputs, pipeline->graphics.vs_gpl_inputs,
           sizeof(hdr->vs_gpl_inputs));
    hdr->vs_gpl_output_count = pipeline->graphics.vs_gpl_output_count;
@@ -11831,8 +11523,6 @@ pvr_volcanic_gpl_apply_vs_cache_hdr(
    pipeline->graphics.vs_f32_npc = hdr->vs_f32_npc;
    pipeline->graphics.vs_f32_flat = hdr->vs_f32_flat;
    pipeline->graphics.vs_gpl_decoupled = hdr->vs_gpl_decoupled;
-   pipeline->graphics.vs_gpl_has_clip_xy = hdr->vs_gpl_has_clip_xy;
-   pipeline->graphics.vs_gpl_clip_xy_off = hdr->vs_gpl_clip_xy_off;
    memcpy(pipeline->graphics.vs_gpl_inputs, hdr->vs_gpl_inputs,
           sizeof(hdr->vs_gpl_inputs));
    pipeline->graphics.vs_gpl_output_count = hdr->vs_gpl_output_count;
@@ -12053,21 +11743,6 @@ static VkResult pvr_volcanic_gpl_compile_vs_lib(
 
    pvr_volcanic_gpl_lower_vs(ctx, vs_nir, &vs_data);
 
-   /* Export clip_xy unconditionally in standalone GPL VS so any linked FS that
-    * reads gl_FragCoord.xy works with zero recompilation via PDS DOUTI.
-    */
-   unsigned clip_xy_loc = ~0U;
-   uint32_t free_slots = ~generic_varying_mask(vs_nir, nir_var_shader_out);
-   if (free_slots != 0U) {
-      clip_xy_loc = VARYING_SLOT_VAR0 + u_bit_scan(&free_slots);
-      nir_variable *out_clip =
-         nir_variable_create(vs_nir, nir_var_shader_out, glsl_vec2_type(), "gpl_clip_xy");
-      out_clip->data.location = clip_xy_loc;
-      out_clip->data.interpolation = INTERP_MODE_SMOOTH;
-      struct fragcoord_state fc_state = { .location = clip_xy_loc };
-      nir_shader_intrinsics_pass(vs_nir, export_clip_xy, nir_metadata_control_flow, &fc_state);
-   }
-
    pco_data vs_pre_pp_data = { 0 };
    pvr_volcanic_save_draw_pre_pp_data(vs_nir, &vs_data, &vs_pre_pp_data, mem_ctx);
    struct pvr_volcanic_pre_pp_src vs_pre_pp_src = {
@@ -12082,7 +11757,6 @@ static VkResult pvr_volcanic_gpl_compile_vs_lib(
       .in_comps = in_comps,
       .in_used = in_used,
       .vs_robust = stage_robust,
-      .clip_xy_loc = clip_xy_loc,
    };
    pco_postprocess_nir(ctx, vs_nir, &vs_data);
 
@@ -12106,19 +11780,6 @@ static VkResult pvr_volcanic_gpl_compile_vs_lib(
       vs_pre_pp_src.desc_in_memory = true;
       pvr_volcanic_gpl_lower_vs(ctx, vs_nir, &vs_data);
 
-      clip_xy_loc = ~0U;
-      uint32_t retry_free_slots = ~generic_varying_mask(vs_nir, nir_var_shader_out);
-      if (retry_free_slots != 0U) {
-         clip_xy_loc = VARYING_SLOT_VAR0 + u_bit_scan(&retry_free_slots);
-         nir_variable *out_clip =
-            nir_variable_create(vs_nir, nir_var_shader_out, glsl_vec2_type(), "gpl_clip_xy");
-         out_clip->data.location = clip_xy_loc;
-         out_clip->data.interpolation = INTERP_MODE_SMOOTH;
-         struct fragcoord_state fc_state = { .location = clip_xy_loc };
-         nir_shader_intrinsics_pass(vs_nir, export_clip_xy, nir_metadata_control_flow, &fc_state);
-      }
-
-      vs_pre_pp_src.clip_xy_loc = clip_xy_loc;
       pvr_volcanic_save_draw_pre_pp_data(vs_nir, &vs_data, &vs_pre_pp_data, mem_ctx);
       pco_postprocess_nir(ctx, vs_nir, &vs_data);
       const bool retry_allow_psiz =
@@ -12268,16 +11929,10 @@ static VkResult pvr_volcanic_gpl_compile_vs_lib(
 
    const unsigned pos_count = vs_data.vs.varyings[VARYING_SLOT_POS].count;
    pipeline->graphics.vs_gpl_output_count = 0U;
-   pipeline->graphics.vs_gpl_has_clip_xy = false;
    for (unsigned loc = VARYING_SLOT_VAR0; loc < VARYING_SLOT_MAX; loc++) {
       const pco_range r = vs_data.vs.varyings[loc];
       if (r.count == 0U)
          continue;
-      if (loc == clip_xy_loc) {
-         pipeline->graphics.vs_gpl_has_clip_xy = true;
-         pipeline->graphics.vs_gpl_clip_xy_off = (uint8_t)(r.start - pos_count);
-         continue;
-      }
       if (pipeline->graphics.vs_gpl_output_count >= PVR_VOLCANIC_MAX_GPL_VARYINGS)
          break;
       nir_variable *out = nir_find_variable_with_location(vs_nir, nir_var_shader_out, loc);
@@ -12454,8 +12109,6 @@ static VkResult pvr_volcanic_gpl_compile_fs_lib(
                   pipeline->graphics.fs_gpl_decoupled = hdr->fs_gpl_decoupled;
                   pipeline->graphics.fs_gpl_has_outputs = hdr->fs_gpl_has_outputs;
                   pipeline->graphics.fs_gpl_olchk_emitted = hdr->fs_gpl_olchk_emitted;
-                  pipeline->graphics.fs_gpl_uses_clip_xy = hdr->fs_gpl_uses_clip_xy;
-                  pipeline->graphics.fs_gpl_clip_xy_cf = hdr->fs_gpl_clip_xy_cf;
                   pipeline->graphics.fs_gpl_abi_temps = hdr->fs_gpl_abi_temps;
                   pipeline->graphics.fs_gpl_output_mask = hdr->fs_gpl_output_mask;
                   pipeline->graphics.fs_gpl_dual_src = hdr->fs_gpl_dual_src;
@@ -12635,35 +12288,6 @@ static VkResult pvr_volcanic_gpl_compile_fs_lib(
 
    pco_lower_nir(ctx, fs_nir, &fs_data);
 
-   /* Lower gl_FragCoord.xy against a private varying slot; the link-time PDS
-    * DOUTI table will bind it directly to the VS library's clip_xy slot.
-    */
-   unsigned clip_xy_loc = ~0U;
-   if (needs_clip_xy(fs_nir, &fs_data)) {
-      uint32_t free_slots = ~generic_varying_mask(fs_nir, nir_var_shader_in);
-      if (!free_slots) {
-         pvr_volcanic_diag_compile_end_stage();
-         PVR_DIAG_OP_END(diag_fs_tok);
-         return vk_error(device, VK_ERROR_FEATURE_NOT_PRESENT);
-      }
-      clip_xy_loc = VARYING_SLOT_VAR0 + u_bit_scan(&free_slots);
-      struct fragcoord_state fc_state = {
-         .location = clip_xy_loc,
-         .vp_start = MAX2(fs_data.common.preamble.count, fs_data.common.shareds),
-         .pixel_center = fs_data.fs.rasterization_samples == 1,
-      };
-      nir_variable *in_clip =
-         nir_variable_create(fs_nir, nir_var_shader_in, glsl_vec2_type(), "gpl_clip_xy");
-      in_clip->data.location = clip_xy_loc;
-      in_clip->data.interpolation = INTERP_MODE_SMOOTH;
-      fs_data.common.shareds = fs_data.common.preamble.count = fc_state.vp_start + 4U;
-      fs_data.fs.uses.w = true;
-      pipeline->graphics.fs_fragcoord_vp_start = fc_state.vp_start;
-      pipeline->graphics.fs_fragcoord_vp_count = 4U;
-      nir_shader_intrinsics_pass(fs_nir, lower_fragcoord_xy,
-                                 nir_metadata_control_flow, &fc_state);
-   }
-
    pco_data fs_pre_pp_data = { 0 };
    pvr_volcanic_save_draw_pre_pp_data(fs_nir, &fs_data, &fs_pre_pp_data, mem_ctx);
    struct pvr_volcanic_pre_pp_src fs_pre_pp_src = {
@@ -12678,13 +12302,10 @@ static VkResult pvr_volcanic_gpl_compile_fs_lib(
       .fs_robust = stage_robust,
       .sample_shading = sample_shading,
       .samples = samples,
-      .clip_xy_loc = clip_xy_loc,
    };
-   unsigned final_clip_xy_loc = clip_xy_loc;
    pco_postprocess_nir(ctx, fs_nir, &fs_data);
 
-   pvr_volcanic_setup_gpl_fs_data(pipeline, &fs_data, fs_nir, stage_layout,
-                                  clip_xy_loc);
+   pvr_volcanic_setup_gpl_fs_data(pipeline, &fs_data, fs_nir, stage_layout);
 
    if (pvr_volcanic_nir_uses_intrinsic(fs_nir, nir_intrinsic_load_packed_sample_location_pco) &&
        fs_data.fs.sample_locations.count == 0U) {
@@ -12720,39 +12341,10 @@ static VkResult pvr_volcanic_gpl_compile_fs_lib(
       pipeline->graphics.fs_fragcoord_vp_count = gpl_vp_count;
       pco_lower_nir(ctx, fs_nir, &fs_data);
 
-      unsigned clip_xy_loc = ~0U;
-      if (needs_clip_xy(fs_nir, &fs_data)) {
-         uint32_t free_slots = ~generic_varying_mask(fs_nir, nir_var_shader_in);
-         if (!free_slots) {
-            pvr_volcanic_diag_compile_end_stage();
-            PVR_DIAG_OP_END(diag_fs_tok);
-            return vk_error(device, VK_ERROR_FEATURE_NOT_PRESENT);
-         }
-         clip_xy_loc = VARYING_SLOT_VAR0 + u_bit_scan(&free_slots);
-         struct fragcoord_state fc_state = {
-            .location = clip_xy_loc,
-            .vp_start = MAX2(fs_data.common.preamble.count, fs_data.common.shareds),
-            .pixel_center = fs_data.fs.rasterization_samples == 1,
-         };
-         nir_variable *in_clip =
-            nir_variable_create(fs_nir, nir_var_shader_in, glsl_vec2_type(), "gpl_clip_xy");
-         in_clip->data.location = clip_xy_loc;
-         in_clip->data.interpolation = INTERP_MODE_SMOOTH;
-         fs_data.common.shareds = fs_data.common.preamble.count = fc_state.vp_start + 4U;
-         fs_data.fs.uses.w = true;
-         pipeline->graphics.fs_fragcoord_vp_start = fc_state.vp_start;
-         pipeline->graphics.fs_fragcoord_vp_count = 4U;
-         nir_shader_intrinsics_pass(fs_nir, lower_fragcoord_xy,
-                                    nir_metadata_control_flow, &fc_state);
-      }
-
-      final_clip_xy_loc = clip_xy_loc;
       fs_pre_pp_src.desc_in_memory = true;
-      fs_pre_pp_src.clip_xy_loc = clip_xy_loc;
       pvr_volcanic_save_draw_pre_pp_data(fs_nir, &fs_data, &fs_pre_pp_data, mem_ctx);
       pco_postprocess_nir(ctx, fs_nir, &fs_data);
-      pvr_volcanic_setup_gpl_fs_data(pipeline, &fs_data, fs_nir, stage_layout,
-                                     clip_xy_loc);
+      pvr_volcanic_setup_gpl_fs_data(pipeline, &fs_data, fs_nir, stage_layout);
 
       if (pvr_volcanic_nir_uses_intrinsic(fs_nir, nir_intrinsic_load_packed_sample_location_pco) &&
           fs_data.fs.sample_locations.count == 0U) {
@@ -12777,7 +12369,7 @@ static VkResult pvr_volcanic_gpl_compile_fs_lib(
    nir_shader *fs_nir_before_retry = fs_nir;
    pco_shader *fs_shader = pvr_volcanic_compile_fragment_with_retry(
       ctx, &device->pdevice->dev_info, pipeline, NULL, stage_layout,
-      true, final_clip_xy_loc, &fs_nir, &fs_data,
+      true, &fs_nir, &fs_data,
       &fs_pre_pp_src, &fs_pre_pp_data, mem_ctx);
    if (!fs_shader) {
       pvr_volcanic_diag_compile_end_stage();
@@ -12964,8 +12556,6 @@ static VkResult pvr_volcanic_gpl_compile_fs_lib(
          hdr->fs_gpl_decoupled = pipeline->graphics.fs_gpl_decoupled;
          hdr->fs_gpl_has_outputs = pipeline->graphics.fs_gpl_has_outputs;
          hdr->fs_gpl_olchk_emitted = pipeline->graphics.fs_gpl_olchk_emitted;
-         hdr->fs_gpl_uses_clip_xy = pipeline->graphics.fs_gpl_uses_clip_xy;
-         hdr->fs_gpl_clip_xy_cf = pipeline->graphics.fs_gpl_clip_xy_cf;
          hdr->fs_gpl_abi_temps = pipeline->graphics.fs_gpl_abi_temps;
          hdr->fs_gpl_output_mask = pipeline->graphics.fs_gpl_output_mask;
          hdr->fs_gpl_dual_src = pipeline->graphics.fs_gpl_dual_src;
@@ -13646,18 +13236,6 @@ static VkResult pvr_volcanic_gpl_upload_coeff_pds(
       }
    }
 
-   if (pipeline->graphics.fs_gpl_uses_clip_xy &&
-       pipeline->graphics.vs_gpl_has_clip_xy &&
-       info.entry_count < ARRAY_SIZE(info.entries)) {
-      info.entries[info.entry_count++] = (struct pvr_volcanic_coeff_map_entry){
-         .dest_cf_set = (uint16_t)(pipeline->graphics.fs_gpl_clip_xy_cf / 3U),
-         .src_slot = (uint16_t)(vs_base + pipeline->graphics.vs_gpl_clip_xy_off),
-         .count = 2U,
-         .persp = true,
-         .flat = false,
-      };
-   }
-
    if (!info.emit_z && !info.emit_w && !info.emit_prim_id &&
        !info.emit_point_coord && info.entry_count == 0U)
       return VK_SUCCESS;
@@ -14189,7 +13767,6 @@ static VkResult pvr_volcanic_gpl_link_lto(
    bool fs_has_pre_lower = false;
    struct pvr_volcanic_pre_pp_src fs_pre_lower_src = { 0 };
    pco_data fs_pre_data = { 0 };
-   unsigned fs_clip_xy_loc = ~0U;
    const uint32_t fs_vp_start = pipeline->graphics.fs_fragcoord_vp_start;
    const uint32_t fs_vp_count = pipeline->graphics.fs_fragcoord_vp_count;
    if (fs_nir && pvr_volcanic_draw_desc_promoted(&fs_data)) {
@@ -14268,32 +13845,10 @@ static VkResult pvr_volcanic_gpl_link_lto(
          }
          pvr_volcanic_save_draw_desc_data(&vs_pre_data, &vs_data, mem_ctx);
       }
-      unsigned clip_xy_loc = ~0U;
       if (fs_nir || depth_only)
          pco_lower_nir(ctx, vs_nir, &vs_data);
       else
          pvr_volcanic_gpl_lower_vs(ctx, vs_nir, &vs_data);
-      if (fs_nir) {
-         PVR_DIAG_COMPILE_PHASE(PCO_COMPILE_PHASE_NIR_LINK);
-         PVR_DIAG_COMPILE_SUBSTEP(21U);
-         result = link_fragcoord_xy(pipeline, vs_nir, fs_nir, &fs_data);
-         if (result != VK_SUCCESS)
-            return result;
-         fs_clip_xy_loc = pvr_volcanic_fs_clip_xy_loc(fs_nir);
-         if (pipeline->graphics.clamp_state)
-            pipeline->graphics.clamp_state->clip_xy_loc = fs_clip_xy_loc;
-      } else if (!depth_only && pipeline->graphics.fs_gpl_uses_clip_xy) {
-         uint32_t free_slots = ~generic_varying_mask(vs_nir, nir_var_shader_out);
-         if (free_slots != 0U) {
-            clip_xy_loc = VARYING_SLOT_VAR0 + u_bit_scan(&free_slots);
-            nir_variable *out_clip =
-               nir_variable_create(vs_nir, nir_var_shader_out, glsl_vec2_type(), "gpl_clip_xy");
-            out_clip->data.location = clip_xy_loc;
-            out_clip->data.interpolation = INTERP_MODE_SMOOTH;
-            struct fragcoord_state fc_state = { .location = clip_xy_loc };
-            nir_shader_intrinsics_pass(vs_nir, export_clip_xy, nir_metadata_control_flow, &fc_state);
-         }
-      }
       pco_data vs_pre_pp_data = { 0 };
       pvr_volcanic_save_draw_pre_pp_data(vs_nir, &vs_data, &vs_pre_pp_data, mem_ctx);
       struct pvr_volcanic_pre_pp_src vs_pre_pp_src = {
@@ -14318,8 +13873,6 @@ static VkResult pvr_volcanic_gpl_link_lto(
          .depth_only = depth_only,
          .has_xfb = pipeline->graphics.has_xfb,
          .allow_psiz = allow_psiz,
-         .clip_xy_loc = fs_clip_xy_loc,
-         .gpl_vs_clip_xy_loc = clip_xy_loc,
       };
       pco_postprocess_nir(ctx, vs_nir, &vs_data);
       if (!allow_psiz)
@@ -14340,23 +13893,7 @@ static VkResult pvr_volcanic_gpl_link_lto(
             pco_lower_nir(ctx, vs_nir, &vs_data);
          else
             pvr_volcanic_gpl_lower_vs(ctx, vs_nir, &vs_data);
-         if (fs_nir) {
-            pvr_volcanic_reapply_vs_fragcoord_xy(vs_nir, fs_clip_xy_loc);
-         } else if (!depth_only && pipeline->graphics.fs_gpl_uses_clip_xy) {
-            clip_xy_loc = ~0U;
-            uint32_t retry_free_slots = ~generic_varying_mask(vs_nir, nir_var_shader_out);
-            if (retry_free_slots != 0U) {
-               clip_xy_loc = VARYING_SLOT_VAR0 + u_bit_scan(&retry_free_slots);
-               nir_variable *out_clip =
-                  nir_variable_create(vs_nir, nir_var_shader_out, glsl_vec2_type(), "gpl_clip_xy");
-               out_clip->data.location = clip_xy_loc;
-               out_clip->data.interpolation = INTERP_MODE_SMOOTH;
-               struct fragcoord_state fc_state = { .location = clip_xy_loc };
-               nir_shader_intrinsics_pass(vs_nir, export_clip_xy, nir_metadata_control_flow, &fc_state);
-            }
-         }
          vs_pre_pp_src.desc_in_memory = true;
-         vs_pre_pp_src.gpl_vs_clip_xy_loc = clip_xy_loc;
          if (lto_has_aux && !vs_nir->info.internal)
             vs_pre_pp_src.cloned_nir = nir_shader_clone(mem_ctx, vs_nir);
          pvr_volcanic_save_draw_pre_pp_data(vs_nir, &vs_data, &vs_pre_pp_data, mem_ctx);
@@ -14380,16 +13917,10 @@ static VkResult pvr_volcanic_gpl_link_lto(
       if (!fs_nir) {
          const unsigned pos_count = vs_data.vs.varyings[VARYING_SLOT_POS].count;
          pipeline->graphics.vs_gpl_output_count = 0U;
-         pipeline->graphics.vs_gpl_has_clip_xy = false;
          for (unsigned loc = VARYING_SLOT_VAR0; loc < VARYING_SLOT_MAX; loc++) {
             const pco_range r = vs_data.vs.varyings[loc];
             if (r.count == 0U)
                continue;
-            if (loc == clip_xy_loc) {
-               pipeline->graphics.vs_gpl_has_clip_xy = true;
-               pipeline->graphics.vs_gpl_clip_xy_off = (uint8_t)(r.start - pos_count);
-               continue;
-            }
             if (pipeline->graphics.vs_gpl_output_count >= PVR_VOLCANIC_MAX_GPL_VARYINGS)
                break;
             nir_variable *out = nir_find_variable_with_location(vs_nir, nir_var_shader_out, loc);
@@ -14484,7 +14015,6 @@ static VkResult pvr_volcanic_gpl_link_lto(
          .fs_robust = pipeline->graphics.lto_fs_robust,
          .vp_start = fs_vp_start,
          .vp_count = fs_vp_count,
-         .clip_xy_loc = fs_clip_xy_loc,
       };
       pco_postprocess_nir(ctx, fs_nir, &fs_data);
       PVR_DIAG_COMPILE_PHASE(PCO_COMPILE_PHASE_NIR_LINK);
@@ -14504,9 +14034,6 @@ static VkResult pvr_volcanic_gpl_link_lto(
          pipeline->graphics.fs_fragcoord_vp_start = fs_vp_start;
          pipeline->graphics.fs_fragcoord_vp_count = fs_vp_count;
          lower_fragment(pipeline, ctx, vs_nir, fs_nir, &fs_data);
-         if (vs_nir)
-            pvr_volcanic_reapply_fs_fragcoord_xy(pipeline, fs_nir, &fs_data,
-                                                 fs_clip_xy_loc);
          if (lto_has_aux && !fs_nir->info.internal)
             fs_pre_pp_src.cloned_nir = nir_shader_clone(mem_ctx, fs_nir);
          pvr_volcanic_save_draw_pre_pp_data(fs_nir, &fs_data, &fs_pre_pp_data, mem_ctx);
@@ -14518,7 +14045,7 @@ static VkResult pvr_volcanic_gpl_link_lto(
       }
       pco_shader *fs_shader = pvr_volcanic_compile_fragment_with_retry(
          ctx, &device->pdevice->dev_info, pipeline, &vs_data, fs_layout,
-         false, ~0U, &fs_nir, &fs_data, &fs_pre_pp_src, &fs_pre_pp_data, mem_ctx);
+         false, &fs_nir, &fs_data, &fs_pre_pp_src, &fs_pre_pp_data, mem_ctx);
       vk_free2(&device->vk.alloc, allocator, pipeline->graphics.fs_binary_copy);
       pipeline->graphics.fs_binary_copy = NULL;
       result = pvr_volcanic_upload_encoded_graphics_shader(
@@ -15784,7 +15311,6 @@ VkResult PVR_PER_ARCH(CreateGraphicsPipelines)(
       bool fs_has_pre_lower = false;
       struct pvr_volcanic_pre_pp_src fs_pre_lower_src = { 0 };
       pco_data fs_pre_data = { 0 };
-      unsigned fs_clip_xy_loc = ~0U;
       const uint32_t fs_vp_start = pipeline->graphics.fs_fragcoord_vp_start;
       const uint32_t fs_vp_count = pipeline->graphics.fs_fragcoord_vp_count;
       if (fs_nir && pvr_volcanic_draw_desc_promoted(&fs_data)) {
@@ -15865,16 +15391,6 @@ VkResult PVR_PER_ARCH(CreateGraphicsPipelines)(
          pipeline->graphics.vs_fullscreen_cover =
             has_aux_stages ? 0U : pvr_volcanic_vs_analyze_fullscreen_cover(vs_nir);
          pco_lower_nir(ctx, vs_nir, &vs_data);
-         if (fs_nir) {
-            PVR_DIAG_COMPILE_PHASE(PCO_COMPILE_PHASE_NIR_LINK);
-            PVR_DIAG_COMPILE_SUBSTEP(21U);
-            result = link_fragcoord_xy(pipeline, vs_nir, fs_nir, &fs_data);
-            if (result != VK_SUCCESS)
-               goto fail;
-            fs_clip_xy_loc = pvr_volcanic_fs_clip_xy_loc(fs_nir);
-            if (pipeline->graphics.clamp_state)
-               pipeline->graphics.clamp_state->clip_xy_loc = fs_clip_xy_loc;
-         }
          pco_data vs_pre_pp_data = { 0 };
          pvr_volcanic_save_draw_pre_pp_data(vs_nir, &vs_data, &vs_pre_pp_data, mem_ctx);
          struct pvr_volcanic_pre_pp_src vs_pre_pp_src = {
@@ -15897,8 +15413,6 @@ VkResult PVR_PER_ARCH(CreateGraphicsPipelines)(
             .depth_only = !fs_nir,
             .has_xfb = pipeline->graphics.has_xfb,
             .allow_psiz = allow_psiz,
-            .clip_xy_loc = fs_clip_xy_loc,
-            .gpl_vs_clip_xy_loc = ~0U,
          };
          pco_postprocess_nir(ctx, vs_nir, &vs_data);
          if (!allow_psiz)
@@ -15919,8 +15433,6 @@ VkResult PVR_PER_ARCH(CreateGraphicsPipelines)(
             pipeline->graphics.vs_view_index = vs_view_index_saved;
             pvr_volcanic_keep_draw_desc_in_memory(&vs_data);
             pco_lower_nir(ctx, vs_nir, &vs_data);
-            if (fs_nir)
-               pvr_volcanic_reapply_vs_fragcoord_xy(vs_nir, fs_clip_xy_loc);
             vs_pre_pp_src.desc_in_memory = true;
             if (has_aux_stages && !vs_nir->info.internal)
                vs_pre_pp_src.cloned_nir = nir_shader_clone(mem_ctx, vs_nir);
@@ -16045,7 +15557,6 @@ VkResult PVR_PER_ARCH(CreateGraphicsPipelines)(
             .fs_robust = fs_stage_robust,
             .vp_start = fs_vp_start,
             .vp_count = fs_vp_count,
-            .clip_xy_loc = fs_clip_xy_loc,
          };
          pco_postprocess_nir(ctx, fs_nir, &fs_data);
          PVR_DIAG_COMPILE_PHASE(PCO_COMPILE_PHASE_NIR_LINK);
@@ -16073,9 +15584,6 @@ VkResult PVR_PER_ARCH(CreateGraphicsPipelines)(
             pipeline->graphics.fs_fragcoord_vp_start = fs_vp_start;
             pipeline->graphics.fs_fragcoord_vp_count = fs_vp_count;
             lower_fragment(pipeline, ctx, vs_nir, fs_nir, &fs_data);
-            if (vs_nir)
-               pvr_volcanic_reapply_fs_fragcoord_xy(pipeline, fs_nir, &fs_data,
-                                                    fs_clip_xy_loc);
             fs_pre_pp_src.desc_in_memory = true;
             if (has_aux_stages && !fs_nir->info.internal)
                fs_pre_pp_src.cloned_nir = nir_shader_clone(mem_ctx, fs_nir);
@@ -16105,7 +15613,7 @@ VkResult PVR_PER_ARCH(CreateGraphicsPipelines)(
          nir_shader *fs_nir_before_retry = fs_nir;
          pco_shader *fs_shader = pvr_volcanic_compile_fragment_with_retry(
             ctx, &device->pdevice->dev_info, pipeline, &vs_data, pipeline->layout,
-            false, ~0U, &fs_nir, &fs_data, &fs_pre_pp_src, &fs_pre_pp_data, mem_ctx);
+            false, &fs_nir, &fs_data, &fs_pre_pp_src, &fs_pre_pp_data, mem_ctx);
          if (capture_ir && fs_nir != fs_nir_before_retry) {
             ralloc_free(pipeline->graphics.fs_nir_str);
             pipeline->graphics.fs_nir_str = nir_shader_as_str(fs_nir, NULL);
