@@ -4215,16 +4215,20 @@ static bool has_room_for_clip_xy(nir_shader *vs)
    return comps + 2U <= PVR_VOLCANIC_MAX_VERTEX_OUTPUT_COMPONENTS;
 }
 
+/* Per-sample MSAA shading reads hardware POSITIONSAMPLE.{x,y} (SR 28/30)
+ * directly via PCO_SR_X_S/Y_S; pixel-center clip_xy lowering loses subpixel
+ * sample offsets.
+ */
+static bool needs_clip_xy(nir_shader *fs, const pco_data *fs_data)
+{
+   return reads_fragcoord_xy(fs) &&
+          !(fs_data->fs.uses.sample_shading && fs_data->fs.rasterization_samples > 1U);
+}
+
 static VkResult link_fragcoord_xy(struct pvr_volcanic_pipeline *pipeline,
                                   nir_shader *vs, nir_shader *fs, pco_data *fs_data)
 {
-   if (!reads_fragcoord_xy(fs))
-      return VK_SUCCESS;
-   /* Per-sample MSAA shading reads hardware POSITIONSAMPLE.{x,y} (SR 28/30)
-    * directly via PCO_SR_X_S/Y_S; pixel-center clip_xy lowering loses subpixel
-    * sample offsets.
-    */
-   if (fs_data->fs.uses.sample_shading && fs_data->fs.rasterization_samples > 1U)
+   if (!needs_clip_xy(fs, fs_data))
       return VK_SUCCESS;
 
    uint32_t free_slots = ~(generic_varying_mask(vs, nir_var_shader_out) |
@@ -4274,9 +4278,7 @@ pvr_volcanic_reapply_fs_fragcoord_xy(struct pvr_volcanic_pipeline *pipeline,
                                      nir_shader *fs, pco_data *fs_data,
                                      unsigned clip_xy_loc)
 {
-   if (!reads_fragcoord_xy(fs))
-      return;
-   if (fs_data->fs.uses.sample_shading && fs_data->fs.rasterization_samples > 1U)
+   if (!needs_clip_xy(fs, fs_data))
       return;
    if (clip_xy_loc == ~0U) {
       fs_data->fs.fragcoord_from_sample = true;
@@ -12515,7 +12517,7 @@ static VkResult pvr_volcanic_gpl_compile_fs_lib(
     * DOUTI table will bind it directly to the VS library's clip_xy slot.
     */
    unsigned clip_xy_loc = ~0U;
-   if (reads_fragcoord_xy(fs_nir)) {
+   if (needs_clip_xy(fs_nir, &fs_data)) {
       uint32_t free_slots = ~generic_varying_mask(fs_nir, nir_var_shader_in);
       if (!free_slots) {
          pvr_volcanic_diag_compile_end_stage();
@@ -12597,7 +12599,7 @@ static VkResult pvr_volcanic_gpl_compile_fs_lib(
       pco_lower_nir(ctx, fs_nir, &fs_data);
 
       unsigned clip_xy_loc = ~0U;
-      if (reads_fragcoord_xy(fs_nir)) {
+      if (needs_clip_xy(fs_nir, &fs_data)) {
          uint32_t free_slots = ~generic_varying_mask(fs_nir, nir_var_shader_in);
          if (!free_slots) {
             pvr_volcanic_diag_compile_end_stage();
