@@ -3028,7 +3028,8 @@ static pco_instr *lower_load_tex_smp_state_meta(trans_ctx *tctx,
       pco_ref dynidx_elem =
          is_dynidx ? pco_ref_nir_src_t(&intr->src[0], tctx) : pco_ref_null();
 
-      const unsigned intr_flags = nir_intrinsic_flags(intr);
+      /* Only the sampler state intrinsic has flags. */
+      const unsigned intr_flags = smp ? nir_intrinsic_flags(intr) : 0U;
       uint32_t word_off = start_comp;
       if (meta) {
          assert(start_comp + chans <=
