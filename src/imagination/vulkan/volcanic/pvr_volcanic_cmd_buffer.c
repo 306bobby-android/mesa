@@ -9615,7 +9615,6 @@ struct pvr_volcanic_linear_image_info {
    uint64_t row_pitch;
    uint64_t depth_pitch;
    uint64_t layer_pitch;
-   uint64_t sample_pitch;
 };
 
 static bool pvr_volcanic_range_fits(uint64_t offset, uint64_t len, uint64_t size)
@@ -9663,7 +9662,8 @@ static bool pvr_volcanic_linear_image_surface(
 
    const unsigned bw = vk_format_get_blockwidth(fmt);
    const unsigned bh = vk_format_get_blockheight(fmt);
-   const unsigned bytes = vk_format_get_blocksize(fmt);
+   /* The samples of a pixel are adjacent, so copy them as one large texel. */
+   const unsigned bytes = vk_format_get_blocksize(fmt) * image->vk.samples;
    if (!bw || !bh || !bytes)
       return false;
 
@@ -9689,13 +9689,14 @@ static bool pvr_volcanic_linear_image_surface(
 
    const uint64_t map_size =
       MIN2(image->vma->bo->size - image->vma->bo_offset, image->total_size);
-   const uint64_t sample_pitch = layout.size / image->vk.samples;
+   layout.rowPitch *= image->vk.samples;
+   layout.depthPitch *= image->vk.samples;
    if (!pvr_volcanic_range_fits(layout.offset, layout.size, map_size) ||
        !layout.arrayPitch || layout.size > layout.arrayPitch ||
        layers - 1U > (map_size - layout.offset - layout.size) / layout.arrayPitch ||
        (uint64_t)extent.width * bytes > layout.rowPitch || !layout.rowPitch ||
        extent.height > layout.depthPitch / layout.rowPitch ||
-       !layout.depthPitch || extent.depth > sample_pitch / layout.depthPitch)
+       !layout.depthPitch || extent.depth > layout.size / layout.depthPitch)
       return false;
 
    info->base_va = image->dev_addr.addr + layout.offset;
@@ -9708,7 +9709,6 @@ static bool pvr_volcanic_linear_image_surface(
    info->row_pitch = layout.rowPitch;
    info->depth_pitch = layout.depthPitch;
    info->layer_pitch = layout.arrayPitch;
-   info->sample_pitch = sample_pitch;
    return true;
 }
 
@@ -10368,11 +10368,9 @@ void PVR_PER_ARCH(CmdCopyImage2)(VkCommandBuffer commandBuffer,
                   (uint64_t)doff.z * d.depth_pitch +
                   (uint64_t)doff.y * d.row_pitch + (uint64_t)doff.x * d.bytes;
                const uint64_t src_span =
-                  (uint64_t)(src_img->vk.samples - 1U) * s.sample_pitch +
                   (uint64_t)(slices - 1U) * src_slice_pitch +
                   (uint64_t)(extent.height - 1U) * s.row_pitch + row_bytes;
                const uint64_t dst_span =
-                  (uint64_t)(dst_img->vk.samples - 1U) * d.sample_pitch +
                   (uint64_t)(slices - 1U) * dst_slice_pitch +
                   (uint64_t)(extent.height - 1U) * d.row_pitch + row_bytes;
                const bool overlap =
@@ -10383,20 +10381,17 @@ void PVR_PER_ARCH(CmdCopyImage2)(VkCommandBuffer commandBuffer,
                                               dst_span);
 
                if (!overlap) {
-                  for (unsigned sample = 0U; sample < src_img->vk.samples; sample++) {
-                     if (pvr_volcanic_emit_gpu_strided_copy(
-                            cmd_buffer,
-                            s.base_va + (uint64_t)sample * s.sample_pitch + src_off,
-                            s.row_pitch,
-                            src_slice_pitch,
-                            d.base_va + (uint64_t)sample * d.sample_pitch + dst_off,
-                            d.row_pitch,
-                            dst_slice_pitch,
-                            row_bytes,
-                            extent.height,
-                            slices) != VK_SUCCESS)
-                        return;
-                  }
+                  if (pvr_volcanic_emit_gpu_strided_copy(cmd_buffer,
+                                                         s.base_va + src_off,
+                                                         s.row_pitch,
+                                                         src_slice_pitch,
+                                                         d.base_va + dst_off,
+                                                         d.row_pitch,
+                                                         dst_slice_pitch,
+                                                         row_bytes,
+                                                         extent.height,
+                                                         slices) != VK_SUCCESS)
+                     return;
                   handled = true;
                }
             }

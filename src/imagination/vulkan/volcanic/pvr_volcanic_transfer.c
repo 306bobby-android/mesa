@@ -1006,14 +1006,18 @@ static VkResult transfer_unmap(struct pvr_device *device,
 
 /* Coordinates and extents are in format blocks. The whole addressed mip,
  * including the last selected layer, is checked before forming pointers.
+ *
+ * Both layouts store the samples of a pixel next to each other, so x counts
+ * samples: pixel x starts at x * samples. twiddled_extent is in pixels.
  */
 struct transfer_surface {
    uint8_t *base;
    VkExtent3D extent;
    VkExtent3D twiddled_extent;
    uint32_t layers;
+   uint32_t samples;
    unsigned bw, bh, bytes, copy_bytes, component_offset;
-   uint64_t row_pitch, depth_pitch, layer_pitch, sample_pitch;
+   uint64_t row_pitch, depth_pitch, layer_pitch;
    bool twiddled;
    bool twiddled_3d;
 };
@@ -1070,6 +1074,7 @@ static bool image_surface_plane(const struct transfer_map *map,
       vk_format_get_plane_height(image->vk.format, plane_idx, s->extent.height);
    s->extent.width = block_count(s->extent.width, s->bw);
    s->extent.height = block_count(s->extent.height, s->bh);
+   s->samples = image->vk.samples;
 
    if (map->fbcdc_staged) {
       if (sub->mipLevel != 0U ||
@@ -1082,7 +1087,6 @@ static bool image_surface_plane(const struct transfer_map *map,
       s->row_pitch = map->fbcdc_row_pitch;
       s->depth_pitch = map->fbcdc_row_pitch * s->extent.height;
       s->layer_pitch = s->depth_pitch;
-      s->sample_pitch = s->depth_pitch;
       s->twiddled = false;
       s->twiddled_3d = false;
       const uint64_t base_off = (uint64_t)sub->baseArrayLayer * s->layer_pitch;
@@ -1098,10 +1102,9 @@ static bool image_surface_plane(const struct transfer_map *map,
                                     sub->mipLevel,
                                     sub->baseArrayLayer,
                                     &layout);
-   s->row_pitch = layout.rowPitch;
-   s->depth_pitch = layout.depthPitch;
+   s->row_pitch = layout.rowPitch * s->samples;
+   s->depth_pitch = layout.depthPitch * s->samples;
    s->layer_pitch = layout.arrayPitch;
-   s->sample_pitch = layout.size / image->vk.samples;
    s->twiddled = memlayout == PVR_MEMLAYOUT_TWIDDLED ||
                  memlayout == PVR_MEMLAYOUT_3DTWIDDLED;
 
@@ -1109,9 +1112,10 @@ static bool image_surface_plane(const struct transfer_map *map,
        !layout.arrayPitch || layout.size > layout.arrayPitch ||
        s->layers - 1 >
           (map->size - layout.offset - layout.size) / layout.arrayPitch ||
-       (uint64_t)s->extent.width * s->bytes > s->row_pitch || !s->row_pitch ||
+       (uint64_t)s->extent.width * s->samples * s->bytes > s->row_pitch ||
+       !s->row_pitch ||
        s->extent.height > s->depth_pitch / s->row_pitch || !s->depth_pitch ||
-       s->extent.depth > s->sample_pitch / s->depth_pitch)
+       s->extent.depth > layout.size / s->depth_pitch)
       return false;
 
    if (s->twiddled) {
@@ -1142,9 +1146,10 @@ static bool image_surface_plane(const struct transfer_map *map,
                          s->twiddled_extent.depth * s->bytes,
                       map->size) ||
           (uint64_t)s->twiddled_extent.width * s->twiddled_extent.height >
-             s->sample_pitch / s->bytes / s->twiddled_extent.depth)
+             layout.size / s->samples / s->bytes / s->twiddled_extent.depth)
          return false;
    }
+   s->extent.width *= s->samples;
 
    s->base = map->bptc_shadow_only ? NULL : map->data + layout.offset;
    return true;
@@ -1208,7 +1213,8 @@ static uint8_t *surface_ptr(const struct transfer_surface *s,
                             uint32_t y,
                             uint32_t x)
 {
-   uint64_t offset = s->twiddled ? twiddled_block(s, x, y, z) * s->bytes
+   uint64_t offset = s->twiddled ? (twiddled_block(s, x / s->samples, y, z) *
+                                       s->samples + x % s->samples) * s->bytes
                                  : z * s->depth_pitch + y * s->row_pitch +
                                       (uint64_t)x * s->bytes;
    return s->base + layer * s->layer_pitch + offset + s->component_offset;
@@ -1222,7 +1228,8 @@ static bool copy_origin(const struct transfer_surface *s,
    if (offset.x < 0 || offset.y < 0 || offset.z < 0 || offset.x % s->bw ||
        offset.y % s->bh)
       return false;
-   *origin = (VkOffset3D){ offset.x / s->bw, offset.y / s->bh, offset.z };
+   *origin = (VkOffset3D){ offset.x / s->bw * s->samples, offset.y / s->bh,
+                           offset.z };
    return range_fits(origin->x, extent.width, s->extent.width) &&
           range_fits(origin->y, extent.height, s->extent.height) &&
           range_fits(origin->z, extent.depth, s->extent.depth);
@@ -1593,13 +1600,13 @@ static VkResult exec_image_copy(const VkImageCopy2 *r,
    struct transfer_surface s, d;
    if (!image_surface(src, &r->srcSubresource, &s) ||
        !image_surface(dst, &r->dstSubresource, &d) ||
-       s.copy_bytes != d.copy_bytes || src->image->vk.samples != dst->image->vk.samples)
+       s.copy_bytes != d.copy_bytes || s.samples != d.samples)
       return VK_ERROR_UNKNOWN;
 
    /* The extent is expressed in source texels for size-compatible formats
     * with different block dimensions. A 2D array layer can be a 3D slice.
     */
-   VkExtent3D extent = { block_count(r->extent.width, s.bw),
+   VkExtent3D extent = { block_count(r->extent.width, s.bw) * s.samples,
                          block_count(r->extent.height, s.bh),
                          1 };
    bool src_3d = src->image->vk.image_type == VK_IMAGE_TYPE_3D;
@@ -1613,23 +1620,18 @@ static VkResult exec_image_copy(const VkImageCopy2 *r,
        slices > (dst_3d ? d.extent.depth - doff.z : d.layers))
       return VK_ERROR_UNKNOWN;
 
-   uint8_t *src_base = s.base, *dst_base = d.base;
-   for (unsigned sample = 0; sample < src->image->vk.samples; ++sample) {
-      s.base = src_base + sample * s.sample_pitch;
-      d.base = dst_base + sample * d.sample_pitch;
-      for (uint32_t i = 0; i < slices; i++) {
-         VkOffset3D src_pos = { so.x, so.y, so.z + (src_3d ? i : 0) };
-         VkOffset3D dst_pos = { doff.x, doff.y, doff.z + (dst_3d ? i : 0) };
-         if (modified_out && extent.width > 0 && extent.height > 0)
-            *modified_out = true;
-         copy_slice(&s,
-                    &d,
-                    src_pos,
-                    dst_pos,
-                    src_3d ? 0 : i,
-                    dst_3d ? 0 : i,
-                    extent);
-      }
+   for (uint32_t i = 0; i < slices; i++) {
+      VkOffset3D src_pos = { so.x, so.y, so.z + (src_3d ? i : 0) };
+      VkOffset3D dst_pos = { doff.x, doff.y, doff.z + (dst_3d ? i : 0) };
+      if (modified_out && extent.width > 0 && extent.height > 0)
+         *modified_out = true;
+      copy_slice(&s,
+                 &d,
+                 src_pos,
+                 dst_pos,
+                 src_3d ? 0 : i,
+                 dst_3d ? 0 : i,
+                 extent);
    }
    if (dst->image->has_bptc_shadow &&
        !bptc_decode_shadow_region(dst,
@@ -1792,20 +1794,16 @@ static VkResult fill_image_range(const struct transfer_map *dst,
       struct transfer_surface s;
       if (!image_surface(dst, &sub, &s))
          return VK_ERROR_UNKNOWN;
-      uint8_t *base = s.base;
-      for (unsigned sample = 0; sample < image->samples; ++sample) {
-         s.base = base + sample * s.sample_pitch;
-         for (uint32_t l = 0; l < layers; l++)
-            for (uint32_t z = 0; z < s.extent.depth; z++)
-               for (uint32_t y = 0; y < s.extent.height; y++)
-                  for (uint32_t x = 0; x < s.extent.width; x++) {
-                     if (modified_out)
-                        *modified_out = true;
-                     memcpy(surface_ptr(&s, l, z, y, x),
-                            pixel_bytes + s.component_offset,
-                            s.copy_bytes);
-                  }
-      }
+      for (uint32_t l = 0; l < layers; l++)
+         for (uint32_t z = 0; z < s.extent.depth; z++)
+            for (uint32_t y = 0; y < s.extent.height; y++)
+               for (uint32_t x = 0; x < s.extent.width; x++) {
+                  if (modified_out)
+                     *modified_out = true;
+                  memcpy(surface_ptr(&s, l, z, y, x),
+                         pixel_bytes + s.component_offset,
+                         s.copy_bytes);
+               }
    }
    return VK_SUCCESS;
 }
