@@ -4367,6 +4367,34 @@ static void pvr_volcanic_ensure_position(nir_shader *nir)
    nir_progress(true, b.impl, nir_metadata_control_flow);
 }
 
+/* The geometry stage also locks up if a vertex waits for memory between its
+ * first export and the emit, so export everything last.
+ */
+static void pvr_volcanic_sink_vertex_outputs(nir_shader *nir)
+{
+   nir_function_impl *impl = nir_shader_get_entrypoint(nir);
+   struct util_dynarray stores = UTIL_DYNARRAY_INIT;
+   bool conditional = false;
+
+   nir_foreach_block (block, impl) {
+      nir_foreach_instr (instr, block) {
+         if (instr->type != nir_instr_type_intrinsic ||
+             nir_instr_as_intrinsic(instr)->intrinsic != nir_intrinsic_store_output)
+            continue;
+         conditional |= block->cf_node.parent != &impl->cf_node;
+         util_dynarray_append(&stores, instr);
+      }
+   }
+
+   /* Moving a store past a conditional one could change which one wins. */
+   if (!conditional) {
+      util_dynarray_foreach (&stores, nir_instr *, instr)
+         nir_instr_move(nir_after_impl(impl), *instr);
+   }
+   nir_progress(!conditional && stores.size, impl, nir_metadata_control_flow);
+   util_dynarray_fini(&stores);
+}
+
 static void pvr_volcanic_setup_vertex_data(
    pco_data *data,
    nir_shader *nir,
@@ -4381,6 +4409,7 @@ static void pvr_volcanic_setup_vertex_data(
    if (pipeline->graphics.gs_viewport_dw_plus_one)
       pvr_volcanic_strip_output(nir, VARYING_SLOT_VIEWPORT);
    pvr_volcanic_ensure_position(nir);
+   pvr_volcanic_sink_vertex_outputs(nir);
 
    static const gl_system_value vs_vtxin_sys_vals[] = {
       SYSTEM_VALUE_VERTEX_ID_ZERO_BASE,
