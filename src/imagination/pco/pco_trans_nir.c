@@ -5515,9 +5515,9 @@ static pco_instr *trans_pack_half(trans_ctx *tctx, nir_alu_instr *alu, pco_ref d
    if (!nir_scalar_is_alu(lo) || !nir_scalar_is_alu(hi) ||
        lo.def->num_components != 1 || hi.def->num_components != 1)
       return NULL;
+   /* These instructions can't round to zero. */
    nir_op op = nir_scalar_alu_op(lo);
-   if (op != nir_scalar_alu_op(hi) ||
-       (op != nir_op_f2f16 && op != nir_op_f2f16_rtne && op != nir_op_f2f16_rtz))
+   if (op != nir_scalar_alu_op(hi) || (op != nir_op_f2f16 && op != nir_op_f2f16_rtne))
       return NULL;
    nir_alu_instr *lo_cast = nir_scalar_as_alu(lo);
    nir_alu_instr *hi_cast = nir_scalar_as_alu(hi);
@@ -5543,12 +5543,10 @@ static pco_instr *trans_pack_half(trans_ctx *tctx, nir_alu_instr *alu, pco_ref d
                SWAP(fmt_a, fmt_b);
             }
             if (mul)
-               return pco_packed_fmul(&tctx->b, dst, a, b, .f16_srcs = fmt_a | (fmt_b << 2),
-                                       .roundzero = op == nir_op_f2f16_rtz);
+               return pco_packed_fmul(&tctx->b, dst, a, b, .f16_srcs = fmt_a | (fmt_b << 2));
             /* The packed add form uses two packed operands. */
             if (fmt_b == VOLCANIC_F16X2)
-               return pco_packed_fadd(&tctx->b, dst, a, b, .f16_srcs = fmt_a | (fmt_b << 2),
-                                       .roundzero = op == nir_op_f2f16_rtz);
+               return pco_packed_fadd(&tctx->b, dst, a, b, .f16_srcs = fmt_a | (fmt_b << 2));
          }
       }
    }
@@ -5560,13 +5558,11 @@ static pco_instr *trans_pack_half(trans_ctx *tctx, nir_alu_instr *alu, pco_ref d
                                pco_ref_nir_alu_src_t(lo_mul, 0, tctx),
                                pco_ref_nir_alu_src_t(lo_mul, 1, tctx),
                                pco_ref_nir_alu_src_t(hi_mul, 0, tctx),
-                               pco_ref_nir_alu_src_t(hi_mul, 1, tctx),
-                               .roundzero = op == nir_op_f2f16_rtz);
+                               pco_ref_nir_alu_src_t(hi_mul, 1, tctx));
 
    return pco_pack_half(&tctx->b, dst,
                         pco_ref_nir_alu_src_t(lo_cast, 0, tctx),
-                        pco_ref_nir_alu_src_t(hi_cast, 0, tctx),
-                        .roundzero = op == nir_op_f2f16_rtz);
+                        pco_ref_nir_alu_src_t(hi_cast, 0, tctx));
 }
 
 static UNUSED pco_instr *trans_merge_halves(trans_ctx *tctx, nir_alu_instr *alu, pco_ref dst)

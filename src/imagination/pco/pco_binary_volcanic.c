@@ -13266,8 +13266,11 @@ static bool vemit_pco_instr(struct vemit_ctx *vc, pco_instr *instr)
       if (!vmap_ref(vc, instr->dest[0], &dst) || !vmap_ref(vc, instr->src[0], &src))
          return false;
 
-      /* Native 1-instruction Volcanic ISA_FOP.FMOV for scalar F16<->F32 casts. */
+      /* Native 1-instruction Volcanic ISA_FOP.FMOV for scalar F16<->F32 casts.
+       * It ignores the round-to-zero bit for half results.
+       */
       if (pck_fmt == PCO_PCK_FMT_F16F16 &&
+          (is_unpack || !pco_instr_get_roundzero(instr)) &&
           pco_ref_get_chans(instr->dest[0]) == 1U &&
           pco_ref_get_chans(instr->src[0]) == 1U) {
          uint32_t dummy;
@@ -13300,7 +13303,6 @@ static bool vemit_pco_instr(struct vemit_ctx *vc, pco_instr *instr)
             .src2_fmt = !is_unpack ? PCO_VOLCANIC_FOP_FMT_F32 :
                instr->src[0].elem == PCO_ELEM_E1 ? PCO_VOLCANIC_FOP_FMT_F16_HI
                                                 : PCO_VOLCANIC_FOP_FMT_F16_LO,
-            .rtz = !is_unpack && pco_instr_get_roundzero(instr),
          };
          if (!vemit_fop(vc, f))
             return false;
