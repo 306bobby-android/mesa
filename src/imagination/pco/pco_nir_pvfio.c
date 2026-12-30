@@ -944,14 +944,15 @@ bool pco_nir_pfo(nir_shader *shader, pco_fs_data *fs)
                                           nir_metadata_control_flow,
                                           &state);
 
+   /* The ISP feedback goes before the first store and needs the final depth. */
+   progress |= sink_outputs(shader, &state);
+
    /* TODO: Move this check and others to outside the pass to align with
     * rest of the codebase.
     */
    if ((!shader->info.internal && !fs->uses.no_isp_feedback) ||
        (fs->gpl_epilogue && fs->uses.alpha_to_coverage))
       progress |= lower_isp_fb(&b, &state);
-
-   progress |= sink_outputs(shader, &state);
 
    if (fs->uses.color_only_discard)
       progress |= handle_volcanic_color_only_discard(shader, &state);
