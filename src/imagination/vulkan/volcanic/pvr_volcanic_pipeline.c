@@ -10915,13 +10915,9 @@ static void pvr_volcanic_gpl_capture_fs_state(
    if (info->pDepthStencilState) {
       const VkPipelineDepthStencilStateCreateInfo *ds = info->pDepthStencilState;
       pipeline->graphics.depth_test_enable = ds->depthTestEnable == VK_TRUE;
-      if (ds->depthTestEnable) {
-         pipeline->graphics.depth_write_enable = ds->depthWriteEnable == VK_TRUE;
-         pipeline->graphics.depth_compare_op = ds->depthCompareOp;
-      } else {
-         pipeline->graphics.depth_write_enable = false;
-         pipeline->graphics.depth_compare_op = VK_COMPARE_OP_ALWAYS;
-      }
+      /* Used even with the static test off, when the test is dynamic. */
+      pipeline->graphics.depth_write_enable = ds->depthWriteEnable == VK_TRUE;
+      pipeline->graphics.depth_compare_op = ds->depthCompareOp;
       pipeline->graphics.stencil_test_enable = ds->stencilTestEnable == VK_TRUE;
       pipeline->graphics.stencil_front = pvr_volcanic_stencil_state(&ds->front);
       pipeline->graphics.stencil_back = pvr_volcanic_stencil_state(&ds->back);
@@ -14926,13 +14922,9 @@ VkResult PVR_PER_ARCH(CreateGraphicsPipelines)(
          const VkPipelineDepthStencilStateCreateInfo *ds =
             info->pDepthStencilState;
          pipeline->graphics.depth_test_enable = ds->depthTestEnable == VK_TRUE;
-         if (ds->depthTestEnable) {
-            pipeline->graphics.depth_write_enable = ds->depthWriteEnable == VK_TRUE;
-            pipeline->graphics.depth_compare_op = ds->depthCompareOp;
-         } else {
-            pipeline->graphics.depth_write_enable = false;
-            pipeline->graphics.depth_compare_op = VK_COMPARE_OP_ALWAYS;
-         }
+         /* Used even with the static test off, when the test is dynamic. */
+         pipeline->graphics.depth_write_enable = ds->depthWriteEnable == VK_TRUE;
+         pipeline->graphics.depth_compare_op = ds->depthCompareOp;
          pipeline->graphics.stencil_test_enable = ds->stencilTestEnable == VK_TRUE;
          pipeline->graphics.stencil_front = pvr_volcanic_stencil_state(&ds->front);
          pipeline->graphics.stencil_back = pvr_volcanic_stencil_state(&ds->back);
