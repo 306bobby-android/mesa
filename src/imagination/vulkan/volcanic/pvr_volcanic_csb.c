@@ -1237,7 +1237,7 @@ void pvr_volcanic_pack_tex_image_words(
    }
 
    words_out[3] = pvr_volcanic_pack_tex_image_word3(
-      info->fbc_mode, false, info->yuv_chroma_flags, info->plane3_addr);
+      info->fbc_mode, info->astc_ldr, info->yuv_chroma_flags, info->plane3_addr);
 }
 
 void pvr_volcanic_pack_tex_stride_image_words(
@@ -1281,7 +1281,7 @@ void pvr_volcanic_pack_tex_stride_image_words(
    }
 
    words_out[3] = pvr_volcanic_pack_tex_image_word3(
-      info->fbc_mode, false, info->yuv_chroma_flags, info->plane3_addr);
+      info->fbc_mode, info->astc_ldr, info->yuv_chroma_flags, info->plane3_addr);
 }
 
 uint64_t pvr_volcanic_pack_tex_image_word3(uint32_t fbc_mode,

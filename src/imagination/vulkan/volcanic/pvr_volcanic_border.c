@@ -125,6 +125,20 @@ static const struct pvr_volcanic_tex_fmt_desc
 
 static const struct pvr_volcanic_tex_comp_desc
    volcanic_tex_comp_table[PVR_VOLCANIC_TEX_FORMAT_COUNT] = {
+      COMP(ASTC_4X4,          F16F16F16F16),
+      COMP(ASTC_5X4,          F16F16F16F16),
+      COMP(ASTC_5X5,          F16F16F16F16),
+      COMP(ASTC_6X5,          F16F16F16F16),
+      COMP(ASTC_6X6,          F16F16F16F16),
+      COMP(ASTC_8X5,          F16F16F16F16),
+      COMP(ASTC_8X6,          F16F16F16F16),
+      COMP(ASTC_8X8,          F16F16F16F16),
+      COMP(ASTC_10X5,         F16F16F16F16),
+      COMP(ASTC_10X6,         F16F16F16F16),
+      COMP(ASTC_10X8,         F16F16F16F16),
+      COMP(ASTC_10X10,        F16F16F16F16),
+      COMP(ASTC_12X10,        F16F16F16F16),
+      COMP(ASTC_12X12,        F16F16F16F16),
       COMP(UBC1,              U8U8U8U8),
       COMP(UBC2,              U8U8U8U8),
       COMP(UBC3,              U8U8U8U8),

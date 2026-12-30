@@ -181,6 +181,7 @@ struct pvr_volcanic_tex_image_info {
    uint32_t fmt_flags;
    uint32_t fbc_mode;
    bool mipmaps_present;
+   bool astc_ldr;
    bool srgb;
    bool has_swizzle;
    uint8_t swiz[4];

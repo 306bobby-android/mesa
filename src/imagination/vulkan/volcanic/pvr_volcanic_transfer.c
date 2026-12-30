@@ -43,6 +43,7 @@
 #include "util/half_float.h"
 #include "util/list.h"
 #include "util/macros.h"
+#include "util/texcompress_astc.h"
 #include "util/texcompress_etc.h"
 #include "util/u_atomic.h"
 #include "util/u_cpu_detect.h"
@@ -1936,7 +1937,7 @@ struct blit_source {
    const struct transfer_surface *surface;
    enum pipe_format stored, decoded;
    const uint8_t *last_block;
-   alignas(16) uint8_t block[4 * 4 * 4];
+   alignas(16) uint8_t block[12 * 12 * 4];
 };
 
 static void blit_unpack_pixel(struct blit_source *src, uint32_t layer,
@@ -1951,11 +1952,18 @@ static void blit_unpack_pixel(struct blit_source *src, uint32_t layer,
          uint8_t block[16];
          assert(s->bytes == 8 || s->bytes == 16);
          memcpy(block, p, s->bytes);
-         _mesa_unpack_etc2_format(src->block, 4 * cpp, block, s->bytes,
-                                  4, 4, src->stored, false);
+         if (util_format_description(src->stored)->layout == UTIL_FORMAT_LAYOUT_ASTC)
+            _mesa_unpack_astc_2d_ldr(src->block, s->bw * cpp, block, s->bytes,
+                                     s->bw, s->bh, src->stored);
+         else if (src->decoded == PIPE_FORMAT_R32G32B32A32_FLOAT)
+            util_format_unpack_rgba_rect(src->stored, src->block, 4 * cpp,
+                                         block, s->bytes, 4, 4);
+         else
+            _mesa_unpack_etc2_format(src->block, 4 * cpp, block, s->bytes,
+                                     4, 4, src->stored, false);
          src->last_block = p;
       }
-      p = src->block + ((y % 4) * 4 + (x % 4)) * cpp;
+      p = src->block + ((y % s->bh) * s->bw + (x % s->bw)) * cpp;
    }
    util_format_unpack_rgba(src->decoded, rgba, p, 1);
 }

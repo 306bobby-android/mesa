@@ -273,6 +273,7 @@ static void pvr_physical_device_get_supported_extensions(
       .EXT_shader_viewport_index_layer = false,
       .EXT_subgroup_size_control = true,
       .EXT_texel_buffer_alignment = true,
+      .EXT_texture_compression_astc_hdr = is_volcanic,
       .EXT_tooling_info = true,
       .EXT_transform_feedback = true,
       .EXT_vertex_attribute_divisor = true,
@@ -315,7 +316,7 @@ static void pvr_physical_device_get_supported_features(
       .multiViewport = is_volcanic,
       .samplerAnisotropy = true,
       .textureCompressionETC2 = true,
-      .textureCompressionASTC_LDR = false,
+      .textureCompressionASTC_LDR = is_volcanic,
       .textureCompressionBC = is_volcanic,
       .occlusionQueryPrecise = true,
       .pipelineStatisticsQuery = false,
@@ -614,6 +615,9 @@ static void pvr_physical_device_get_supported_features(
 
       /* VK_KHR_shader_terminate_invocation */
       .shaderTerminateInvocation = true,
+
+      /* Vulkan 1.3 / VK_EXT_texture_compression_astc_hdr */
+      .textureCompressionASTC_HDR = is_volcanic,
 
       /* VK_KHR_shader_untyped_pointers */
       .shaderUntypedPointers = true,

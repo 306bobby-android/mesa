@@ -14361,8 +14361,9 @@ static int run_shim_test_cache(enum fence_mode mode,
       for (VkFormat fmt = VK_FORMAT_BC1_RGB_UNORM_BLOCK; fmt <= VK_FORMAT_ASTC_12x12_SRGB_BLOCK; ++fmt) {
          VkFormatProperties properties;
          p_vkGetPhysicalDeviceFormatProperties(pdev, fmt, &properties);
-         bool etc2 = fmt >= VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK && fmt <= VK_FORMAT_EAC_R11G11_SNORM_BLOCK;
-         assert(!!(properties.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT) == etc2);
+         assert(properties.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT);
+         assert(!!(properties.linearTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) ==
+                (fmt >= VK_FORMAT_ASTC_4x4_UNORM_BLOCK));
          assert(!(properties.linearTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT));
       }
       const VkFormat texel_formats[] = {

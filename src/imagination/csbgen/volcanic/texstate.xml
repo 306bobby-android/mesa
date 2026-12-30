@@ -114,7 +114,20 @@ SPDX-License-Identifier: MIT
     <value name="U24ST8" value="57" />
     <value name="F10F11F11" value="61" />
     <value name="F10F10F10A2" value="63" />
-    <value name="ASTC_12x12" value="107" />
+    <value name="ASTC_4x4" value="98" />
+    <value name="ASTC_5x4" value="99" />
+    <value name="ASTC_5x5" value="100" />
+    <value name="ASTC_6x5" value="101" />
+    <value name="ASTC_6x6" value="102" />
+    <value name="ASTC_8x5" value="103" />
+    <value name="ASTC_8x6" value="104" />
+    <value name="ASTC_8x8" value="105" />
+    <value name="ASTC_10x5" value="106" />
+    <value name="ASTC_10x6" value="107" />
+    <value name="ASTC_10x8" value="108" />
+    <value name="ASTC_10x10" value="109" />
+    <value name="ASTC_12x10" value="110" />
+    <value name="ASTC_12x12" value="111" />
     <value name="UBC1" value="116" />
     <value name="UBC2" value="117" />
     <value name="UBC3" value="118" />

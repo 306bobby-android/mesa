@@ -263,7 +263,9 @@ pvr_get_format(struct pvr_physical_device *pdevice, VkFormat vk_format)
    return NULL;
 }
 
-/* Pixel layout produced by _mesa_unpack_etc2_format. */
+/* Pixel layout the CPU blit decodes blocks to. There is no HDR ASTC decoder;
+ * those blits only work on the GPU, which needs 2D images.
+ */
 enum pipe_format pvr_volcanic_decoded_blit_format(enum pipe_format format)
 {
    switch (format) {
@@ -279,7 +281,21 @@ enum pipe_format pvr_volcanic_decoded_blit_format(enum pipe_format format)
    case PIPE_FORMAT_ETC2_R11_SNORM: return PIPE_FORMAT_R16_SNORM;
    case PIPE_FORMAT_ETC2_RG11_UNORM: return PIPE_FORMAT_R16G16_UNORM;
    case PIPE_FORMAT_ETC2_RG11_SNORM: return PIPE_FORMAT_R16G16_SNORM;
-   default: return PIPE_FORMAT_NONE;
+   default:
+      break;
+   }
+
+   switch (util_format_description(format)->layout) {
+   case UTIL_FORMAT_LAYOUT_S3TC:
+   case UTIL_FORMAT_LAYOUT_RGTC:
+   case UTIL_FORMAT_LAYOUT_BPTC:
+      return PIPE_FORMAT_R32G32B32A32_FLOAT;
+   case UTIL_FORMAT_LAYOUT_ASTC:
+      if (util_format_is_astc_hdr(format))
+         return PIPE_FORMAT_NONE;
+      return util_format_is_srgb(format) ? PIPE_FORMAT_R8G8B8A8_SRGB : PIPE_FORMAT_R8G8B8A8_UNORM;
+   default:
+      return PIPE_FORMAT_NONE;
    }
 }
 
@@ -305,9 +321,13 @@ pvr_get_image_format_features2(struct pvr_physical_device *pdevice,
 
       if (vk_tiling == VK_IMAGE_TILING_LINEAR &&
           vk_format_is_block_compressed(vk_format)) {
-         flags |= VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_BIT |
-                  VK_FORMAT_FEATURE_2_TRANSFER_SRC_BIT |
+         flags |= VK_FORMAT_FEATURE_2_TRANSFER_SRC_BIT |
                   VK_FORMAT_FEATURE_2_TRANSFER_DST_BIT;
+
+         /* The Volcanic TPU addresses strided BC and ETC2 per texel. */
+         if (pdevice->dev_info.ident.arch != PVR_DEVICE_ARCH_VOLCANIC ||
+             vk_format_description(vk_format)->layout == UTIL_FORMAT_LAYOUT_ASTC)
+            flags |= VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_BIT;
       } else if (vk_tiling == VK_IMAGE_TILING_OPTIMAL) {
          flags |= VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_BIT |
                   VK_FORMAT_FEATURE_2_TRANSFER_SRC_BIT |
@@ -322,9 +342,7 @@ pvr_get_image_format_features2(struct pvr_physical_device *pdevice,
 
          if (ycbcr_info) {
             flags |= VK_FORMAT_FEATURE_2_COSITED_CHROMA_SAMPLES_BIT;
-         } else if (pdevice->dev_info.ident.arch != PVR_DEVICE_ARCH_VOLCANIC ||
-                    !vk_format_is_block_compressed(vk_format) ||
-                    pvr_volcanic_decoded_blit_format(vk_format_to_pipe_format(vk_format)) != PIPE_FORMAT_NONE) {
+         } else {
             flags |= VK_FORMAT_FEATURE_2_BLIT_SRC_BIT;
          }
       } else if (!vk_format_is_block_compressed(vk_format)) {

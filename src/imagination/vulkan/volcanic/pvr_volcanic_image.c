@@ -277,6 +277,7 @@ VkResult PVR_PER_ARCH(CreateImageView)(VkDevice _device,
    else
       base_addr = PVR_DEV_ADDR_OFFSET(image->dev_addr, plane->offset);
 
+   const struct util_format_description *tex_desc = vk_format_description(tex_vk_format);
    struct pvr_volcanic_tex_image_info tex_info = {
       .width = MAX2(image->vk.extent.width, 1U),
       .height = MAX2(image->vk.extent.height, 1U),
@@ -292,6 +293,8 @@ VkResult PVR_PER_ARCH(CreateImageView)(VkDevice _device,
       .fbc_mode = use_fbcdc ? image->fbcdc.tile_shape
                             : VOLCANIC_TEXSTATE_FBC_MODE_NONE,
       .mipmaps_present = image->vk.mip_levels > 1U,
+      .astc_ldr = tex_desc->layout == UTIL_FORMAT_LAYOUT_ASTC &&
+                  !util_format_is_astc_hdr(tex_desc->format),
       .srgb = vk_format_is_srgb(tex_vk_format),
       .has_swizzle = true,
       .texaddr = PVR_DEV_ADDR_OFFSET(base_addr, layer * plane->layer_size),
