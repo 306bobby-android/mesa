@@ -2229,6 +2229,9 @@ cond_guarantees_lane0(const nir_shader *shader,
       return false;
 
    const nir_op op = nir_scalar_alu_op(cond);
+   if (op != nir_op_iand && op != nir_op_ieq && op != nir_op_ult)
+      return false;
+
    if (op == nir_op_iand) {
       return cond_guarantees_lane0(shader, nir_scalar_chase_alu_src(cond, 0),
                                    state, depth - 1U) ||
@@ -3095,7 +3098,7 @@ volcanic_lower_shuffle_batch(nir_builder *b,
                              unsigned count,
                              struct subgroup_state *state)
 {
-   assert(count >= 2U && count <= 8U);
+   assert(count >= 1U && count <= 8U);
    nir_intrinsic_op op = batch[0]->intrinsic;
    nir_def *slot_idx = batch[0]->src[1].ssa;
 
@@ -5041,6 +5044,8 @@ static bool lower_subgroup_intrinsic(nir_builder *b,
       break;
 
    case nir_intrinsic_read_invocation:
+      if (state->is_volcanic && intr->def.bit_size * intr->def.num_components > 128U)
+         return volcanic_lower_shuffle_batch(b, &intr, 1U, state);
       new_def = lower_read_invocation(b, intr, state);
       break;
 
@@ -5056,6 +5061,8 @@ static bool lower_subgroup_intrinsic(nir_builder *b,
       break;
 
    case nir_intrinsic_shuffle:
+      if (state->is_volcanic && intr->def.bit_size * intr->def.num_components > 128U)
+         return volcanic_lower_shuffle_batch(b, &intr, 1U, state);
       new_def = lower_shuffle(b, intr, state);
       break;
 
