@@ -748,7 +748,9 @@ pvr_get_image_format_properties(struct pvr_physical_device *pdevice,
       pImageFormatProperties->maxExtent.depth = max_render_size_z;
    } else {
       const uint32_t max_texture_extent_xy =
-         rogue_get_texture_extent_max(&pdevice->dev_info);
+         pdevice->dev_info.ident.arch == PVR_DEVICE_ARCH_VOLCANIC
+            ? rogue_get_render_size_max(&pdevice->dev_info)
+            : rogue_get_texture_extent_max(&pdevice->dev_info);
 
       pImageFormatProperties->maxExtent.width = max_texture_extent_xy;
       pImageFormatProperties->maxExtent.height = max_texture_extent_xy;
