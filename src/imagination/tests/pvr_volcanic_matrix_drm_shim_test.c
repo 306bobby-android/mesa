@@ -1647,7 +1647,9 @@ static void test_64_bgobjdepth_and_clear_attachments(
          assert(g_spy.last_pr_isp_bgobjdepth == z_cases[zi].expected_pr_bgobjdepth);
       }
 
-      assert(!g_spy.last_get_vis_results && !g_spy.last_oclqry_base);
+      assert(!g_spy.last_get_vis_results);
+      assert(g_spy.last_oclqry_base ==
+             pvr_device_from_handle(device)->volcanic.vis_dummy_bo->dev_addr.addr);
       if (zi == 0)
          test_occlusion_queries(p_vkGetDeviceProcAddr, device, queue, pool, pipe,
                                 &(VkRenderPassBeginInfo){

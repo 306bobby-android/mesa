@@ -2391,6 +2391,7 @@ pvr_volcanic_queue_ensure_wait_sync(struct pvr_device *device,
    struct pvr_volcanic_kmd_frag_stream_info frag_info = {
       .isp_scissor_base = PVR_DEV_ADDR_INVALID,
       .isp_dbias_base = PVR_DEV_ADDR_INVALID,
+      .isp_oclqry_base = device->volcanic.vis_dummy_bo->dev_addr,
       .border_color_table_addr = pvr_volcanic_border_color_table_addr(device),
       .isp_aa = pvr_volcanic_pack_cr_isp_aa(VOLCANIC_CR_ISP_AA_MODE_1X),
       .event_pixel_pds_info = (1U << 9) | 1U,
@@ -5183,7 +5184,12 @@ static VkResult pvr_volcanic_submit_graphics_sub_cmd(
       .isp_dbias_base =
          bind_scissor_dbias ? sub_cmd->dbias_base
             : PVR_DEV_ADDR_INVALID,
-      .isp_oclqry_base = sub_cmd->vis_test_base,
+      /* A query render can still use the base of the render before it, so an
+       * unmapped one there hangs the GPU.
+       */
+      .isp_oclqry_base = sub_cmd->vis_test_base.addr
+                            ? sub_cmd->vis_test_base
+                            : device->volcanic.vis_dummy_bo->dev_addr,
       .isp_zlsctl = sub_cmd->isp_zlsctl,
       .isp_zload_store_base = sub_cmd->isp_zload_store_base,
       .isp_stencil_load_store_base = sub_cmd->isp_stencil_load_store_base,

@@ -815,6 +815,7 @@ static void pvr_volcanic_finish_null_pages(struct pvr_device *device,
    pvr_volcanic_release_suballoc_bo(device, &device->volcanic.fs_nop_pds.pvr_bo, unquiesced);
    pvr_volcanic_release_suballoc_bo(device, &device->usc_volcanic_nop_bo, unquiesced);
    pvr_volcanic_release_bo(device, &device->volcanic.dce_arg_desc_bo, unquiesced);
+   pvr_volcanic_release_suballoc_bo(device, &device->volcanic.vis_dummy_bo, unquiesced);
    for (unsigned i = 0U; i < ARRAY_SIZE(device->volcanic.cs_sh_load_pds); i++) {
       pvr_volcanic_release_suballoc_bo(
          device,
@@ -1283,6 +1284,16 @@ VkResult PVR_PER_ARCH(create_device)(struct pvr_physical_device *pdevice,
    result = pvr_volcanic_init_null_pages(device);
    if (result != VK_SUCCESS)
       goto err_dec_device_count;
+
+   /* One window of 64-bit counters per core, like occlusion pools. */
+   result = pvr_bo_suballoc(&device->suballoc_vis_test,
+                            PVR_VOLCANIC_VISREG_COUNT * sizeof(uint64_t) *
+                               device->pdevice->dev_runtime_info.core_count,
+                            ROGUE_OQUERY_ALIGN,
+                            true,
+                            &device->volcanic.vis_dummy_bo);
+   if (result != VK_SUCCESS)
+      goto err_finish_null_pages;
 
    result = pvr_volcanic_border_color_table_init(device);
    if (result != VK_SUCCESS)

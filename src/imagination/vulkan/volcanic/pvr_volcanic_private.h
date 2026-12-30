@@ -36,6 +36,10 @@
 #define PVR_VOLCANIC_MAX_VERTEX_BINDINGS 16U
 #define PVR_VOLCANIC_MAX_VERTEX_ATTRIBS 32U
 #define PVR_VOLCANIC_MAX_COLOR_ATTACHMENTS 8U
+/* ISPCTL.VISREG is 14 bits wide, but high indices alias other counters
+ * on DXT. Use the verified low 4096 slots and rebase larger pools.
+ */
+#define PVR_VOLCANIC_VISREG_COUNT 4096U
 
 /* Bitmask of fullscreen NDC coverage proven statically from VS gl_Position.
  * POS_AREA means 2x signed NDC area (x1-x0)*(y2-y0)-(y1-y0)*(x2-x0) > 0

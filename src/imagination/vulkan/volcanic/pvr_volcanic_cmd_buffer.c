@@ -2696,10 +2696,7 @@ pvr_volcanic_cmd_buffer_end_sub_cmd(struct pvr_volcanic_cmd_buffer *cmd)
    return end_sub_cmd_now(cmd);
 }
 
-/* ISPCTL.VISREG is 14 bits wide, but high indices alias other counters
- * on DXT. Use the verified low 4096 slots and rebase larger pools.
- */
-#define PVR_VOLCANIC_VISREG_MASK BITFIELD_MASK(12)
+#define PVR_VOLCANIC_VISREG_MASK (PVR_VOLCANIC_VISREG_COUNT - 1U)
 
 static pvr_dev_addr_t
 pvr_volcanic_vis_base(const struct pvr_volcanic_draw_state *draw)

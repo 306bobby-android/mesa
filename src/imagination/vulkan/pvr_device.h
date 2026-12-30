@@ -223,6 +223,8 @@ struct pvr_device {
       struct pvr_pds_upload fs_nop_pds;
       uint32_t fs_nop_pds_blob[9];
       struct pvr_bo *dce_arg_desc_bo;
+      /* Occlusion results base for renders without a query. */
+      struct pvr_suballoc_bo *vis_dummy_bo;
       struct pvr_volcanic_transfer_prog
          xfer_progs[PVR_VOLCANIC_XFER_PROG_COUNT];
       simple_mtx_t gpu_xfer_mtx;
