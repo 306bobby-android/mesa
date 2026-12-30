@@ -240,6 +240,25 @@ static void pvr_image_init_physical_extent(struct pvr_image *image,
    }
 }
 
+/* Size of one level in blocks. The Volcanic TPU halves the size in texels,
+ * rounding up, before it converts to blocks and pads to a power of two.
+ */
+static VkExtent3D
+pvr_volcanic_twiddled_level_blocks(const struct pvr_image *image,
+                                   VkFormat format,
+                                   uint32_t level)
+{
+   const VkExtent3D e = image->vk.extent;
+
+   return (VkExtent3D){
+      .width = util_next_power_of_two(DIV_ROUND_UP(
+         DIV_ROUND_UP(e.width, 1U << level), vk_format_get_blockwidth(format))),
+      .height = util_next_power_of_two(DIV_ROUND_UP(
+         DIV_ROUND_UP(e.height, 1U << level), vk_format_get_blockheight(format))),
+      .depth = util_next_power_of_two(DIV_ROUND_UP(e.depth, 1U << level)),
+   };
+}
+
 static void pvr_image_setup_plane_layout(struct pvr_image *image,
                                          struct pvr_image_plane *plane,
                                          VkFormat plane_format,
@@ -260,12 +279,20 @@ static void pvr_image_setup_plane_layout(struct pvr_image *image,
       volcanic_linear_ds ? 8U : extent_alignment;
    const unsigned int cpp = vk_format_get_blocksize(plane_format);
 
+   const bool volcanic_blocks =
+      device->pdevice->dev_info.ident.arch == PVR_DEVICE_ARCH_VOLCANIC &&
+      image->memlayout != PVR_MEMLAYOUT_LINEAR &&
+      vk_format_is_block_compressed(plane_format);
+
    assert(image->vk.mip_levels <= ARRAY_SIZE(plane->mip_levels));
 
    plane->layer_size = 0;
 
    for (uint32_t i = 0; i < image->vk.mip_levels; i++) {
       struct pvr_mip_level *mip_level = &plane->mip_levels[i];
+
+      if (volcanic_blocks)
+         extent = pvr_volcanic_twiddled_level_blocks(image, plane_format, i);
 
       mip_level->pitch = cpp * align(extent.width, width_alignment);
       mip_level->height_pitch = align(extent.height, extent_alignment);
@@ -285,7 +312,18 @@ static void pvr_image_setup_plane_layout(struct pvr_image *image,
       /* The hw calculates layer strides as if a full mip chain up until 1x1x1
        * were present so we need to account for that in the `layer_size`.
        */
-      while (extent.height != 1 || extent.width != 1 || extent.depth != 1) {
+      uint32_t level = image->vk.mip_levels;
+      const uint32_t block_levels = volcanic_blocks ?
+         util_logbase2_ceil(MAX3(image->vk.extent.width,
+                                 image->vk.extent.height,
+                                 image->vk.extent.depth)) + 1U : 0U;
+
+      while (volcanic_blocks ? level < block_levels :
+             extent.height != 1 || extent.width != 1 || extent.depth != 1) {
+         if (volcanic_blocks)
+            extent = pvr_volcanic_twiddled_level_blocks(image, plane_format, level);
+         level++;
+
          const uint32_t height_pitch = align(extent.height, extent_alignment);
          const uint32_t pitch = cpp * align(extent.width, width_alignment);
 
