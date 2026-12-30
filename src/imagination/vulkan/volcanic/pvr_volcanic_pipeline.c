@@ -10891,6 +10891,10 @@ static void pvr_volcanic_gpl_capture_pre_rast_state(
                                      info->pDynamicState,
                                      &device->vk);
    }
+   /* The link drops the fragment shader for a static discard. */
+   if (BITSET_TEST(pipeline->graphics.pre_rast_dynamic_states,
+                   MESA_VK_DYNAMIC_RS_RASTERIZER_DISCARD_ENABLE))
+      pipeline->graphics.rasterizer_discard = false;
 
    pvr_volcanic_capture_viewports(pipeline, info->pViewportState,
                                   pipeline->graphics.pre_rast_dynamic_states);
