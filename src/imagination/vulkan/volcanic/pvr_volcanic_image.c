@@ -258,7 +258,11 @@ VkResult PVR_PER_ARCH(CreateImageView)(VkDevice _device,
     */
    const VkImageViewType type = plane_memlayout == PVR_MEMLAYOUT_3DTWIDDLED
                                    ? VK_IMAGE_VIEW_TYPE_3D : iview->vk.view_type;
-   const uint32_t textype = pvr_volcanic_textype_from_view(type, plane_memlayout);
+   /* One row is the same in either layout. STRIDE would wrap or border V. */
+   const enum pvr_memlayout tex_memlayout =
+      type == VK_IMAGE_VIEW_TYPE_1D && plane_memlayout == PVR_MEMLAYOUT_LINEAR
+         ? PVR_MEMLAYOUT_TWIDDLED : plane_memlayout;
+   const uint32_t textype = pvr_volcanic_textype_from_view(type, tex_memlayout);
    const uint32_t layer = type == VK_IMAGE_VIEW_TYPE_3D ? 0U : iview->vk.base_array_layer;
 
    uint32_t tex_depth = MAX2(image->vk.extent.depth, 1U);
@@ -340,7 +344,7 @@ VkResult PVR_PER_ARCH(CreateImageView)(VkDevice _device,
                                     swizzle_mapping,
                                     tex_info.swiz);
 
-   pvr_volcanic_pack_tex_words(plane_memlayout, &tex_info, words);
+   pvr_volcanic_pack_tex_words(tex_memlayout, &tex_info, words);
 
    uint64_t storage_words[4];
    const uint64_t *storage_src = words;
