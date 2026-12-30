@@ -871,7 +871,7 @@ static bool pvr_physical_device_get_properties(
 
       /* Fragment Shader Limits */
       .maxFragmentInputComponents = is_volcanic ? 128U : 64U,
-      .maxFragmentOutputAttachments = 4U,
+      .maxFragmentOutputAttachments = is_volcanic ? 8U : 4U,
       .maxFragmentDualSrcAttachments =
          dev_info->ident.arch == PVR_DEVICE_ARCH_VOLCANIC ? 1U : 0U,
       .maxFragmentCombinedOutputResources = is_volcanic ? 36U : 4U,
@@ -936,7 +936,7 @@ static bool pvr_physical_device_get_properties(
       .framebufferDepthSampleCounts = max_sample_bits,
       .framebufferStencilSampleCounts = max_sample_bits,
       .framebufferNoAttachmentsSampleCounts = max_sample_bits,
-      .maxColorAttachments = 4U,
+      .maxColorAttachments = is_volcanic ? 8U : 4U,
       .sampledImageColorSampleCounts = max_sample_bits,
       .sampledImageIntegerSampleCounts = max_sample_bits,
       .sampledImageDepthSampleCounts = max_sample_bits,
