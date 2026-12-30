@@ -246,6 +246,12 @@ enum pco_image_meta {
     */
    PCO_VOLCANIC_IMAGE_META_LAYER_SIZE = PCO_IMAGE_META_BUFFER_ELEMS,
 
+   /* Views of 3D storage images have no layers. Same slot, packed as
+    * PVR_SLICED_VIEW_*. A 2D view has its slice and the depth of its level,
+    * which is 0 if the image isn't 3D.
+    */
+   PCO_VOLCANIC_IMAGE_META_Z_SLICE = PCO_VOLCANIC_IMAGE_META_LAYER_SIZE,
+
    /* Separate sampled image: WORD3.lo in memory, after the heap index
     * and WORD0..2 in shared registers.
     */

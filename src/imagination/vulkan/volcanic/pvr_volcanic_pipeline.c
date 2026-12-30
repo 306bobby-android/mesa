@@ -3283,6 +3283,10 @@ static void pvr_volcanic_init_descriptors_for_stages(
       return;
 
    data->common.null_descriptor = layout->base.device->enabled_features.nullDescriptor;
+   data->common.image_2d_view_of_3d =
+      layout->base.device->enabled_features.image2DViewOf3D;
+   data->common.image_sliced_view_of_3d =
+      layout->base.device->enabled_features.imageSlicedViewOf3D;
    data->common.robust_image_access2 = pvr_volcanic_robust_images(layout->base.device);
    /* Pre-passes for tessellation and geometry shaders are compute shaders, but
     * use the descriptors of graphics stages.

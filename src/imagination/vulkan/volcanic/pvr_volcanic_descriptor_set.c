@@ -733,6 +733,21 @@ static void pvr_volcanic_write_image(
             struct pvr_image_descriptor *desc = (void *)dst;
             desc->meta[PCO_VOLCANIC_IMAGE_META_LAYER_SIZE] =
                image->planes[0].layer_size;
+         } else if (desc_type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE &&
+                    iview->vk.image->image_type == VK_IMAGE_TYPE_3D) {
+            const struct pvr_image *image = pvr_image_view_get_image(iview);
+            struct pvr_image_descriptor *desc = (void *)dst;
+            uint32_t *slices = &desc->meta[PCO_VOLCANIC_IMAGE_META_Z_SLICE];
+            if (iview->vk.view_type == VK_IMAGE_VIEW_TYPE_3D) {
+               *slices =
+                  iview->vk.storage.z_slice_offset << PVR_SLICED_VIEW_OFFSET_OFFSET |
+                  iview->vk.storage.z_slice_count << PVR_SLICED_VIEW_COUNT_OFFSET;
+            } else if (image->memlayout == PVR_MEMLAYOUT_3DTWIDDLED) {
+               *slices =
+                  iview->vk.base_array_layer << PVR_SLICED_VIEW_OFFSET_OFFSET |
+                  u_minify(image->vk.extent.depth, iview->vk.base_mip_level)
+                     << PVR_SLICED_VIEW_COUNT_OFFSET;
+            }
          }
       }
    }

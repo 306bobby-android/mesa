@@ -549,7 +549,7 @@ static void pvr_physical_device_get_supported_features(
 
       /* VK_EXT_image_2d_view_of_3d */
       .image2DViewOf3D = true,
-      .sampler2DViewOf3D = true,
+      .sampler2DViewOf3D = !is_volcanic,
 
       /* VK_EXT_image_sliced_view_of_3d */
       .imageSlicedViewOf3D = true,

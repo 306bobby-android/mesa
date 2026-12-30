@@ -764,7 +764,10 @@ static bool lower_tex(nir_builder *b, nir_tex_instr *tex, void *cb_data)
       tex_srcs[nir_tex_src_coord] =
          nir_vec2(b, nir_umod_imm(b, index, PVR_BUFFER_VIEW_WIDTH),
                   nir_udiv_imm(b, index, PVR_BUFFER_VIEW_WIDTH));
-   } else if (data->common.image_2d_view_of_3d && tex->op != nir_texop_lod &&
+   } else if (data->common.image_2d_view_of_3d &&
+              /* No sampler2DViewOf3D, all 2D textures would pay for it. */
+              dev_info->ident.arch != PVR_DEVICE_ARCH_VOLCANIC &&
+              tex->op != nir_texop_lod &&
               tex->sampler_dim == GLSL_SAMPLER_DIM_2D && !tex->is_array) {
       tex->sampler_dim = GLSL_SAMPLER_DIM_3D;
       params.sampler_dim = tex->sampler_dim;
@@ -1553,6 +1556,40 @@ volcanic_cf_list_blocks_store_group(const struct exec_list *cf_list,
    return false;
 }
 
+/* Get the slices of a storage view of a 3D image, see PVR_SLICED_VIEW_*. Only
+ * loads of a pair account for the heap index in shared registers.
+ */
+static nir_def *load_image_slices(nir_builder *b,
+                                  const struct pvr_device_info *dev_info,
+                                  nir_def *elem,
+                                  unsigned desc_set,
+                                  unsigned binding)
+{
+   const bool volcanic = dev_info->ident.arch == PVR_DEVICE_ARCH_VOLCANIC;
+   nir_def *meta = nir_load_tex_meta_pco(b,
+                                         volcanic ? 2U : PCO_IMAGE_META_COUNT,
+                                         elem,
+                                         .desc_set = desc_set,
+                                         .binding = binding);
+
+   return nir_channel(b, meta, volcanic ? PCO_VOLCANIC_IMAGE_META_Z_SLICE
+                                        : PCO_IMAGE_META_Z_SLICE);
+}
+
+static nir_def *load_image_2d_view_slice(nir_builder *b,
+                                         const struct pvr_device_info *dev_info,
+                                         nir_def *elem,
+                                         unsigned desc_set,
+                                         unsigned binding)
+{
+   nir_def *slices = load_image_slices(b, dev_info, elem, desc_set, binding);
+
+   if (dev_info->ident.arch != PVR_DEVICE_ARCH_VOLCANIC)
+      return slices;
+   return nir_ubitfield_extract_imm(b, slices, PVR_SLICED_VIEW_OFFSET_OFFSET,
+                                    PVR_SLICED_VIEW_OFFSET_LENGTH);
+}
+
 static void
 volcanic_prep_formatless_store(nir_builder *b,
                                nir_intrinsic_instr *intr,
@@ -1571,10 +1608,17 @@ volcanic_prep_formatless_store(nir_builder *b,
    nir_def *write_data = intr->src[3].ssa;
    nir_alu_type type = nir_intrinsic_src_type(intr);
    bool hw_array_support = !PCO_DEBUG(VOLCANIC_ARRAY_TAO);
+   const struct pvr_device_info *dev_info = state->ctx->dev_info;
+   const unsigned desc_set =
+      nir_scalar_as_uint(nir_scalar_resolved(intr->src[0].ssa, 0));
+   const unsigned binding =
+      nir_scalar_as_uint(nir_scalar_resolved(intr->src[0].ssa, 1));
+   nir_def *elem = nir_channel(b, intr->src[0].ssa, 2);
 
    if (data->common.image_sliced_view_of_3d &&
        image_dim == GLSL_SAMPLER_DIM_3D) {
-      nir_def *z_slice_pck = nir_channel(b, tex_meta, PCO_IMAGE_META_Z_SLICE);
+      nir_def *z_slice_pck =
+         load_image_slices(b, dev_info, elem, desc_set, binding);
       nir_def *z_offset = nir_ubitfield_extract_imm(b,
                                                     z_slice_pck,
                                                     PVR_SLICED_VIEW_OFFSET_OFFSET,
@@ -1602,7 +1646,8 @@ volcanic_prep_formatless_store(nir_builder *b,
    } else if (data->common.image_2d_view_of_3d &&
               image_dim == GLSL_SAMPLER_DIM_2D && !is_array) {
       image_dim = GLSL_SAMPLER_DIM_3D;
-      nir_def *z_slice = nir_channel(b, tex_meta, PCO_IMAGE_META_Z_SLICE);
+      nir_def *z_slice =
+         load_image_2d_view_slice(b, dev_info, elem, desc_set, binding);
       coords = nir_pad_vector(b, coords, 3);
       coords = nir_vector_insert_imm(b, coords, z_slice, 2);
    }
@@ -2005,14 +2050,8 @@ lower_image(nir_builder *b, nir_intrinsic_instr *intr, void *cb_data)
 
       if (data->common.image_sliced_view_of_3d &&
           image_dim == GLSL_SAMPLER_DIM_3D) {
-         nir_def *tex_meta = nir_load_tex_meta_pco(b,
-                                                   PCO_IMAGE_META_COUNT,
-                                                   elem,
-                                                   .desc_set = desc_set,
-                                                   .binding = binding);
-
          nir_def *z_slice_pck =
-            nir_channel(b, tex_meta, PCO_IMAGE_META_Z_SLICE);
+            load_image_slices(b, dev_info, elem, desc_set, binding);
          nir_def *z_count =
             nir_ubitfield_extract_imm(b,
                                       z_slice_pck,
@@ -2056,13 +2095,8 @@ lower_image(nir_builder *b, nir_intrinsic_instr *intr, void *cb_data)
 
     if (data->common.image_sliced_view_of_3d &&
               image_dim == GLSL_SAMPLER_DIM_3D) {
-      nir_def *tex_meta = nir_load_tex_meta_pco(b,
-                                                PCO_IMAGE_META_COUNT,
-                                                elem,
-                                                .desc_set = desc_set,
-                                                .binding = binding);
-
-      nir_def *z_slice_pck = nir_channel(b, tex_meta, PCO_IMAGE_META_Z_SLICE);
+      nir_def *z_slice_pck =
+         load_image_slices(b, dev_info, elem, desc_set, binding);
       nir_def *z_offset =
          nir_ubitfield_extract_imm(b,
                z_slice_pck,
@@ -2343,6 +2377,28 @@ lower_image(nir_builder *b, nir_intrinsic_instr *intr, void *cb_data)
                                               nir_channels(b, coords, 0b11),
                                               nir_channels(b, size_comps, 0b11),
                                               tex_state);
+
+            if (data->common.image_2d_view_of_3d && !is_array) {
+               nir_def *slices =
+                  load_image_slices(b, dev_info, elem, desc_set, binding);
+               nir_def *slice =
+                  nir_ubitfield_extract_imm(b, slices,
+                                            PVR_SLICED_VIEW_OFFSET_OFFSET,
+                                            PVR_SLICED_VIEW_OFFSET_LENGTH);
+               nir_def *depth =
+                  nir_ubitfield_extract_imm(b, slices,
+                                            PVR_SLICED_VIEW_COUNT_OFFSET,
+                                            PVR_SLICED_VIEW_COUNT_LENGTH);
+               /* X and Y are swapped, see the 3D case below. */
+               nir_def *offset3d = usclib_twiddle3d(
+                  b,
+                  nir_vec3(b, nir_channel(b, coords, 1),
+                           nir_channel(b, coords, 0), slice),
+                  nir_vec3(b, nir_channel(b, size_comps, 1),
+                           nir_channel(b, size_comps, 0), depth));
+               twiddled_offset = nir_bcsel(b, nir_ieq_imm(b, depth, 0),
+                                           twiddled_offset, offset3d);
+            }
          } else {
             size_comps = usclib_tex_state_size(b,
                                                tex_state,
@@ -2609,13 +2665,8 @@ lower_image(nir_builder *b, nir_intrinsic_instr *intr, void *cb_data)
               image_dim == GLSL_SAMPLER_DIM_2D && !is_array) {
       image_dim = GLSL_SAMPLER_DIM_3D;
 
-      nir_def *tex_meta = nir_load_tex_meta_pco(b,
-                                                PCO_IMAGE_META_COUNT,
-                                                elem,
-                                                .desc_set = desc_set,
-                                                .binding = binding);
-
-      nir_def *z_slice = nir_channel(b, tex_meta, PCO_IMAGE_META_Z_SLICE);
+      nir_def *z_slice =
+         load_image_2d_view_slice(b, dev_info, elem, desc_set, binding);
 
       coords = nir_pad_vector(b, coords, 3);
       coords = nir_vector_insert_imm(b, coords, z_slice, 2);
