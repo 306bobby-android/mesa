@@ -273,13 +273,12 @@ pvr_gs_add_type_slots(struct pvr_gs_slot_table *tbl,
       gl_varying_slot cur_loc = base_loc;
       const unsigned nfields = glsl_get_length(type);
       for (unsigned f = 0U; f < nfields; f++) {
-         const struct glsl_struct_field *field = glsl_get_struct_field_data(type, f);
-         const gl_varying_slot f_loc =
-            field->location >= 0 ? (gl_varying_slot)field->location : cur_loc;
-         const uint8_t f_frac =
-            field->component >= 0 ? (uint8_t)field->component : 0U;
-         pvr_gs_add_type_slots(tbl, field->type, f_loc, f_frac, interp, true);
-         cur_loc = f_loc + glsl_count_attribute_slots(field->type, false);
+         /* Field locations aren't set. Members are consecutive, like in
+          * nir_lower_io().
+          */
+         const struct glsl_type *field = glsl_get_struct_field(type, f);
+         pvr_gs_add_type_slots(tbl, field, cur_loc, 0U, interp, true);
+         cur_loc += glsl_count_attribute_slots(field, false);
       }
       return;
    }
@@ -388,6 +387,26 @@ pvr_gs_type_size_vec4(const struct glsl_type *type, bool bindless)
    return (unsigned)glsl_count_attribute_slots(type, false);
 }
 
+static enum glsl_interp_mode
+pvr_gs_out_slot_interp(nir_shader *fs_nir, gl_varying_slot loc,
+                       enum glsl_base_type btype, enum glsl_interp_mode interp)
+{
+   if (loc == VARYING_SLOT_PRIMITIVE_ID || btype == GLSL_TYPE_INT ||
+       btype == GLSL_TYPE_UINT)
+      return INTERP_MODE_FLAT;
+
+   if (fs_nir) {
+      nir_foreach_shader_in_variable (var, fs_nir) {
+         const unsigned first = var->data.location;
+         if (loc >= first &&
+             loc < first + MAX2(glsl_count_attribute_slots(var->type, false), 1U) &&
+             var->data.interpolation != INTERP_MODE_NONE)
+            interp = var->data.interpolation;
+      }
+   }
+   return interp == INTERP_MODE_NONE ? INTERP_MODE_SMOOTH : interp;
+}
+
 static void
 pvr_gs_collect_gs_out_slots(const nir_shader *gs_nir,
                             nir_shader *fs_nir,
@@ -402,8 +421,19 @@ pvr_gs_collect_gs_out_slots(const nir_shader *gs_nir,
          continue;
       const gl_varying_slot loc = var->data.location;
       const struct glsl_type *leaf = glsl_without_array(var->type);
-      if (loc == VARYING_SLOT_POS || glsl_type_is_struct_or_ifc(leaf))
+      if (loc == VARYING_SLOT_POS)
          continue;
+      if (glsl_type_is_struct_or_ifc(leaf)) {
+         struct pvr_gs_slot_table members = { 0 };
+         pvr_gs_add_var_slots(&members, var, false);
+         for (uint32_t i = 0U; i < members.count; i++) {
+            const struct pvr_gs_slot_info *m = &members.slots[i];
+            pvr_gs_add_slot(tbl, m->location, m->comps, m->base_type,
+                            pvr_gs_out_slot_interp(fs_nir, m->location,
+                                                   m->base_type, m->interp));
+         }
+         continue;
+      }
       enum glsl_base_type btype = glsl_get_base_type(leaf);
       if (btype != GLSL_TYPE_INT && btype != GLSL_TYPE_UINT)
          btype = GLSL_TYPE_FLOAT;
@@ -433,19 +463,9 @@ pvr_gs_collect_gs_out_slots(const nir_shader *gs_nir,
               1U, 4U);
       for (unsigned s = 0U; s < MAX2(num_slots, 1U); s++) {
          const gl_varying_slot sloc = loc + s;
-         enum glsl_interp_mode interp = var->data.interpolation;
-         if (fs_nir) {
-            nir_variable *fin =
-               nir_find_variable_with_location(fs_nir, nir_var_shader_in, sloc);
-            if (fin && fin->data.interpolation != INTERP_MODE_NONE)
-               interp = fin->data.interpolation;
-         }
-         if (sloc == VARYING_SLOT_PRIMITIVE_ID ||
-             btype == GLSL_TYPE_INT || btype == GLSL_TYPE_UINT)
-            interp = INTERP_MODE_FLAT;
-         else if (interp == INTERP_MODE_NONE)
-            interp = INTERP_MODE_SMOOTH;
-         pvr_gs_add_slot(tbl, sloc, comps, btype, interp);
+         pvr_gs_add_slot(tbl, sloc, comps, btype,
+                         pvr_gs_out_slot_interp(fs_nir, sloc, btype,
+                                                var->data.interpolation));
       }
    }
    if (gs_nir->xfb_info) {
