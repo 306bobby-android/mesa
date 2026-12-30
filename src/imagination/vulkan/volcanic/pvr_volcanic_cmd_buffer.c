@@ -23288,8 +23288,13 @@ pvr_volcanic_gs_batch_flush(struct pvr_volcanic_cmd_buffer *work,
    }
 
    /* Pass 2: compact, scatter XFB, and draw in exact original order. */
+   const VkRect2D saved_area = work->render_area;
    util_dynarray_foreach(&batch->entries, struct pvr_volcanic_gs_batch_entry, entry) {
       pvr_volcanic_restore_draw_state(work, entry->draw);
+      if (!rect2d_equal(work->render_area, entry->draw->render_area)) {
+         invalidate_draw_packets(batch->sub);
+         work->render_area = entry->draw->render_area;
+      }
       const struct pvr_volcanic_pipeline *pipe = work->draw.gfx_pipeline;
 
       uint32_t vertices[PVR_VOLCANIC_XFB_MAX_STREAMS] = { 0 };
@@ -23320,6 +23325,10 @@ pvr_volcanic_gs_batch_flush(struct pvr_volcanic_cmd_buffer *work,
       }
    }
 
+   if (!rect2d_equal(work->render_area, saved_area)) {
+      invalidate_draw_packets(batch->sub);
+      work->render_area = saved_area;
+   }
    util_dynarray_fini(&batch->entries);
    batch->scratch_bytes = 0U;
    batch->prev_may_alias_mem = false;
