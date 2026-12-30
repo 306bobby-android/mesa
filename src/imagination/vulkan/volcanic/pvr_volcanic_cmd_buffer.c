@@ -12639,10 +12639,19 @@ static void update_fs_shared_size(struct pvr_volcanic_sub_cmd *sub, unsigned dwo
       pvr_volcanic_sub_cmd_isp_mode_ctl(sub));
 }
 
-static bool pvr_volcanic_d24_bias(VkFormat format)
+/* Size of one unit of constant depth bias, or 0 for floating point formats. */
+static float pvr_volcanic_unorm_bias_unit(VkFormat format)
 {
-   return format == VK_FORMAT_D24_UNORM_S8_UINT ||
-          format == VK_FORMAT_X8_D24_UNORM_PACK32;
+   switch (format) {
+   case VK_FORMAT_D16_UNORM:
+   case VK_FORMAT_D16_UNORM_S8_UINT:
+      return 0x1p-15f;
+   case VK_FORMAT_D24_UNORM_S8_UINT:
+   case VK_FORMAT_X8_D24_UNORM_PACK32:
+      return 0x1p-23f;
+   default:
+      return 0.0f;
+   }
 }
 
 static __attribute__((noinline)) void
@@ -13060,7 +13069,7 @@ static void pvr_volcanic_setup_render_pass_pbe_isp(
    sub_cmd->isp_xtp_pipe_enable = pvr_volcanic_pack_cr_isp_xtp_pipe_enable(
       active_regs > 4U ? VOLCANIC_CR_ISP_XTP_PIPE_WIDTH_8DW
                        : VOLCANIC_CR_ISP_XTP_PIPE_WIDTH_4DW,
-      pvr_volcanic_d24_bias(sub_cmd->ds_format));
+      pvr_volcanic_unorm_bias_unit(sub_cmd->ds_format) != 0.0f);
 
    uint32_t empty_pbe_w1 = 0U;
    pvr_csb_pack (&empty_pbe_w1, PBESTATE_STATE_WORD1, w1) {
@@ -16664,8 +16673,9 @@ static void pvr_volcanic_emit_dce_draw_common(
                        ? dyn->rs.depth_bias.constant_factor
                        : (pipe ? pipe->graphics.depth_bias_constant_factor : 0.0f);
          /* Integer bias uses an absolute increment, independent of Z exponent. */
-         if (pvr_volcanic_d24_bias(sub_cmd->ds_format))
-            db_const *= 0x1p-23f;
+         const float unorm_unit = pvr_volcanic_unorm_bias_unit(sub_cmd->ds_format);
+         if (unorm_unit)
+            db_const *= unorm_unit;
          db_slope = dyn_db_factors
                        ? dyn->rs.depth_bias.slope_factor
                        : (pipe ? pipe->graphics.depth_bias_slope_factor : 0.0f);
