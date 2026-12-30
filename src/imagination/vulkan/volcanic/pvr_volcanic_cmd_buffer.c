@@ -15624,12 +15624,15 @@ static void pvr_volcanic_emit_dce_draw_common(
                          .maxDepth = 1.0f };
    }
 
-   const bool has_ds_attachment =
-      (cmd_buffer->draw.framebuffer &&
-       cmd_buffer->draw.framebuffer->has_depth_stencil) ||
-      (cmd_buffer->render_sub_cmd &&
-       (cmd_buffer->render_sub_cmd->has_depth_buffer ||
-        cmd_buffer->render_sub_cmd->has_stencil_buffer));
+   /* The ISP always has a depth and stencil buffer on chip, so a test without
+    * its attachment has to be turned off to pass.
+    */
+   const struct pvr_volcanic_sub_cmd *ds_sub = cmd_buffer->render_sub_cmd;
+   const bool fb_has_ds = cmd_buffer->draw.framebuffer &&
+                          cmd_buffer->draw.framebuffer->has_depth_stencil;
+   const bool has_depth = ds_sub ? ds_sub->has_depth_buffer : fb_has_ds;
+   const bool has_stencil = ds_sub ? ds_sub->has_stencil_buffer : fb_has_ds;
+   const bool has_ds_attachment = has_depth || has_stencil;
    const bool rasterizer_discard = pvr_volcanic_rasterizer_discard(cmd_buffer);
    const bool depth_clamp_enable =
       (pvr_volcanic_pipe_is_dyn(pipe, MESA_VK_DYNAMIC_RS_DEPTH_CLAMP_ENABLE) &&
@@ -15644,9 +15647,10 @@ static void pvr_volcanic_emit_dce_draw_common(
    const bool depth_clip_enable =
       depth_clip_mode == VK_MESA_DEPTH_CLIP_ENABLE_TRUE ||
       (depth_clip_mode == VK_MESA_DEPTH_CLIP_ENABLE_NOT_CLAMP && !depth_clamp_enable);
-   const bool enable_ds = has_ds_attachment && !rasterizer_discard;
+   const bool enable_depth = has_depth && !rasterizer_discard;
+   const bool enable_stencil = has_stencil && !rasterizer_discard;
 
-   if (depth_clamp_enable && !depth_clip_enable && enable_ds &&
+   if (depth_clamp_enable && !depth_clip_enable && enable_depth &&
        pipe && pipe->graphics.clamp_state) {
       struct pvr_volcanic_pipeline *clamp_pipe =
          pvr_volcanic_get_clamp_pipeline(device, pipe);
@@ -15934,7 +15938,7 @@ static void pvr_volcanic_emit_dce_draw_common(
        * depth and stencil for discarded primitives.
        */
       const bool depth_test_enable =
-         enable_ds &&
+         enable_depth &&
          ((pvr_volcanic_pipe_is_dyn(pipe, MESA_VK_DYNAMIC_DS_DEPTH_TEST_ENABLE) &&
            BITSET_TEST(dyn->set, MESA_VK_DYNAMIC_DS_DEPTH_TEST_ENABLE))
              ? dyn->ds.depth.test_enable
@@ -15954,7 +15958,7 @@ static void pvr_volcanic_emit_dce_draw_common(
             : VK_COMPARE_OP_ALWAYS;
 
       const bool stencil_enable =
-         enable_ds &&
+         enable_stencil &&
          ((pvr_volcanic_pipe_is_dyn(pipe, MESA_VK_DYNAMIC_DS_STENCIL_TEST_ENABLE) &&
            BITSET_TEST(dyn->set, MESA_VK_DYNAMIC_DS_STENCIL_TEST_ENABLE))
              ? dyn->ds.stencil.test_enable
