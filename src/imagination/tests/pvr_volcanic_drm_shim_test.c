@@ -11803,7 +11803,7 @@ static int run_shim_test_cache(enum fence_mode mode,
       };
       p_vkGetDescriptorSetLayoutSupport(device, &vdc_dsl_ci, &vdc_lsup);
       assert(vdc_lsup.supported == VK_TRUE);
-      assert(vdc_sup.maxVariableDescriptorCount == 65536U);
+      assert(vdc_sup.maxVariableDescriptorCount == 65535U);
 
       VkDescriptorSetLayout vdc_dsl = VK_NULL_HANDLE;
       assert(p_vkCreateDescriptorSetLayout(device, &vdc_dsl_ci, NULL, &vdc_dsl) == VK_SUCCESS);
@@ -11945,7 +11945,7 @@ static int run_shim_test_cache(enum fence_mode mode,
             };
             p_vkGetDescriptorSetLayoutSupport(device, &suab_dsl_ci, &suab_lsup);
             assert(suab_lsup.supported == VK_TRUE);
-            assert(suab_vsup.maxVariableDescriptorCount == 65536U);
+            assert(suab_vsup.maxVariableDescriptorCount == 65535U);
 
             VkDescriptorSetLayout suab_dsl = VK_NULL_HANDLE;
             assert(p_vkCreateDescriptorSetLayout(device, &suab_dsl_ci, NULL, &suab_dsl) == VK_SUCCESS);

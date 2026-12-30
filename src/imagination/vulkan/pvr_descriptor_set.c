@@ -866,6 +866,8 @@ void pvr_GetDescriptorSetLayoutSupport(
    bool has_var = false;
    uint32_t max_binding = 0U;
    VkDescriptorBindingFlags max_binding_flags = 0U;
+   VkDescriptorType max_binding_type = VK_DESCRIPTOR_TYPE_SAMPLER;
+   uint32_t max_binding_count = 0U;
    uint64_t descriptor_count = 0;
    uint32_t inline_ub_count = 0;
    uint64_t inline_ub_bytes = 0;
@@ -886,6 +888,8 @@ void pvr_GetDescriptorSetLayoutSupport(
       if (binding->binding >= max_binding) {
          max_binding = binding->binding;
          max_binding_flags = bflags;
+         max_binding_type = binding->descriptorType;
+         max_binding_count = binding->descriptorCount;
       }
       if (binding->descriptorType == VK_DESCRIPTOR_TYPE_MUTABLE_EXT) {
          if (!is_volcanic || is_push || !mutable_info ||
@@ -900,7 +904,7 @@ void pvr_GetDescriptorSetLayoutSupport(
          }
       }
       if (binding->descriptorType == VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK) {
-         if (binding->descriptorCount > 256U && !(is_volcanic && has_uab))
+         if (binding->descriptorCount > PVR_MAX_INLINE_UNIFORM_BLOCK_SIZE && !(is_volcanic && has_uab))
             supported = false;
          inline_ub_count += 1U;
          inline_ub_bytes += binding->descriptorCount;
@@ -924,6 +928,13 @@ void pvr_GetDescriptorSetLayoutSupport(
        ((!is_volcanic || is_push) && (inline_ub_count > 4U || inline_ub_bytes > 4U * 256U)))
       supported = false;
 
+   /* The other bindings take their share of the limit. */
+   const uint32_t max_variable_count =
+      max_binding_type == VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK
+         ? PVR_MAX_INLINE_UNIFORM_BLOCK_SIZE
+         : max_descriptors - (uint32_t)MIN2(descriptor_count - max_binding_count,
+                                            max_descriptors);
+
    VkDescriptorSetVariableDescriptorCountLayoutSupport *var_support =
       vk_find_struct(pSupport->pNext,
                      DESCRIPTOR_SET_VARIABLE_DESCRIPTOR_COUNT_LAYOUT_SUPPORT);
@@ -931,7 +942,7 @@ void pvr_GetDescriptorSetLayoutSupport(
       var_support->maxVariableDescriptorCount =
          (supported && is_volcanic && !is_push &&
           (max_binding_flags & VK_DESCRIPTOR_BINDING_VARIABLE_DESCRIPTOR_COUNT_BIT))
-            ? max_descriptors
+            ? max_variable_count
             : 0U;
    }
 

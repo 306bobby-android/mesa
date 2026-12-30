@@ -2797,7 +2797,7 @@ run_descriptor_indexing_tests(struct vk_ctx *c, struct render_target *rt,
       };
       c->GetDescriptorSetLayoutSupport(c->dev, &dlci, &lsup);
       CHECK_TRUE(lsup.supported == VK_TRUE &&
-                    vdc_sup.maxVariableDescriptorCount == 65536U,
+                    vdc_sup.maxVariableDescriptorCount == 65527U,
                  "DI-1 variable descriptor count layout support");
 
       VkDescriptorSetLayout dsl;
