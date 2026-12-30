@@ -106,6 +106,7 @@ SR = enum_type('sr', [
    ('gpu_offset', 127),
 
    ('timer_80ns', 160),
+   ('timer_80ns_hi', 161), # Volcanic only, where the tick is not 80 ns
 
    ('pixout4', 164),
    ('pixout5', 165),

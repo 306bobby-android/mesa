@@ -2798,6 +2798,12 @@ static bool workgroup_id_used_once_per_axis(const nir_def *def)
    return seen == BITFIELD_MASK(3);
 }
 
+static pco_instr *trans_logical(trans_ctx *tctx,
+                                nir_op op,
+                                pco_ref dest,
+                                pco_ref src0,
+                                pco_ref src1);
+
 /**
  * \brief Translates a NIR load system value intrinsic into PCO.
  *
@@ -4236,6 +4242,28 @@ static pco_instr *trans_intr(trans_ctx *tctx, nir_intrinsic_instr *intr)
                       dest,
                       pco_ref_hwreg(PCO_SR_INST_NUM, PCO_REG_CLASS_SPEC));
       break;
+
+   case nir_intrinsic_shader_clock: {
+      pco_ref hi0 = pco_ref_new_ssa32(tctx->func);
+      pco_ref lo = pco_ref_new_ssa32(tctx->func);
+      pco_ref hi1 = pco_ref_new_ssa32(tctx->func);
+      pco_ref lo_sel = pco_ref_new_ssa32(tctx->func);
+      pco_ref carry = pco_ref_new_ssa32(tctx->func);
+
+      pco_mov(&tctx->b, hi0, pco_ref_hwreg(PCO_SR_TIMER_80NS_HI, PCO_REG_CLASS_SPEC));
+      pco_mov(&tctx->b, lo, pco_ref_hwreg(PCO_SR_TIMER_80NS, PCO_REG_CLASS_SPEC));
+      pco_mov(&tctx->b, hi1, pco_ref_hwreg(PCO_SR_TIMER_80NS_HI, PCO_REG_CLASS_SPEC));
+      /* If the high word changed in between, lo may be from either side of the
+       * carry. The carry itself, {hi1, 0}, was in the read window.
+       */
+      trans_logical(tctx, nir_op_ixor, carry, hi0, hi1);
+      pco_csel(&tctx->b, lo_sel, carry, lo, pco_zero,
+               .tst_op_main = PCO_TST_OP_MAIN_ZERO,
+               .tst_type_main = PCO_TST_TYPE_MAIN_U32);
+      pco_ref clock[] = { lo_sel, hi1 };
+      instr = pco_vec(&tctx->b, dest, ARRAY_SIZE(clock), clock);
+      break;
+   }
 
    case nir_intrinsic_load_slot_num_pco:
       instr = pco_mov(&tctx->b,

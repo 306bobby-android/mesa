@@ -42,6 +42,7 @@
 #include "util/macros.h"
 #include "util/u_atomic.h"
 #include "util/u_math.h"
+#include "vk_debug_utils.h"
 #include "vk_format.h"
 #include "vk_image.h"
 #include "vk_log.h"
@@ -755,8 +756,12 @@ void pvr_image_fini(struct pvr_device *device, struct pvr_image *image)
       pvr_bo_free(device, shadow);
    }
 
-   if (image->vma)
+   if (image->vma) {
+      vk_address_binding_report(device->vk.physical->instance, &image->vk.base,
+                                image->dev_addr.addr, image->total_size,
+                                VK_DEVICE_ADDRESS_BINDING_TYPE_UNBIND_EXT);
       pvr_unbind_memory(device, image->vma);
+   }
 }
 
 /* clang-format off */
@@ -852,6 +857,10 @@ VkResult pvr_BindImageMemory2(VkDevice _device,
                pvr_unbind_memory(device, image->vma);
                image->vma = NULL;
                image->dev_addr = PVR_DEV_ADDR_INVALID;
+            } else {
+               vk_address_binding_report(device->vk.physical->instance, &image->vk.base,
+                                         image->dev_addr.addr, image->total_size,
+                                         VK_DEVICE_ADDRESS_BINDING_TYPE_BIND_EXT);
             }
          }
       }

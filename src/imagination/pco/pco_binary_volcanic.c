@@ -6700,6 +6700,9 @@ static bool vmap_sr(const struct pvr_device_info *dev_info,
    case PCO_SR_TIMER_80NS:
       *volcanic_sr_out = PCO_VOLCANIC_SR_TIMER_LO;
       return true;
+   case PCO_SR_TIMER_80NS_HI:
+      *volcanic_sr_out = PCO_VOLCANIC_SR_TIMER_HI;
+      return true;
    case PCO_SR_X_P:
    case PCO_SR_TILE_X_P:
       *volcanic_sr_out = PCO_VOLCANIC_SR_PIX_X;

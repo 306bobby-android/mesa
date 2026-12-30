@@ -185,6 +185,7 @@ static void pvr_physical_device_get_supported_extensions(
       .KHR_sampler_ycbcr_conversion = true,
       .KHR_separate_depth_stencil_layouts = true,
       .KHR_shader_atomic_int64 = is_volcanic,
+      .KHR_shader_clock = is_volcanic,
       .KHR_shader_draw_parameters = true,
       .KHR_shader_expect_assume = true,
       .KHR_shader_float_controls = true,
@@ -226,6 +227,7 @@ static void pvr_physical_device_get_supported_extensions(
       .EXT_depth_clamp_zero_one = true,
       .EXT_depth_clip_enable = true,
       .EXT_descriptor_indexing = is_volcanic,
+      .EXT_device_address_binding_report = is_volcanic,
       .EXT_device_memory_report = true,
       .EXT_display_control = PVR_USE_WSI_PLATFORM_DISPLAY,
       .EXT_extended_dynamic_state = true,
@@ -233,6 +235,7 @@ static void pvr_physical_device_get_supported_extensions(
       .EXT_extended_dynamic_state3 = true,
       .EXT_external_memory_acquire_unmodified = true,
       .EXT_external_memory_dma_buf = true,
+      .EXT_frame_boundary = true,
       .EXT_global_priority = true,
       .EXT_global_priority_query = true,
       .EXT_graphics_pipeline_library = is_volcanic,
@@ -396,6 +399,16 @@ static void pvr_physical_device_get_supported_features(
       .shaderOutputViewportIndex = false,
       .shaderOutputLayer = is_volcanic,
       .subgroupBroadcastDynamicId = true,
+
+      /* VK_EXT_device_address_binding_report */
+      .reportAddressBinding = is_volcanic,
+
+      /* VK_EXT_frame_boundary, a hint that nothing here acts on */
+      .frameBoundary = true,
+
+      /* VK_KHR_shader_clock */
+      .shaderSubgroupClock = is_volcanic,
+      .shaderDeviceClock = is_volcanic,
 
       /* VK_EXT_depth_clamp_zero_one */
       .depthClampZeroOne = true,

@@ -858,6 +858,9 @@ VkResult pvr_BindBufferMemory2(VkDevice _device,
       }
 
       buffer->vk.device_address = buffer->dev_addr.addr;
+      vk_address_binding_report(device->vk.physical->instance, &buffer->vk.base,
+                                buffer->dev_addr.addr, buffer->vk.size,
+                                VK_DEVICE_ADDRESS_BINDING_TYPE_BIND_EXT);
    }
 
    return first_error;
@@ -1064,8 +1067,12 @@ void pvr_DestroyBuffer(VkDevice _device,
    if (!buffer)
       return;
 
-   if (buffer->vma)
+   if (buffer->vma) {
+      vk_address_binding_report(device->vk.physical->instance, &buffer->vk.base,
+                                buffer->dev_addr.addr, buffer->vk.size,
+                                VK_DEVICE_ADDRESS_BINDING_TYPE_UNBIND_EXT);
       pvr_unbind_memory(device, buffer->vma);
+   }
 
    vk_buffer_destroy(&device->vk, pAllocator, &buffer->vk);
 }
