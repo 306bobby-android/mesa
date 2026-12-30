@@ -64,7 +64,7 @@
 #define PVR_VOLCANIC_GPL_PROLOG_CACHE_MAGIC    0x50564750U /* "PVGP" */
 #define PVR_VOLCANIC_GPL_EPILOG_CACHE_MAGIC    0x50564745U /* "PVGE" */
 #define PVR_VOLCANIC_GPL_DEPTH_LTO_CACHE_MAGIC 0x50564744U /* "PVGD" */
-#define PVR_VOLCANIC_CACHE_VERSION             55U
+#define PVR_VOLCANIC_CACHE_VERSION             56U
 
 /* Only the low 8 bits count, and the rest would spill into other PPP fields. */
 static VkStencilOpState pvr_volcanic_stencil_state(const VkStencilOpState *in)
@@ -204,6 +204,7 @@ struct pvr_volcanic_gfx_cache_header {
 
    /* Fragment stage metadata */
    bool generate_prim_id;
+   bool fs_uses_point_coord;
    bool fs_uses_fbfetch;
    uint32_t fs_fragcoord_vp_start;
    uint32_t fs_fragcoord_vp_count;
@@ -706,7 +707,8 @@ struct pvr_volcanic_cs_cache_wire_header {
 #define PVR_VOLCANIC_GFX_FS_FLAG_HAS_CONST_POOL        (1U << 16)
 #define PVR_VOLCANIC_GFX_FS_FLAG_HAS_DISCARD_OR_MASK   (1U << 17)
 #define PVR_VOLCANIC_GFX_FS_FLAG_CB_DYN_UNSAFE         (1U << 18)
-#define PVR_VOLCANIC_GFX_FS_FLAG_MASK                  0x7ffffU
+#define PVR_VOLCANIC_GFX_FS_FLAG_USES_POINT_COORD      (1U << 19)
+#define PVR_VOLCANIC_GFX_FS_FLAG_MASK                  0xfffffU
 
 #define PVR_VOLCANIC_GFX_FS_RANGE_VIEW_INDEX           (1U << 0)
 #define PVR_VOLCANIC_GFX_FS_RANGE_POINT_SAMPLER        (1U << 1)
@@ -1514,6 +1516,8 @@ pvr_volcanic_serialize_gfx_cache_header(uint8_t *dst,
          fw.flags |= PVR_VOLCANIC_GFX_FS_FLAG_CB_DYN_UNSAFE;
       if (hdr->generate_prim_id)
          fw.flags |= PVR_VOLCANIC_GFX_FS_FLAG_GEN_PRIM_ID;
+      if (hdr->fs_uses_point_coord)
+         fw.flags |= PVR_VOLCANIC_GFX_FS_FLAG_USES_POINT_COORD;
       if (hdr->fs_uses_fbfetch)
          fw.flags |= PVR_VOLCANIC_GFX_FS_FLAG_USES_FBFETCH;
       if (hdr->fs_uses_w)
@@ -1854,6 +1858,8 @@ pvr_volcanic_deserialize_gfx_cache_entry(const uint8_t *data,
          return false;
 
       hdr->generate_prim_id = (fw.flags & PVR_VOLCANIC_GFX_FS_FLAG_GEN_PRIM_ID) != 0U;
+      hdr->fs_uses_point_coord =
+         (fw.flags & PVR_VOLCANIC_GFX_FS_FLAG_USES_POINT_COORD) != 0U;
       hdr->fs_uses_fbfetch = (fw.flags & PVR_VOLCANIC_GFX_FS_FLAG_USES_FBFETCH) != 0U;
       hdr->fs_uses_w = (fw.flags & PVR_VOLCANIC_GFX_FS_FLAG_USES_W) != 0U;
       hdr->fs_uses_z = (fw.flags & PVR_VOLCANIC_GFX_FS_FLAG_USES_Z) != 0U;
@@ -5385,8 +5391,9 @@ static bool pvr_volcanic_nir_uses_fs_meta(const nir_shader *nir)
    return pvr_volcanic_nir_uses_intrinsic(nir, nir_intrinsic_load_fs_meta_pco);
 }
 
-/* Both coefficient programs issue Z/W and generated PrimitiveId before
- * vertex exports. Unlike a replay export the ID consumes no TSP vertex slot.
+/* Both coefficient programs issue Z/W, generated PrimitiveId and PointCoord
+ * before vertex exports. Unlike a replay export the ID consumes no TSP vertex
+ * slot, and neither does PointCoord.
  */
 static void pvr_volcanic_setup_builtin_coeffs(struct pvr_volcanic_pipeline *pipeline,
                                               pco_data *data,
@@ -5414,6 +5421,18 @@ static void pvr_volcanic_setup_builtin_coeffs(struct pvr_volcanic_pipeline *pipe
          .count = 3,
       };
       data->common.coeffs += 3;
+   }
+
+   const bool point_coord =
+      nir_find_variable_with_location(fs, nir_var_shader_in, VARYING_SLOT_PNTC);
+   pipeline->graphics.fs_uses_point_coord = point_coord;
+   data->fs.uses.pntc = point_coord;
+   if (point_coord) {
+      data->fs.varyings[VARYING_SLOT_PNTC] = (pco_range){
+         .start = data->common.coeffs,
+         .count = 6,
+      };
+      data->common.coeffs += 6;
    }
 }
 
@@ -9165,10 +9184,11 @@ static VkResult pvr_volcanic_upload_coeff_pds(
       .emit_z = pipeline->graphics.fs_uses_z,
       .emit_w = pipeline->graphics.fs_uses_w,
       .emit_prim_id = pipeline->graphics.generate_prim_id,
+      .emit_point_coord = pipeline->graphics.fs_uses_point_coord,
       .bias_z = pvr_volcanic_bias_feedback_z(pipeline),
    };
    if (!info.smooth && !info.flat && !info.npc && !info.emit_z &&
-       !info.emit_w && !info.emit_prim_id)
+       !info.emit_w && !info.emit_prim_id && !info.emit_point_coord)
       return VK_SUCCESS;
    return pvr_volcanic_upload_coeff_programs(device, pipeline, &info, NULL);
 }
@@ -11395,6 +11415,7 @@ static VkResult pvr_volcanic_gpl_merge_library(
          dst->graphics.fs_uses_w = src->graphics.fs_uses_w;
          dst->graphics.fs_uses_z = src->graphics.fs_uses_z;
          dst->graphics.generate_prim_id = src->graphics.generate_prim_id;
+         dst->graphics.fs_uses_point_coord = src->graphics.fs_uses_point_coord;
          dst->graphics.fs_uses_depth_feedback = src->graphics.fs_uses_depth_feedback;
          dst->graphics.fs_uses_discard = src->graphics.fs_uses_discard;
          dst->graphics.fs_has_discard_or_mask = src->graphics.fs_has_discard_or_mask;
@@ -11587,6 +11608,8 @@ struct pvr_volcanic_gpl_fs_cache_hdr {
    uint32_t fs_entry_offset;
    bool fs_uses_w;
    bool fs_uses_z;
+   bool generate_prim_id;
+   bool fs_uses_point_coord;
    bool fs_uses_depth_feedback;
    bool fs_uses_discard;
    bool fs_has_discard_or_mask;
@@ -12387,6 +12410,8 @@ static VkResult pvr_volcanic_gpl_compile_fs_lib(
                   pipeline->graphics.fs_entry_offset = hdr->fs_entry_offset;
                   pipeline->graphics.fs_uses_w = hdr->fs_uses_w;
                   pipeline->graphics.fs_uses_z = hdr->fs_uses_z;
+                  pipeline->graphics.generate_prim_id = hdr->generate_prim_id;
+                  pipeline->graphics.fs_uses_point_coord = hdr->fs_uses_point_coord;
                   pipeline->graphics.fs_uses_depth_feedback = hdr->fs_uses_depth_feedback;
                   pipeline->graphics.fs_uses_discard = hdr->fs_uses_discard;
                   pipeline->graphics.fs_has_discard_or_mask = hdr->fs_has_discard_or_mask;
@@ -12895,6 +12920,8 @@ static VkResult pvr_volcanic_gpl_compile_fs_lib(
          hdr->fs_entry_offset = pipeline->graphics.fs_entry_offset;
          hdr->fs_uses_w = pipeline->graphics.fs_uses_w;
          hdr->fs_uses_z = pipeline->graphics.fs_uses_z;
+         hdr->generate_prim_id = pipeline->graphics.generate_prim_id;
+         hdr->fs_uses_point_coord = pipeline->graphics.fs_uses_point_coord;
          hdr->fs_uses_depth_feedback = pipeline->graphics.fs_uses_depth_feedback;
          hdr->fs_uses_discard = pipeline->graphics.fs_uses_discard;
          hdr->fs_has_discard_or_mask = pipeline->graphics.fs_has_discard_or_mask;
@@ -13596,6 +13623,7 @@ static VkResult pvr_volcanic_gpl_upload_coeff_pds(
       .emit_z = pipeline->graphics.fs_uses_z,
       .emit_w = pipeline->graphics.fs_uses_w,
       .emit_prim_id = pipeline->graphics.generate_prim_id,
+      .emit_point_coord = pipeline->graphics.fs_uses_point_coord,
    };
    const uint32_t vs_base = 1U + (info.emit_z ? 1U : 0U);
 
@@ -13630,7 +13658,8 @@ static VkResult pvr_volcanic_gpl_upload_coeff_pds(
       };
    }
 
-   if (!info.emit_z && !info.emit_w && !info.emit_prim_id && info.entry_count == 0U)
+   if (!info.emit_z && !info.emit_w && !info.emit_prim_id &&
+       !info.emit_point_coord && info.entry_count == 0U)
       return VK_SUCCESS;
 
    return pvr_volcanic_upload_coeff_programs(device, pipeline, NULL, &info);
@@ -15358,6 +15387,7 @@ VkResult PVR_PER_ARCH(CreateGraphicsPipelines)(
                      pipeline->graphics.fs_uses_w = hdr->fs_uses_w;
                      pipeline->graphics.fs_uses_z = hdr->fs_uses_z;
                      pipeline->graphics.generate_prim_id = hdr->generate_prim_id;
+                     pipeline->graphics.fs_uses_point_coord = hdr->fs_uses_point_coord;
                      pipeline->graphics.fs_uses_depth_feedback = hdr->fs_uses_depth_feedback;
                      pipeline->graphics.fs_uses_discard = hdr->fs_uses_discard;
                      pipeline->graphics.fs_has_discard_or_mask = hdr->fs_has_discard_or_mask;
@@ -16389,6 +16419,7 @@ VkResult PVR_PER_ARCH(CreateGraphicsPipelines)(
             gfx_hdr.fs_uses_w = pipeline->graphics.fs_uses_w;
             gfx_hdr.fs_uses_z = pipeline->graphics.fs_uses_z;
             gfx_hdr.generate_prim_id = pipeline->graphics.generate_prim_id;
+            gfx_hdr.fs_uses_point_coord = pipeline->graphics.fs_uses_point_coord;
             gfx_hdr.fs_uses_depth_feedback = pipeline->graphics.fs_uses_depth_feedback;
             gfx_hdr.fs_uses_discard = pipeline->graphics.fs_uses_discard;
             gfx_hdr.fs_has_discard_or_mask = pipeline->graphics.fs_has_discard_or_mask;

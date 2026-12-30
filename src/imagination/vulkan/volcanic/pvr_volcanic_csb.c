@@ -1056,6 +1056,14 @@ static uint64_t pvr_volcanic_pack_prim_id_douti(uint32_t dest_cf)
    return pvr_volcanic_pack_douti_qw(dest_cf, 0, 1, false, 0) | BITFIELD_BIT(26);
 }
 
+static uint64_t pvr_volcanic_pack_point_coord_douti(uint32_t dest_cf)
+{
+   /* Generated from the sprite, the source offset is unused. */
+   return pvr_volcanic_pack_douti_qw(dest_cf, 0, 2, false,
+                                     VOLCANIC_PDSINST_DOUTI_SHADEMODEL_GOURUAD) |
+          BITFIELD_BIT(23);
+}
+
 void pvr_volcanic_emit_coeff_pds(
    const struct pvr_volcanic_coeff_pds_info *info,
    struct pvr_volcanic_compute_pds_prog *prog_out)
@@ -1075,6 +1083,10 @@ void pvr_volcanic_emit_coeff_pds(
 
    if (info->emit_prim_id)
       qws[num_qws++] = pvr_volcanic_pack_prim_id_douti(dest_cf++);
+   if (info->emit_point_coord) {
+      qws[num_qws++] = pvr_volcanic_pack_point_coord_douti(dest_cf);
+      dest_cf += 2;
+   }
 
    unsigned src = 1 + info->emit_z; /* PPP always includes RHW. */
    const unsigned spans[] = { info->smooth, info->flat, info->npc };
@@ -1119,7 +1131,9 @@ void pvr_volcanic_emit_coeff_pds_mapped(
       qws[num_qws++] = pvr_volcanic_pack_douti_qw(dest_cf++, 0U, 1U, false, gouraud);
 
    if (info->emit_prim_id)
-      qws[num_qws++] = pvr_volcanic_pack_prim_id_douti(dest_cf);
+      qws[num_qws++] = pvr_volcanic_pack_prim_id_douti(dest_cf++);
+   if (info->emit_point_coord)
+      qws[num_qws++] = pvr_volcanic_pack_point_coord_douti(dest_cf);
 
    for (uint32_t i = 0U; i < info->entry_count; i++) {
       const struct pvr_volcanic_coeff_map_entry *e = &info->entries[i];

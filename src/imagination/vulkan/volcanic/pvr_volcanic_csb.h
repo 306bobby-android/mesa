@@ -149,6 +149,7 @@ struct pvr_volcanic_coeff_pds_info {
    bool emit_z;
    bool emit_w;
    bool emit_prim_id;
+   bool emit_point_coord;
    bool bias_z;
 };
 
@@ -164,6 +165,7 @@ struct pvr_volcanic_coeff_pds_mapped_info {
    bool emit_z;
    bool emit_w;
    bool emit_prim_id;
+   bool emit_point_coord;
    uint32_t flat_vertex;
    uint32_t entry_count;
    struct pvr_volcanic_coeff_map_entry entries[32];

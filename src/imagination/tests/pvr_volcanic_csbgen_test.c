@@ -88,26 +88,29 @@ static void test_generated_primitive_id(void)
    pvr_volcanic_pack_dce_draw(&draw, words);
    assert(words[0] & BITFIELD64_BIT(8));
 
-   /* Z, W, generated ID, flat. ID consumes a coefficient set but no
-    * vertex slot, so the first export is still at source slot 2.
+   /* Z, W, generated ID, point coord, flat. The ID and the point coord consume
+    * coefficient sets but no vertex slots, so the first export is still at
+    * source slot 2.
     */
    const struct pvr_volcanic_coeff_pds_info info = {
-      .emit_z = true, .emit_w = true, .emit_prim_id = true, .flat = 1,
+      .emit_z = true, .emit_w = true, .emit_prim_id = true,
+      .emit_point_coord = true, .flat = 1,
    };
    const struct pvr_volcanic_coeff_pds_mapped_info mapped = {
       .emit_z = true, .emit_w = true, .emit_prim_id = true,
-      .entry_count = 1,
+      .emit_point_coord = true, .entry_count = 1,
       .entries = {
-         { .src_slot = 2, .dest_cf_set = 3, .count = 1, .flat = true },
+         { .src_slot = 2, .dest_cf_set = 5, .count = 1, .flat = true },
       },
    };
    struct pvr_volcanic_compute_pds_prog a, b;
    pvr_volcanic_emit_coeff_pds(&info, &a);
    pvr_volcanic_emit_coeff_pds_mapped(&mapped, &b);
-   assert(a.data_size_dw == 8 && b.data_size_dw == 8);
-   assert(memcmp(a.data, b.data, 8 * sizeof(uint32_t)) == 0);
+   assert(a.data_size_dw == 12 && b.data_size_dw == 12);
+   assert(memcmp(a.data, b.data, 12 * sizeof(uint32_t)) == 0);
    assert(a.data[4] == BITFIELD_BIT(26) && a.data[5] == (2U << 22));
-   assert(a.data[6] == 0x0404 && a.data[7] == (BITFIELD_BIT(31) | (3U << 22)));
+   assert((a.data[6] & BITFIELD_BIT(23)) && a.data[7] == (3U << 22));
+   assert(a.data[8] == 0x0404 && a.data[9] == (BITFIELD_BIT(31) | (5U << 22)));
 }
 
 /* A handle entry has a 16-bit QWORD count, so longer streams must be cut into
