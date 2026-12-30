@@ -7975,6 +7975,88 @@ static void test_volcanic_graphics_imad_swap_and_no_dead_sh(pco_ctx *ctx)
    ralloc_free(nir.shader);
 }
 
+/* The fused (x >> n) & m must read x where it lives and forget what its
+ * destination used to hold.
+ */
+static void test_volcanic_shr_and_fusion_state(pco_ctx *ctx)
+{
+   nir_builder nir = nir_builder_init_simple_shader(MESA_SHADER_COMPUTE,
+                                                    pco_ctx_nir_options(ctx),
+                                                    "volcanic_shr_and_fusion_state");
+   pco_shader *shader = pco_shader_create(ctx, nir.shader, nir.shader);
+   util_dynarray_init(&shader->binary, shader);
+   shader->data.common.temps = 10;
+   shader->data.common.shareds = 12;
+   pco_func *func = pco_func_create(shader, PCO_FUNC_TYPE_ENTRYPOINT, 0);
+   pco_block *block = pco_block_create(func);
+   block->cf_node.parent = &func->cf_node;
+   list_addtail(&block->cf_node.link, &func->body);
+   pco_builder b = pco_builder_create(func, pco_cursor_after_block(block));
+
+   pco_ref r0 = pco_ref_hwreg(0, PCO_REG_CLASS_TEMP);
+   pco_ref r3 = pco_ref_hwreg(3, PCO_REG_CLASS_TEMP);
+   pco_ref r5 = pco_ref_hwreg(5, PCO_REG_CLASS_TEMP);
+   pco_ref r6 = pco_ref_hwreg(6, PCO_REG_CLASS_TEMP);
+
+   /* The copy is elided, so r3 never holds sh1. */
+   pco_mbyp(&b, r3, pco_ref_hwreg(1, PCO_REG_CLASS_SHARED));
+   pco_shift(&b, r3, r3, pco_ref_imm8(4), pco_ref_null(), .shiftop = PCO_SHIFTOP_SHR);
+   pco_logical(&b, r3, pco_ref_null(), r3, pco_ref_null(),
+               pco_ref_imm32(1U), .logiop = PCO_LOGIOP_AND);
+
+   /* r5 stops being the constant 1. */
+   pco_movi32(&b, r5, pco_ref_imm32(1U));
+   pco_iadd32(&b, r0, r0, r5, pco_ref_null());
+   pco_shift(&b, r5, r0, pco_ref_imm8(4), pco_ref_null(), .shiftop = PCO_SHIFTOP_SHR);
+   pco_logical(&b, r5, pco_ref_null(), r5, pco_ref_null(),
+               pco_ref_imm32(1U), .logiop = PCO_LOGIOP_AND);
+   pco_shift(&b, r6, r0, pco_ref_imm8(4), pco_ref_null(), .shiftop = PCO_SHIFTOP_SHR);
+   pco_logical(&b, r6, pco_ref_null(), r6, pco_ref_null(),
+               r5, .logiop = PCO_LOGIOP_AND);
+   pco_nop(&b, .end = true);
+
+   assert(pco_encode_volcanic_shader(ctx, shader));
+
+   const uint32_t *words = util_dynarray_begin(&shader->binary);
+   const unsigned nwords = util_dynarray_num_elements(&shader->binary, uint32_t);
+   bool r3_written = false, r5_read = false, sh1_read = false, fused = false;
+   unsigned len = 0U;
+   for (unsigned off = 0U; off < nwords; off += len) {
+      enum pco_volcanic_family fam;
+      uint32_t tmp[4];
+      assert(pco_volcanic_unpack_words(&words[off], nwords - off, &fam, tmp, &len));
+      struct pco_volcanic_reg src[4] = { 0 }, dst = { 0 };
+      if (fam == PCO_VOLCANIC_FAM_INT) {
+         struct pco_volcanic_int iv;
+         assert(pco_volcanic_decode_int(&words[off], nwords - off, &iv, NULL));
+         src[0] = iv.src0, src[1] = iv.src1, src[2] = iv.src2, src[3] = iv.src3;
+         dst = iv.dst0;
+      } else if (fam == PCO_VOLCANIC_FAM_BIT_LUT16) {
+         struct pco_volcanic_bit bv;
+         assert(pco_volcanic_decode_bit(&words[off], nwords - off, &bv, NULL));
+         src[0] = bv.src0, src[1] = bv.src1, src[2] = bv.src2, src[3] = bv.src3;
+         dst = bv.dst0;
+         if (dst.bank == PCO_VOLCANIC_BANK_TEMP && dst.index == 5U && bv.tst_op0 == 4U)
+            fused = true;
+      }
+      for (unsigned i = 0U; i < 4U; i++) {
+         if (src[i].bank == PCO_VOLCANIC_BANK_SH && src[i].index == 1U)
+            sh1_read = true;
+         if (src[i].bank != PCO_VOLCANIC_BANK_TEMP)
+            continue;
+         assert(src[i].index != 3U || r3_written);
+         if (src[i].index == 5U && fused)
+            r5_read = true;
+      }
+      if (dst.bank == PCO_VOLCANIC_BANK_TEMP && dst.index == 3U)
+         r3_written = true;
+   }
+   assert(sh1_read);
+   assert(fused);
+   assert(r5_read);
+   ralloc_free(nir.shader);
+}
+
 static void test_volcanic_wait_scoreboard_edges(pco_ctx *ctx)
 {
    nir_builder nir = nir_builder_init_simple_shader(MESA_SHADER_COMPUTE,
@@ -22422,6 +22504,7 @@ int main(void)
    test_volcanic_graphics_sh_const_pool(volcanic_ctx, MESA_SHADER_FRAGMENT, false, true, false);
    test_volcanic_graphics_sh_const_pool(volcanic_ctx, MESA_SHADER_FRAGMENT, false, false, true);
    test_volcanic_graphics_imad_swap_and_no_dead_sh(volcanic_ctx);
+   test_volcanic_shr_and_fusion_state(volcanic_ctx);
    test_volcanic_shader_constants(volcanic_ctx);
    test_volcanic_view_index(volcanic_ctx);
    test_volcanic_half_blend(volcanic_ctx);

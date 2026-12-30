@@ -19003,6 +19003,9 @@ static bool vtry_emit_shr_and_bit(struct vemit_ctx *vc, pco_instr *instr,
                                   pco_instr **skip_to, bool *fatal)
 {
    *fatal = false;
+   /* src0 was never loaded; only the plain shift path reads the shared. */
+   if (vc->elided_shift_sh_instr == instr)
+      return false;
    if (instr->op != PCO_OP_SHIFT || pco_instr_get_shiftop(instr) != PCO_SHIFTOP_SHR ||
        (pco_instr_has_rpt(instr) && pco_instr_get_rpt(instr) != 1U) ||
        (pco_instr_has_end(instr) && pco_instr_get_end(instr)) ||
@@ -19168,6 +19171,8 @@ static bool vtry_emit_shr_and_bit(struct vemit_ctx *vc, pco_instr *instr,
       *fatal = true;
       return false;
    }
+   vssbo_invalidate_instr_dests(vc, instr);
+   vssbo_invalidate_instr_dests(vc, next);
    *skip_to = next;
    return true;
 }
