@@ -16,6 +16,8 @@
 #include "pco_builder.h"
 #include "pco_internal.h"
 #include "util/macros.h"
+#include "util/set.h"
+#include "util/u_dynarray.h"
 
 #include <assert.h>
 #include <stdbool.h>
@@ -450,4 +452,196 @@ bool pco_nir_lower_vk(nir_shader *shader, pco_data *data)
                                    data);
 
    return progress;
+}
+
+struct pointer_bindings {
+   struct util_dynarray list;
+   struct set *visited;
+   bool unknown;
+};
+
+struct pointer_binding {
+   nir_intrinsic_instr *index;
+   /* Array element if it's the same constant for the whole pointer. */
+   bool const_elem;
+   uint32_t elem;
+};
+
+static void add_pointer_binding(struct pointer_bindings *bindings, nir_intrinsic_instr *index,
+                                bool const_elem, uint32_t elem)
+{
+   util_dynarray_foreach (&bindings->list, struct pointer_binding, it) {
+      if (nir_intrinsic_desc_set(it->index) == nir_intrinsic_desc_set(index) &&
+          nir_intrinsic_binding(it->index) == nir_intrinsic_binding(index)) {
+         it->const_elem &= const_elem && it->elem == elem;
+         return;
+      }
+   }
+   struct pointer_binding binding = { index, const_elem, elem };
+   util_dynarray_append(&bindings->list, binding);
+}
+
+static void gather_pointer_bindings(struct pointer_bindings *bindings, nir_scalar s)
+{
+   s = nir_scalar_resolved(s.def, s.comp);
+   /* Null and undefined pointers can't be accessed. */
+   if (nir_scalar_is_const(s) || nir_scalar_is_undef(s))
+      return;
+
+   nir_instr *instr = nir_def_instr(s.def);
+   if (instr->type == nir_instr_type_phi ||
+       (nir_scalar_is_alu(s) && nir_scalar_alu_op(s) == nir_op_bcsel)) {
+      bool found;
+      _mesa_set_search_or_add(bindings->visited, instr, &found);
+      if (found)
+         return;
+   }
+
+   if (nir_scalar_is_alu(s) && nir_scalar_alu_op(s) == nir_op_bcsel) {
+      gather_pointer_bindings(bindings, nir_scalar_chase_alu_src(s, 1));
+      gather_pointer_bindings(bindings, nir_scalar_chase_alu_src(s, 2));
+      return;
+   }
+
+   if (instr->type == nir_instr_type_phi) {
+      nir_foreach_phi_src (src, nir_instr_as_phi(instr))
+         gather_pointer_bindings(bindings, nir_get_scalar(src->src.ssa, s.comp));
+      return;
+   }
+
+   if (nir_scalar_is_intrinsic(s) &&
+       nir_scalar_intrinsic_op(s) == nir_intrinsic_load_vulkan_descriptor) {
+      nir_def *def = nir_scalar_as_intrinsic(s)->src[0].ssa;
+      bool reindexed = false;
+      while (nir_def_is_intrinsic(def)) {
+         nir_intrinsic_instr *index = nir_def_as_intrinsic(def);
+         if (index->intrinsic == nir_intrinsic_vulkan_resource_reindex) {
+            reindexed = true;
+            def = index->src[0].ssa;
+            continue;
+         }
+         if (index->intrinsic != nir_intrinsic_vulkan_resource_index)
+            break;
+         const bool const_elem = !reindexed && nir_src_is_const(index->src[0]);
+         add_pointer_binding(bindings, index, const_elem,
+                             const_elem ? nir_src_as_uint(index->src[0]) : 0);
+         return;
+      }
+   }
+
+   bindings->unknown = true;
+}
+
+static bool lower_variable_pointer(nir_builder *b, nir_intrinsic_instr *intr, UNUSED void *cb_data)
+{
+   switch (intr->intrinsic) {
+   case nir_intrinsic_load_ssbo:
+   case nir_intrinsic_store_ssbo:
+   case nir_intrinsic_ssbo_atomic:
+   case nir_intrinsic_ssbo_atomic_swap:
+   case nir_intrinsic_get_ssbo_size:
+      break;
+   default:
+      return false;
+   }
+
+   const unsigned src = intr->intrinsic == nir_intrinsic_store_ssbo ? 1 : 0;
+   nir_def *ptr = intr->src[src].ssa;
+   nir_scalar s = nir_scalar_resolved(ptr, 0);
+   if (nir_scalar_is_const(s) ||
+       (nir_scalar_is_intrinsic(s) &&
+        nir_scalar_intrinsic_op(s) == nir_intrinsic_load_vulkan_descriptor))
+      return false;
+
+   struct pointer_bindings bindings = {
+      .list = UTIL_DYNARRAY_INIT,
+      .visited = _mesa_pointer_set_create(NULL),
+   };
+   gather_pointer_bindings(&bindings, s);
+   _mesa_set_destroy(bindings.visited, NULL);
+
+   /* The pointer went through memory, so it can be any that the shader takes. */
+   if (bindings.unknown) {
+      nir_foreach_block (block, b->impl) {
+         nir_foreach_instr (instr, block) {
+            if (instr->type != nir_instr_type_intrinsic)
+               continue;
+            nir_intrinsic_instr *index = nir_instr_as_intrinsic(instr);
+            if (index->intrinsic != nir_intrinsic_vulkan_resource_index)
+               continue;
+            if (nir_intrinsic_desc_type(index) == nir_descriptor_type_storage_buffer)
+               add_pointer_binding(&bindings, index, false, 0);
+         }
+      }
+   }
+
+   const struct pointer_binding *list = bindings.list.data;
+   const unsigned count =
+      util_dynarray_num_elements(&bindings.list, struct pointer_binding);
+   const bool has_def = nir_intrinsic_infos[intr->intrinsic].has_dest;
+
+   b->cursor = nir_before_instr(&intr->instr);
+   if (!count) {
+      if (has_def)
+         nir_def_rewrite_uses(&intr->def, nir_imm_zero(b, intr->def.num_components,
+                                                      intr->def.bit_size));
+      nir_instr_remove(&intr->instr);
+      util_dynarray_fini(&bindings.list);
+      return true;
+   }
+
+   nir_def **results = has_def ? malloc(count * sizeof(*results)) : NULL;
+   nir_def *desc = nir_channel(b, ptr, 0);
+   for (unsigned i = 0; i < count; i++) {
+      nir_intrinsic_instr *leaf = list[i].index;
+      if (i + 1 < count) {
+         nir_push_if(b, nir_ieq_imm(b, desc, pco_pack_desc(nir_intrinsic_desc_set(leaf),
+                                                           nir_intrinsic_binding(leaf))));
+      }
+
+      nir_def *elem = list[i].const_elem ? nir_imm_int(b, list[i].elem) : nir_channel(b, ptr, 1);
+      nir_intrinsic_instr *index =
+         nir_instr_as_intrinsic(nir_instr_clone(b->shader, &leaf->instr));
+      nir_builder_instr_insert(b, &index->instr);
+      nir_src_rewrite(&index->src[0], elem);
+      nir_def *base = nir_load_vulkan_descriptor(b, index->def.num_components, 32, &index->def,
+                                                 .desc_type = nir_intrinsic_desc_type(leaf));
+
+      base = nir_trim_vector(b, base, ptr->num_components);
+
+      nir_intrinsic_instr *access =
+         nir_instr_as_intrinsic(nir_instr_clone(b->shader, &intr->instr));
+      nir_builder_instr_insert(b, &access->instr);
+      nir_src_rewrite(&access->src[src], base);
+      if (has_def)
+         results[i] = &access->def;
+      if (i + 1 < count)
+         nir_push_else(b, NULL);
+   }
+   for (unsigned i = count - 1; i-- > 0;) {
+      nir_pop_if(b, NULL);
+      if (has_def)
+         results[i] = nir_if_phi(b, results[i], results[i + 1]);
+   }
+   if (has_def)
+      nir_def_rewrite_uses(&intr->def, results[0]);
+   nir_instr_remove(&intr->instr);
+   free(results);
+   util_dynarray_fini(&bindings.list);
+   return true;
+}
+
+/**
+ * \brief Lowers accesses through pointers that can point to several buffers.
+ *
+ * Descriptor bindings must be constant, so this branches on the binding. Runs
+ * between nir_lower_explicit_io() and pco_nir_lower_vk(); the comparison relies
+ * on the packed value that the latter gives descriptors.
+ *
+ * \param[in,out] shader NIR shader.
+ * \return True if the pass made progress.
+ */
+bool pco_nir_lower_variable_pointers(nir_shader *shader)
+{
+   return nir_shader_intrinsics_pass(shader, lower_variable_pointer, nir_metadata_none, NULL);
 }

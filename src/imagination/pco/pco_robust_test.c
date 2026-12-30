@@ -385,6 +385,114 @@ static void count_image_accesses(const nir_shader *nir,
    }
 }
 
+static nir_def *ssbo_pointer(nir_builder *b, unsigned binding, nir_def *elem, unsigned offset)
+{
+   nir_def *index = nir_vulkan_resource_index(b, 3, 32, elem, .desc_set = 0,
+                                              .binding = binding,
+                                              .desc_type = nir_descriptor_type_storage_buffer);
+   nir_def *desc = nir_load_vulkan_descriptor(b, 3, 32, index,
+                                              .desc_type = nir_descriptor_type_storage_buffer);
+   return nir_vec3(b, nir_channel(b, desc, 0), nir_channel(b, desc, 1),
+                   nir_iadd_imm(b, nir_channel(b, desc, 2), offset));
+}
+
+static nir_deref_instr *ssbo_uint(nir_builder *b, nir_def *ptr)
+{
+   return nir_build_deref_cast(b, ptr, nir_var_mem_ssbo, glsl_uint_type(), 4);
+}
+
+/* Every access must end up with a constant binding. */
+static void test_volcanic_variable_pointers(pco_ctx *ctx)
+{
+   nir_builder b = nir_builder_init_simple_shader(
+      MESA_SHADER_COMPUTE, pco_ctx_nir_options(ctx), "variable_pointers");
+   b.shader->info.internal = false;
+   b.shader->info.workgroup_size[0] = 64;
+   b.shader->info.workgroup_size[1] = b.shader->info.workgroup_size[2] = 1;
+
+   nir_def *lid = nir_load_local_invocation_index(&b);
+   nir_def *odd = nir_ieq_imm(&b, nir_iand_imm(&b, lid, 1), 1);
+   nir_def *first = ssbo_pointer(&b, 0, nir_imm_int(&b, 0), 0);
+   nir_def *second = ssbo_pointer(&b, 1, nir_iand_imm(&b, lid, 1), 16);
+   nir_def *third = ssbo_pointer(&b, 2, nir_imm_int(&b, 0), 32);
+
+   nir_def *value = nir_load_deref(&b, ssbo_uint(&b, nir_bcsel(&b, odd, first, second)));
+
+   /* Swap two pointers on every iteration. */
+   nir_variable *a_var = nir_local_variable_create(b.impl, glsl_vec_type(3), "a");
+   nir_variable *b_var = nir_local_variable_create(b.impl, glsl_vec_type(3), "b");
+   nir_variable *i_var = nir_local_variable_create(b.impl, glsl_uint_type(), "i");
+   nir_store_var(&b, a_var, first, 7);
+   nir_store_var(&b, b_var, third, 7);
+   nir_store_var(&b, i_var, nir_imm_int(&b, 0), 1);
+   nir_push_loop(&b);
+   {
+      nir_def *i = nir_load_var(&b, i_var);
+      nir_break_if(&b, nir_uge(&b, i, lid));
+      nir_def *pa = nir_load_var(&b, a_var), *pb = nir_load_var(&b, b_var);
+      nir_deref_atomic(&b, 32, &ssbo_uint(&b, pa)->def, value, .atomic_op = nir_atomic_op_iadd);
+      nir_store_var(&b, a_var, pb, 7);
+      nir_store_var(&b, b_var, pa, 7);
+      nir_store_var(&b, i_var, nir_iadd_imm(&b, i, 1), 1);
+   }
+   nir_pop_loop(&b, NULL);
+
+   /* The origin of a pointer loaded from memory is unknown. */
+   nir_variable *array = nir_local_variable_create(
+      b.impl, glsl_array_type(glsl_vec_type(3), 32, 0), "pointers");
+   for (unsigned i = 0; i < 32; i++)
+      nir_store_array_var_imm(&b, array, i, i % 3 ? second : third, 7);
+   nir_def *ptr = nir_load_array_var(&b, array, nir_iand_imm(&b, lid, 31));
+   nir_store_deref(&b, ssbo_uint(&b, ptr), value, 1);
+
+   pco_binding_data bindings[3];
+   for (unsigned i = 0; i < ARRAY_SIZE(bindings); i++) {
+      bindings[i] = (pco_binding_data){
+         .used = true,
+         .offset = 32 * i,
+         .stride = 16,
+      };
+   }
+   pco_data data = { 0 };
+   data.common.desc_sets[0] = (pco_descriptor_set_data){
+      .binding_count = ARRAY_SIZE(bindings),
+      .bindings = bindings,
+      .used = true,
+      .in_memory = true,
+      .range = { .count = 3 },
+   };
+   data.common.shareds = 3;
+
+   pco_preprocess_nir(ctx, b.shader, &data);
+   pco_lower_nir(ctx, b.shader, &data);
+   unsigned accesses = 0;
+   nir_foreach_block (block, nir_shader_get_entrypoint(b.shader)) {
+      nir_foreach_instr (instr, block) {
+         if (instr->type != nir_instr_type_intrinsic)
+            continue;
+         nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
+         if (intr->intrinsic != nir_intrinsic_load_ssbo &&
+             intr->intrinsic != nir_intrinsic_store_ssbo &&
+             intr->intrinsic != nir_intrinsic_ssbo_atomic)
+            continue;
+         assert(nir_scalar_is_const(nir_scalar_resolved(
+            intr->src[intr->intrinsic == nir_intrinsic_store_ssbo].ssa, 0)));
+         accesses++;
+      }
+   }
+   assert(accesses == 6);
+   assert(data.common.desc_sets[0].dynamic_access);
+   pco_postprocess_nir(ctx, b.shader, &data);
+   data.cs.workgroup_size[0] = 64;
+   data.cs.workgroup_size[1] = data.cs.workgroup_size[2] = 1;
+   pco_shader *sh = pco_trans_nir(ctx, b.shader, &data, b.shader);
+   assert(sh);
+   pco_process_ir(ctx, sh);
+   pco_encode_ir(ctx, sh);
+   assert(pco_shader_encode_status(sh) == PCO_ENCODE_STATUS_OK);
+   ralloc_free(b.shader);
+}
+
 /* Samples from the same image share what they need from its descriptor. */
 static void test_volcanic_shared_image_desc(pco_ctx *ctx, bool null_descriptor)
 {
@@ -932,6 +1040,7 @@ void test_volcanic_robust_ubo(pco_ctx *ctx)
    test_ubo(ctx, 1020, false, 4, 4);
    test_volcanic_texel_and_null_guards(ctx, true);
    test_volcanic_texel_and_null_guards(ctx, false);
+   test_volcanic_variable_pointers(ctx);
    test_volcanic_shared_image_desc(ctx, false);
    test_volcanic_shared_image_desc(ctx, true);
    test_volcanic_batch_image_desc(ctx, false);

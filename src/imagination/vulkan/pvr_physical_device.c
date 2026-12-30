@@ -210,6 +210,7 @@ static void pvr_physical_device_get_supported_extensions(
       .KHR_unified_image_layouts = true,
       .KHR_uniform_buffer_standard_layout = true,
       .KHR_vertex_attribute_divisor = true,
+      .KHR_variable_pointers = is_volcanic,
       .KHR_vulkan_memory_model = true,
       .KHR_workgroup_memory_explicit_layout = true,
       .KHR_zero_initialize_workgroup_memory = true,
@@ -354,7 +355,8 @@ static void pvr_physical_device_get_supported_features(
       .uniformAndStorageBuffer16BitAccess = is_volcanic,
       .storagePushConstant16 = is_volcanic,
       .storageInputOutput16 = false,
-      .variablePointers = false,
+      .variablePointersStorageBuffer = is_volcanic,
+      .variablePointers = is_volcanic,
       .protectedMemory = false,
       .samplerYcbcrConversion = true,
 

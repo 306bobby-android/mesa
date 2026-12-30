@@ -4232,8 +4232,10 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
             nir_var_mem_ubo | nir_var_mem_ssbo,
             nir_address_format_vec2_index_32bit_offset);
 
-   if (progress)
+   if (progress) {
+      NIR_PASS(_, nir, pco_nir_lower_variable_pointers);
       NIR_PASS(_, nir, nir_opt_idiv_const, 32);
+   }
 
    NIR_PASS(_,
             nir,
