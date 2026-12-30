@@ -64,7 +64,7 @@
 #define PVR_VOLCANIC_GPL_PROLOG_CACHE_MAGIC    0x50564750U /* "PVGP" */
 #define PVR_VOLCANIC_GPL_EPILOG_CACHE_MAGIC    0x50564745U /* "PVGE" */
 #define PVR_VOLCANIC_GPL_DEPTH_LTO_CACHE_MAGIC 0x50564744U /* "PVGD" */
-#define PVR_VOLCANIC_CACHE_VERSION             57U
+#define PVR_VOLCANIC_CACHE_VERSION             58U
 
 /* Only the low 8 bits count, and the rest would spill into other PPP fields. */
 static VkStencilOpState pvr_volcanic_stencil_state(const VkStencilOpState *in)
