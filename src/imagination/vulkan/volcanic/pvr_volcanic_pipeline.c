@@ -4343,6 +4343,30 @@ pvr_volcanic_draw_shareds_over_budget(const pco_data *data)
           pvr_volcanic_draw_desc_promoted(data);
 }
 
+/* The geometry stage locks up on vertices without a position. The value is
+ * undefined, so pick one that gets clipped.
+ */
+static void pvr_volcanic_ensure_position(nir_shader *nir)
+{
+   if (nir->info.outputs_written & VARYING_BIT_POS)
+      return;
+
+   nir_builder b = nir_builder_at(nir_after_impl(nir_shader_get_entrypoint(nir)));
+   nir_def *zero = nir_imm_int(&b, 0);
+   for (unsigned c = 0; c < 4; c++) {
+      nir_store_output(&b, nir_imm_float(&b, c == 3 ? 1.0f : 2.0f), zero,
+         .component = c, .write_mask = 1, .src_type = nir_type_float32,
+         .io_semantics = { .location = VARYING_SLOT_POS, .num_slots = 1 });
+   }
+   if (!nir_find_variable_with_location(nir, nir_var_shader_out, VARYING_SLOT_POS)) {
+      nir_variable *pos =
+         nir_variable_create(nir, nir_var_shader_out, glsl_vec4_type(), "gl_Position");
+      pos->data.location = VARYING_SLOT_POS;
+   }
+   nir->info.outputs_written |= VARYING_BIT_POS;
+   nir_progress(true, b.impl, nir_metadata_control_flow);
+}
+
 static void pvr_volcanic_setup_vertex_data(
    pco_data *data,
    nir_shader *nir,
@@ -4356,6 +4380,7 @@ static void pvr_volcanic_setup_vertex_data(
     */
    if (pipeline->graphics.gs_viewport_dw_plus_one)
       pvr_volcanic_strip_output(nir, VARYING_SLOT_VIEWPORT);
+   pvr_volcanic_ensure_position(nir);
 
    static const gl_system_value vs_vtxin_sys_vals[] = {
       SYSTEM_VALUE_VERTEX_ID_ZERO_BASE,
