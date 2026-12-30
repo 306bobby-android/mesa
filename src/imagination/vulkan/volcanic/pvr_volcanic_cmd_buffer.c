@@ -25341,6 +25341,8 @@ void PVR_PER_ARCH(CmdCopyQueryPoolResults)(VkCommandBuffer commandBuffer,
        pvr_volcanic_gpu_transfer_enabled(device) &&
        device->ws->ops->fbsc_invalidate != NULL &&
        pool->query_type == VK_QUERY_TYPE_OCCLUSION &&
+       /* The shader takes every query as available. Only waiting ensures that. */
+       (flags & VK_QUERY_RESULT_WAIT_BIT) != 0U &&
        pool->result_buffer &&
        pool->result_elem_stride == sizeof(uint64_t) &&
        device->pdevice->dev_runtime_info.core_count == 1U &&
