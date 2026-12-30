@@ -233,6 +233,7 @@ and 16-byte indirect Pixel Shader Descriptor Table definitions.
   <!-- [V-HW:hw_csb_render_compute] struct STATE_PPP_CTRL -->
   <struct name="STATE_PPP_CTRL" length="1">
     <field name="winding_ccw" start="16" end="16" type="bool" />
+    <field name="prim_msaa" start="15" end="15" type="bool" />
     <field name="gs_output_topology" start="13" end="14" type="GS_OUTPUT_TOPOLOGY" />
     <field name="pres_prim_id_mode" start="12" end="12" type="bool" />
     <field name="clip_mode" start="10" end="11" type="CLIP_MODE" />

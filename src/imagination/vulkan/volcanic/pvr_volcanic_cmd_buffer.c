@@ -16606,6 +16606,11 @@ static void pvr_volcanic_emit_dce_draw_common(
          .clip_cull_planes = pipe ? pipe->graphics.vs_clip_cull_planes : 0U,
          .output_clip_planes = pipe ? pipe->graphics.vs_output_clip_planes : 0U,
          .winding_ccw = (front_face == VK_FRONT_FACE_COUNTER_CLOCKWISE),
+         .single_sampled_prim =
+            pipe && pipe->graphics.bresenham_lines &&
+            (objtype == VOLCANIC_TA_OBJTYPE_LINE ||
+             objtype == VOLCANIC_TA_OBJTYPE_LINE_FILLED_TRIANGLE),
+         .pres_prim_id_mode = generate_prim_id || bisect_ppp_prim_id ||
                               bisect_ppp_mode_words,
          .clip_mode = clip_mode,
          .flatshade_vtx = VOLCANIC_TA_FLATSHADE_VTX_VERTEX_0 + flat_vertex,

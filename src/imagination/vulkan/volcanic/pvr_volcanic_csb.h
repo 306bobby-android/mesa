@@ -339,6 +339,7 @@ struct pvr_volcanic_ppp_single_vp_info {
    uint32_t f32_flat;
    uint32_t f32_npc;
    bool winding_ccw;
+   bool single_sampled_prim;
    bool pres_prim_id_mode;
    uint32_t clip_mode;
    uint32_t flatshade_vtx;
@@ -394,6 +395,7 @@ struct pvr_volcanic_ppp_state_info {
    uint32_t f32_flat;
    uint32_t f32_npc;
    bool winding_ccw;
+   bool single_sampled_prim;
    bool pres_prim_id_mode;
    uint32_t clip_mode;
    uint32_t flatshade_vtx;

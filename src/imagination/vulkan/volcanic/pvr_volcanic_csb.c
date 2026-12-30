@@ -1920,6 +1920,7 @@ uint32_t pvr_volcanic_pack_ppp_state(
 
    pvr_csb_pack (&dwords_out[idx++], TA_STATE_PPP_CTRL, ctrl) {
       ctrl.winding_ccw = info->winding_ccw;
+      ctrl.prim_msaa = info->single_sampled_prim;
       ctrl.pres_prim_id_mode = info->pres_prim_id_mode;
       ctrl.clip_mode = info->clip_mode;
       ctrl.drawclippededges = true;
@@ -2037,6 +2038,7 @@ uint32_t pvr_volcanic_pack_ppp_single_viewport_state(
       .f32_flat = info->f32_flat,
       .f32_npc = info->f32_npc,
       .winding_ccw = info->winding_ccw,
+      .single_sampled_prim = info->single_sampled_prim,
       .pres_prim_id_mode = info->pres_prim_id_mode,
       .clip_mode = info->clip_mode,
       .flatshade_vtx = info->flatshade_vtx,

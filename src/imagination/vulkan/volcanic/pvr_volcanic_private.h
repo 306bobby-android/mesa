@@ -334,6 +334,7 @@ struct pvr_volcanic_pipeline {
          VkCullModeFlags cull_mode;
          VkFrontFace front_face;
          float line_width;
+         bool bresenham_lines;
          bool rasterizer_discard;
          bool depth_bias_enable;
          float depth_bias_constant_factor;

@@ -10643,6 +10643,16 @@ static bool pvr_volcanic_provoking_last(const VkPipelineRasterizationStateCreate
    return pv && pv->provokingVertexMode == VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT;
 }
 
+static bool
+pvr_volcanic_bresenham_lines(const VkPipelineRasterizationStateCreateInfo *rs)
+{
+   const VkPipelineRasterizationLineStateCreateInfo *line =
+      vk_find_struct_const(rs->pNext,
+                           PIPELINE_RASTERIZATION_LINE_STATE_CREATE_INFO);
+   return line &&
+          line->lineRasterizationMode == VK_LINE_RASTERIZATION_MODE_BRESENHAM;
+}
+
 static void pvr_volcanic_gpl_capture_pre_rast_state(
    struct pvr_device *device,
    struct pvr_volcanic_pipeline *pipeline,
@@ -10659,6 +10669,7 @@ static void pvr_volcanic_gpl_capture_pre_rast_state(
       pipeline->graphics.cull_mode = rs->cullMode;
       pipeline->graphics.front_face = rs->frontFace;
       pipeline->graphics.line_width = rs->lineWidth;
+      pipeline->graphics.bresenham_lines = pvr_volcanic_bresenham_lines(rs);
       pipeline->graphics.depth_bias_enable = rs->depthBiasEnable == VK_TRUE;
       pipeline->graphics.depth_bias_constant_factor = rs->depthBiasConstantFactor;
       pipeline->graphics.depth_bias_clamp = rs->depthBiasClamp;
@@ -10912,6 +10923,7 @@ static VkResult pvr_volcanic_gpl_merge_library(
       dst->graphics.cull_mode = src->graphics.cull_mode;
       dst->graphics.front_face = src->graphics.front_face;
       dst->graphics.line_width = src->graphics.line_width;
+      dst->graphics.bresenham_lines = src->graphics.bresenham_lines;
       dst->graphics.depth_bias_enable = src->graphics.depth_bias_enable;
       dst->graphics.depth_bias_constant_factor = src->graphics.depth_bias_constant_factor;
       dst->graphics.depth_bias_clamp = src->graphics.depth_bias_clamp;
@@ -14531,6 +14543,7 @@ VkResult PVR_PER_ARCH(CreateGraphicsPipelines)(
          pipeline->graphics.cull_mode = rs->cullMode;
          pipeline->graphics.front_face = rs->frontFace;
          pipeline->graphics.line_width = rs->lineWidth;
+         pipeline->graphics.bresenham_lines = pvr_volcanic_bresenham_lines(rs);
          pipeline->graphics.depth_bias_enable = rs->depthBiasEnable == VK_TRUE;
          pipeline->graphics.depth_bias_constant_factor = rs->depthBiasConstantFactor;
          pipeline->graphics.depth_bias_clamp = rs->depthBiasClamp;
