@@ -5150,12 +5150,7 @@ pvr_volcanic_scan_pre_rast_nir_stage(const nir_shader *nir,
                break;
             }
             case nir_intrinsic_load_vulkan_descriptor: {
-               const VkDescriptorType dtype = nir_intrinsic_desc_type(intr);
-               const bool is_ubo =
-                  dtype == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
-                  dtype == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC ||
-                  dtype == VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK;
-               if (!is_ubo) {
+               if (nir_intrinsic_desc_type(intr) != nir_descriptor_type_uniform_buffer) {
                   const nir_intrinsic_instr *res_idx = NULL;
                   bool dyn = false;
                   if (pvr_volcanic_trace_vk_resource_index(intr->src[0].ssa,
