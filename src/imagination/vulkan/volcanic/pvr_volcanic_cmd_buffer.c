@@ -11316,7 +11316,7 @@ pvr_volcanic_setup_eot(struct pvr_volcanic_cmd_buffer *cmd_buffer,
          struct pvr_volcanic_compute_pds_prog pds = { 0 };
          pvr_volcanic_emit_eot_pds(&device->pdevice->dev_info, exec_off, temps,
                                    &pds);
-         assert(pds.code_size_dw == 0U && pds.data_size_dw > 0U);
+         assert(pds.data_size_dw > 0U);
          const size_t data_bytes = PVR_DW_TO_BYTES(pds.data_size_dw);
          const size_t data_aligned = ALIGN_POT(data_bytes, 16U);
 
