@@ -321,6 +321,7 @@ struct pvr_volcanic_pipeline {
          uint8_t color_attachment_locations[PVR_VOLCANIC_MAX_COLOR_ATTACHMENTS];
 
          VkSampleMask sample_mask;
+         uint16_t rasterization_samples;
          bool alpha_to_coverage;
          bool alpha_to_one;
          bool sample_shading_enable;

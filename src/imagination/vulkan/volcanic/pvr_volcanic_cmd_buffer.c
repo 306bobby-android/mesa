@@ -20163,6 +20163,39 @@ ensure_graphics_sub_cmd(struct pvr_volcanic_cmd_buffer *cmd)
    return cmd->status == VK_SUCCESS ? cmd->current_sub_cmd : NULL;
 }
 
+/* Without attachments the first draw sets the sample count of the pass. */
+static void set_attachmentless_samples(struct pvr_volcanic_cmd_buffer *cmd,
+                                       struct pvr_volcanic_sub_cmd *subs)
+{
+   const struct pvr_volcanic_pipeline *pipe = cmd->draw.gfx_pipeline;
+   if (!pipe || cmd->ds_view || pvr_volcanic_rasterizer_discard(cmd))
+      return;
+   for (uint32_t i = 0U; i < PVR_VOLCANIC_MAX_COLOR_ATTACHMENTS; i++) {
+      if (cmd->color_views[i])
+         return;
+   }
+
+   const uint32_t samples = MAX2(pipe->graphics.rasterization_samples, 1U);
+   for (struct pvr_volcanic_sub_cmd *sub = subs; sub; sub = sub->next_view) {
+      if (sub->samples == samples || sub->draw_count || sub->indirect_draws.size)
+         continue;
+      struct pvr_rt_dataset *rt;
+      const VkResult result =
+         pvr_volcanic_rt_cache_get(cmd->device, sub->fb_width, sub->fb_height,
+                                   samples, sub->layers, &rt);
+      if (result != VK_SUCCESS) {
+         cmd->status = result;
+         vk_command_buffer_set_error(&cmd->vk, result);
+         return;
+      }
+      if (sub->rt_dataset)
+         pvr_volcanic_render_target_dataset_destroy(sub->rt_dataset);
+      sub->samples = samples;
+      pvr_volcanic_setup_render_pass_pbe_isp(cmd, sub, rt, cmd->color_views,
+                                             sub->fb_width, sub->fb_height, NULL);
+   }
+}
+
 /* Like ensure_graphics_sub_cmd(), for the next draw. When the kick profiler
  * splits this render, a draw with another fragment shader gets a new job.
  */
@@ -20171,6 +20204,10 @@ ensure_draw_sub_cmd(struct pvr_volcanic_cmd_buffer *cmd)
 {
    struct pvr_volcanic_sub_cmd *sub = ensure_graphics_sub_cmd(cmd);
    struct pvr_device *device = cmd->device;
+   if (sub)
+      set_attachmentless_samples(cmd, sub);
+   if (cmd->status != VK_SUCCESS)
+      return NULL;
    if (likely(!device->volcanic.prof_split_hash) || !sub ||
        !cmd->draw.gfx_pipeline)
       return sub;

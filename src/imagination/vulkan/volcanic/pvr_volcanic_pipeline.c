@@ -4608,6 +4608,7 @@ static void pvr_volcanic_init_fragment_data(
       (info && info->pMultisampleState)
          ? (info->pMultisampleState->alphaToOneEnable == VK_TRUE)
          : false;
+   pipeline->graphics.rasterization_samples = data->fs.rasterization_samples;
    pipeline->graphics.alpha_to_coverage = data->fs.uses.alpha_to_coverage;
    pipeline->graphics.alpha_to_one = data->fs.uses.alpha_to_one;
    pipeline->graphics.sample_shading_enable =
@@ -11381,6 +11382,7 @@ static VkResult pvr_volcanic_gpl_merge_library(
              src->graphics.color_attachment_locations,
              sizeof(dst->graphics.color_attachment_locations));
       dst->graphics.sample_mask = src->graphics.sample_mask;
+      dst->graphics.rasterization_samples = src->graphics.rasterization_samples;
       dst->graphics.alpha_to_coverage = src->graphics.alpha_to_coverage;
       dst->graphics.alpha_to_one = src->graphics.alpha_to_one;
       dst->graphics.sample_shading_enable = src->graphics.sample_shading_enable;
