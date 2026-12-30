@@ -25,6 +25,7 @@
 #include "pvr_volcanic_csb.h"
 #include "pvr_volcanic_fbcdc.h"
 #include "pvr_volcanic_private.h"
+#include "pvr_volcanic_diag_telemetry.h"
 #include "pvr_volcanic_draw_attr.h"
 #include "pvr_volcanic_shader_layout.h"
 #include "pvr_winsys.h"
@@ -813,6 +814,13 @@ static void pvr_volcanic_finish_null_pages(struct pvr_device *device,
    pvr_volcanic_release_suballoc_bo(device, &device->volcanic.fs_nop_pds.pvr_bo, unquiesced);
    pvr_volcanic_release_suballoc_bo(device, &device->usc_volcanic_nop_bo, unquiesced);
    pvr_volcanic_release_bo(device, &device->volcanic.dce_arg_desc_bo, unquiesced);
+   for (unsigned i = 0U; i < ARRAY_SIZE(device->volcanic.cs_sh_load_pds); i++) {
+      pvr_volcanic_release_suballoc_bo(
+         device,
+         &device->volcanic.cs_sh_load_pds[i].pvr_bo,
+         unquiesced);
+   }
+   device->volcanic.cs_sh_load_pds_ready = 0U;
    pvr_volcanic_release_suballoc_bo(device, &device->volcanic.sh_dma_pds_code.pvr_bo, unquiesced);
    pvr_volcanic_release_suballoc_bo(device, &device->pds_volcanic_doutu_code.pvr_bo, unquiesced);
    pvr_volcanic_release_bo(device, &device->compute_local_mem_spill_bo, unquiesced);
@@ -1100,6 +1108,7 @@ VkResult PVR_PER_ARCH(create_device)(struct pvr_physical_device *pdevice,
    device->ws = ws;
    ws->vk_device = &device->vk;
    device->vk.check_status = pvr_volcanic_device_check_status;
+   simple_mtx_init(&device->volcanic.cs_sh_load_pds_mtx, mtx_plain);
    simple_mtx_init(&device->volcanic.gpu_xfer_mtx, mtx_plain);
    device->volcanic.cdm_bisect = pvr_volcanic_get_cdm_bisect_mode();
    device->volcanic.cdm_fence_mode = pvr_volcanic_get_cdm_fence_mode();
@@ -1159,6 +1168,7 @@ VkResult PVR_PER_ARCH(create_device)(struct pvr_physical_device *pdevice,
    const char *debug_3d_env = getenv("PVR_VOLCANIC_DEBUG_3D");
    device->volcanic.debug_3d =
       debug_3d_env && debug_3d_env[0] != '\0' && debug_3d_env[0] != '0';
+   device->volcanic.prof_split_hash = pvr_kick_prof_split_hash();
    device->volcanic.draw_attr = pvr_volcanic_draw_attr_create();
 
    const struct vk_pipeline_cache_create_info mem_cache_info = {
@@ -1635,6 +1645,7 @@ void PVR_PER_ARCH(destroy_device)(struct pvr_device *device,
    device->volcanic.draw_attr = NULL;
 
    simple_mtx_destroy(&device->volcanic.gpu_xfer_mtx);
+   simple_mtx_destroy(&device->volcanic.cs_sh_load_pds_mtx);
 
    simple_mtx_destroy(&device->compute_shmem_pool_mtx);
    simple_mtx_destroy(&device->volcanic.shared_scratch_mtx);

@@ -108,6 +108,12 @@ struct pvr_diag_state {
    _Atomic uint64_t spec_tess_drops;
    _Atomic uint64_t spec_tess_max_vpp_x16;
    _Atomic uint64_t spec_tess_max_ipp_x16;
+   _Atomic uint64_t tess_cdm_ready;
+   _Atomic uint64_t tess_cdm_blocked;
+   _Atomic uint64_t tess_cdm_wait_ns;
+   _Atomic uint64_t tess_ovf_true;
+   _Atomic uint64_t tess_replay_cnt;
+   _Atomic uint64_t tess_cdm_fallback;
    _Atomic uint64_t spec_rej_mask;
    _Atomic uint64_t spec_rej_last;
    _Atomic uint64_t b2i_rej_mask;
@@ -300,6 +306,18 @@ static void pvr_diag_reset_counters(void)
                          memory_order_relaxed);
    atomic_store_explicit(&g_diag.tess_ovf_reg_draws, 0U,
                          memory_order_relaxed);
+   atomic_store_explicit(&g_diag.tess_cdm_ready, 0U,
+                         memory_order_relaxed);
+   atomic_store_explicit(&g_diag.tess_cdm_blocked, 0U,
+                         memory_order_relaxed);
+   atomic_store_explicit(&g_diag.tess_cdm_wait_ns, 0U,
+                         memory_order_relaxed);
+   atomic_store_explicit(&g_diag.tess_ovf_true, 0U,
+                         memory_order_relaxed);
+   atomic_store_explicit(&g_diag.tess_replay_cnt, 0U,
+                         memory_order_relaxed);
+   atomic_store_explicit(&g_diag.tess_cdm_fallback, 0U,
+                         memory_order_relaxed);
    atomic_store_explicit(&g_diag.spec_rej_mask, 0U,
                          memory_order_relaxed);
    atomic_store_explicit(&g_diag.spec_rej_last, 0U,
@@ -394,6 +412,19 @@ static int pvr_diag_format_sample(char *line, size_t line_size, uint64_t now_ns)
       atomic_load_explicit(&g_diag.max_tess_ovf_tot_i, memory_order_relaxed);
    const uint64_t tess_ovf_reg_draws =
       atomic_load_explicit(&g_diag.tess_ovf_reg_draws, memory_order_relaxed);
+   const uint64_t tess_cdm_ready =
+      atomic_load_explicit(&g_diag.tess_cdm_ready, memory_order_relaxed);
+   const uint64_t tess_cdm_blocked =
+      atomic_load_explicit(&g_diag.tess_cdm_blocked, memory_order_relaxed);
+   const uint64_t cdm_wait_ms =
+      atomic_load_explicit(&g_diag.tess_cdm_wait_ns, memory_order_relaxed) /
+      1000000ULL;
+   const uint64_t tess_ovf_true =
+      atomic_load_explicit(&g_diag.tess_ovf_true, memory_order_relaxed);
+   const uint64_t tess_replay_cnt =
+      atomic_load_explicit(&g_diag.tess_replay_cnt, memory_order_relaxed);
+   const uint64_t tess_cdm_fallback =
+      atomic_load_explicit(&g_diag.tess_cdm_fallback, memory_order_relaxed);
    const uint64_t spec_rej_mask =
       atomic_load_explicit(&g_diag.spec_rej_mask, memory_order_relaxed);
    const uint64_t spec_rej_last =
@@ -537,7 +568,10 @@ static int pvr_diag_format_sample(char *line, size_t line_size, uint64_t now_ns)
       ",\"w_args\":%" PRIu64 ",\"w_comp_gs\":%" PRIu64
       ",\"w_comp_tess\":%" PRIu64 ",\"w_tail\":%" PRIu64
       ",\"w_err\":%" PRIu64
-      ",\"spec_rej_mask\":%" PRIu64 ",\"spec_rej_last\":%" PRIu64 "},"
+      ",\"spec_rej_mask\":%" PRIu64 ",\"spec_rej_last\":%" PRIu64
+      ",\"tess_cdm_ready\":%" PRIu64 ",\"tess_cdm_blocked\":%" PRIu64
+      ",\"cdm_wait_ms\":%" PRIu64 ",\"tess_ovf_true\":%" PRIu64
+      ",\"tess_replay_cnt\":%" PRIu64 ",\"tess_cdm_fallback\":%" PRIu64 "},"
       "\"xfer_rsn\":{\"cb\":%" PRIu64 ",\"ci\":%" PRIu64
       ",\"b2i\":%" PRIu64 ",\"i2b\":%" PRIu64 ",\"cc\":%" PRIu64
       ",\"cds\":%" PRIu64 ",\"fb\":%" PRIu64 ",\"ub\":%" PRIu64
@@ -574,6 +608,8 @@ static int pvr_diag_format_sample(char *line, size_t line_size, uint64_t now_ns)
       ind_rsn[PVR_DIAG_IND_W_COMP_TESS], ind_rsn[PVR_DIAG_IND_W_TAIL],
       ind_rsn[PVR_DIAG_IND_W_ERR],
       spec_rej_mask, spec_rej_last,
+      tess_cdm_ready, tess_cdm_blocked, cdm_wait_ms,
+      tess_ovf_true, tess_replay_cnt, tess_cdm_fallback,
       xfer_rsn[PVR_DIAG_XFER_CB], xfer_rsn[PVR_DIAG_XFER_CI],
       xfer_rsn[PVR_DIAG_XFER_B2I], xfer_rsn[PVR_DIAG_XFER_I2B],
       xfer_rsn[PVR_DIAG_XFER_CC], xfer_rsn[PVR_DIAG_XFER_CDS],
@@ -934,6 +970,40 @@ pvr_volcanic_diag_telemetry_spec_tess_obs(uint32_t vpp_x16, uint32_t ipp_x16)
    pvr_diag_atomic_max_u64(&g_diag.spec_tess_max_ipp_x16, ipp_x16);
 }
 
+void
+pvr_volcanic_diag_telemetry_tess_cdm_ready(void)
+{
+   atomic_fetch_add_explicit(&g_diag.tess_cdm_ready, 1U, memory_order_relaxed);
+}
+
+void
+pvr_volcanic_diag_telemetry_tess_cdm_blocked(uint64_t wait_ns)
+{
+   atomic_fetch_add_explicit(&g_diag.tess_cdm_blocked, 1U,
+                             memory_order_relaxed);
+   atomic_fetch_add_explicit(&g_diag.tess_cdm_wait_ns, wait_ns,
+                             memory_order_relaxed);
+}
+
+void
+pvr_volcanic_diag_telemetry_tess_ovf_true(void)
+{
+   atomic_fetch_add_explicit(&g_diag.tess_ovf_true, 1U, memory_order_relaxed);
+}
+
+void
+pvr_volcanic_diag_telemetry_tess_replay(void)
+{
+   atomic_fetch_add_explicit(&g_diag.tess_replay_cnt, 1U, memory_order_relaxed);
+}
+
+void
+pvr_volcanic_diag_telemetry_tess_cdm_fallback(void)
+{
+   atomic_fetch_add_explicit(&g_diag.tess_cdm_fallback, 1U,
+                             memory_order_relaxed);
+}
+
 void pvr_volcanic_diag_telemetry_present(void)
 {
    atomic_fetch_add_explicit(&g_diag.present_count, 1U, memory_order_relaxed);
@@ -1083,14 +1153,23 @@ void pvr_volcanic_diag_telemetry_alloc_sub(uint64_t bytes, uint64_t epoch)
  * The time of fragment kicks with draws is broken down by whether they load and
  * store color ("c") and depth/stencil ("ds") ("fls"), and by the shaders of
  * their first and last draw, size and attachments ("fs"). The fls lines add up
- * to the frag.draw total. So do the fs lines, as those not among the slowest are
- * summed up in a "rest" line.
+ * to the frag.draw total. So do the fs frag.draw lines, as those not among the
+ * slowest are summed up in a "rest" line.
  *
  * ld_mb and st_mb are how much the loads and stores move, in 10^6 bytes, so
  * dividing them by ms gives GB/s. If that is far below what the memory can do,
  * the time went to shading or texturing instead. They are estimates: compression
  * makes them smaller, while partial renders and color attachments that are in
  * tile buffers ("tb") add traffic that is not included.
+ *
+ * A render with many draws is still one kick. To see which shader its time goes
+ * to, set the opt-in to the 8 hex digits of the fragment shader of its first draw
+ * instead of 1. Every second such render is then split into a job for each run of
+ * draws with the same fragment shader, and the fs lines of these end in the
+ * number of the part. Parts also get fs lines for their geometry. The renders in
+ * between stay whole, to check against: the parts take longer in total, as each
+ * of them loads and stores all attachments, and as hidden surface removal does
+ * not work across them.
  *
  * All memory is allocated with the queue. The ring bounds the number of fds
  * held; a kick that does not fit is counted as untimed, and so is the first
@@ -1148,6 +1227,9 @@ struct pvr_kick_stats {
 struct pvr_kick_shader {
    uint64_t count;
    uint64_t total_ns;
+   uint64_t bytes;
+   uint32_t width;
+   uint32_t height;
    enum pvr_kick_kind kind;
    uint32_t origins;
    uint32_t hash[2];
@@ -1160,7 +1242,9 @@ struct pvr_kick_traffic {
    uint64_t store_bytes;
 };
 
-/* Fragment kicks with the same shaders, size and attachments. */
+/* Fragment kicks with the same shaders, size and attachments. For the parts of a
+ * split render also geometry kicks.
+ */
 struct pvr_kick_pass {
    struct pvr_kick_info info; /* Of the first one. */
    struct pvr_kick_traffic sum;
@@ -1185,6 +1269,7 @@ struct pvr_kick_prof {
     */
    uint64_t frag_idle_ns[3];
    uint32_t untimed_engines;
+   _Atomic bool geom_wait_is_comp;
 
    volatile uint32_t *reset_status[PVR_KICK_CTX_COUNT];
    uint32_t reset_jobs[PVR_KICK_PROF_RESETS];
@@ -1384,6 +1469,12 @@ static void pvr_kick_prof_record_compute(struct pvr_kick_prof *prof,
    }
    prof->shaders[i].count++;
    prof->shaders[i].total_ns += dur_ns;
+   prof->shaders[i].bytes += info->store_bytes;
+   if ((uint64_t)info->width * info->height >
+       (uint64_t)prof->shaders[i].width * prof->shaders[i].height) {
+      prof->shaders[i].width = info->width;
+      prof->shaders[i].height = info->height;
+   }
 }
 
 /* Loads in bits 0 and 1, stores in bits 2 and 3: color, then depth/stencil. */
@@ -1428,7 +1519,8 @@ static void pvr_kick_prof_record_frag(struct pvr_kick_prof *prof,
       .load_bytes = info->load_bytes,
       .store_bytes = info->store_bytes,
    };
-   pvr_kick_traffic_add(&prof->frag[pvr_kick_traffic_class(info)], &kick);
+   if (info->kind == PVR_KICK_FRAG_DRAW)
+      pvr_kick_traffic_add(&prof->frag[pvr_kick_traffic_class(info)], &kick);
 
    uint32_t i = 0U;
    for (; i < prof->pass_count; i++) {
@@ -1439,11 +1531,13 @@ static void pvr_kick_prof_record_frag(struct pvr_kick_prof *prof,
           other->samples == info->samples &&
           other->load_mask == info->load_mask &&
           other->store_mask == info->store_mask &&
-          other->tile_buffers == info->tile_buffers)
+          other->tile_buffers == info->tile_buffers &&
+          other->kind == info->kind && other->part == info->part)
          break;
    }
    if (i == PVR_KICK_PROF_PASSES) {
-      pvr_kick_traffic_add(&prof->untracked_passes, &kick);
+      if (info->kind == PVR_KICK_FRAG_DRAW)
+         pvr_kick_traffic_add(&prof->untracked_passes, &kick);
       return;
    }
    if (i == prof->pass_count)
@@ -1470,7 +1564,8 @@ static void pvr_kick_prof_record(struct pvr_kick_prof *prof,
    stats->hist[pvr_kick_hist_bucket(dur_ns)]++;
    if (rec->info.kind == PVR_KICK_COMP_MAIN || rec->info.kind == PVR_KICK_COMP_PRE)
       pvr_kick_prof_record_compute(prof, &rec->info, dur_ns);
-   if (rec->info.kind == PVR_KICK_FRAG_DRAW)
+   if (rec->info.kind == PVR_KICK_FRAG_DRAW ||
+       (rec->info.kind == PVR_KICK_GEOM && rec->info.part != 0U))
       pvr_kick_prof_record_frag(prof, &rec->info, dur_ns);
 
    uint32_t pos = prof->top_count;
@@ -1570,23 +1665,26 @@ static void pvr_kick_prof_emit_frag(struct pvr_kick_prof *prof)
    for (uint32_t i = 0U; i < prof->pass_count; i++) {
       const struct pvr_kick_pass *pass = &prof->passes[i];
       const struct pvr_kick_info *info = &pass->info;
-      if (i >= PVR_KICK_PROF_PASS_LOG) {
+      if (i >= PVR_KICK_PROF_PASS_LOG && info->part == 0U) {
          pvr_kick_traffic_add(&rest, &pass->sum);
          continue;
       }
-      char load[8], store[8];
+      char load[8], store[8], part[16] = "";
+      if (info->part != 0U)
+         snprintf(part, sizeof(part), " part=%u", info->part);
       pvr_kick_prof_log("q=%u fs %s ms=%.3f n=%" PRIu64
                         " first=%08x/%08x last=%08x/%08x rt=%ux%ux%u"
                         " draws=%" PRIu64 " ld=%s st=%s tb=%u"
-                        " ld_mb=%.3f st_mb=%.3f",
-                        prof->id, kind, pass->sum.total_ns / 1e6,
+                        " ld_mb=%.3f st_mb=%.3f%s",
+                        prof->id, pvr_kick_kinds[info->kind].name,
+                        pass->sum.total_ns / 1e6,
                         pass->sum.count, info->geom_hash[0], info->frag_hash[0],
                         info->geom_hash[1], info->frag_hash[1], info->width,
                         info->height, info->samples, pass->draws,
                         pvr_kick_attachments_str(info->load_mask, load),
                         pvr_kick_attachments_str(info->store_mask, store),
                         info->tile_buffers, pass->sum.load_bytes / 1e6,
-                        pass->sum.store_bytes / 1e6);
+                        pass->sum.store_bytes / 1e6, part);
    }
    if (rest.count != 0U) {
       pvr_kick_prof_log("q=%u fs %s rest ms=%.3f n=%" PRIu64
@@ -1643,17 +1741,44 @@ static void pvr_kick_prof_emit(struct pvr_kick_prof *prof, uint64_t now_ns)
    }
    for (uint32_t i = 0U; i < prof->shader_count; i++) {
       const struct pvr_kick_shader *cs = &prof->shaders[i];
+      char xfer[64] = "";
+      if (cs->bytes != 0U) {
+         if (cs->width || cs->height) {
+            snprintf(xfer, sizeof(xfer), " bytes=%" PRIu64 " xfer=%ux%u",
+                     cs->bytes, cs->width, cs->height);
+         } else {
+            snprintf(xfer, sizeof(xfer), " bytes=%" PRIu64, cs->bytes);
+         }
+      }
       pvr_kick_prof_log("q=%u cs %s %s ms=%.3f n=%" PRIu64
-                        " first=%08x last=%08x",
+                        " first=%08x last=%08x%s",
                         prof->id, pvr_kick_kinds[cs->kind].name,
                         pvr_kick_origin_str(cs->origins, origins),
                         cs->total_ns / 1e6, cs->count, cs->hash[0],
-                        cs->hash[1]);
+                        cs->hash[1], xfer);
    }
    pvr_kick_prof_emit_frag(prof);
    for (uint32_t i = 0U; i < prof->top_count; i++) {
       const struct pvr_kick_record *rec = &prof->top[i].rec;
       const struct pvr_kick_info *info = &rec->info;
+      const bool is_comp_xfer =
+         (info->kind == PVR_KICK_COMP_MAIN ||
+          info->kind == PVR_KICK_COMP_PRE) &&
+         info->store_bytes != 0U;
+      char xfer[88] = "";
+      if (is_comp_xfer) {
+         if (info->width || info->height) {
+            snprintf(xfer, sizeof(xfer),
+                     " bytes=%" PRIu64 " xfer=%ux%u pao=%u ovl=%u",
+                     info->store_bytes, info->width, info->height,
+                     info->comp_pao ? 1U : 0U, info->comp_ovl ? 1U : 0U);
+         } else {
+            snprintf(xfer, sizeof(xfer),
+                     " bytes=%" PRIu64 " pao=%u ovl=%u",
+                     info->store_bytes,
+                     info->comp_pao ? 1U : 0U, info->comp_ovl ? 1U : 0U);
+         }
+      }
       static const char flag_names[] = "wblmxtr";
       char flags[sizeof(flag_names)];
       uint32_t n = 0U;
@@ -1664,17 +1789,19 @@ static void pvr_kick_prof_emit(struct pvr_kick_prof *prof, uint64_t now_ns)
       flags[n] = '\0';
       pvr_kick_prof_log("q=%u top%u %s ms=%.3f submit=%" PRIu64
                         " pass=%u job=%u rt=%ux%ux%u draws=%u disp=%u flags=%s"
-                        " wait_ms=%.3f first=%08x/%08x last=%08x/%08x%s%s",
+                        " wait_ms=%.3f first=%08x/%08x last=%08x/%08x%s%s%s",
                         prof->id, i + 1U, pvr_kick_kinds[info->kind].name,
                         prof->top[i].dur_ns / 1e6, rec->submit_id, rec->pass,
-                        info->job_num, info->width, info->height, info->samples,
+                        info->job_num, is_comp_xfer ? 0U : info->width,
+                        is_comp_xfer ? 0U : info->height, info->samples,
                         info->draws, info->dispatches, n != 0U ? flags : "-",
                         prof->top[i].wait_ns / 1e6, info->geom_hash[0],
                         info->frag_hash[0], info->geom_hash[1],
                         info->frag_hash[1], info->origins != 0U ? " src=" : "",
                         info->origins != 0U
                            ? pvr_kick_origin_str(info->origins, origins)
-                           : "");
+                           : "",
+                        xfer);
    }
 
    memset(prof->stats, 0, sizeof(prof->stats));
@@ -1691,11 +1818,32 @@ static void pvr_kick_prof_emit(struct pvr_kick_prof *prof, uint64_t now_ns)
    prof->window_start_ns = now_ns;
 }
 
+static uint32_t pvr_kick_prof_parse_hash(const char *str)
+{
+   if (!str || strlen(str) != 8U || strspn(str, "0123456789abcdefABCDEF") != 8U)
+      return 0U;
+   return (uint32_t)strtoul(str, NULL, 16);
+}
+
+uint32_t pvr_kick_prof_split_hash(void)
+{
+#ifdef __ANDROID__
+   char prop[PROP_VALUE_MAX] = { 0 };
+   if (__system_property_get("debug.freepvr.kick_profile", prop) > 0) {
+      const uint32_t hash = pvr_kick_prof_parse_hash(prop);
+      if (hash != 0U)
+         return hash;
+   }
+#endif
+   return pvr_kick_prof_parse_hash(getenv("FREEPVR_KICK_PROFILE"));
+}
+
 struct pvr_kick_prof *pvr_kick_prof_create(void)
 {
    static _Atomic uint32_t next_id;
 
-   if (!pvr_diag_opt_in("debug.freepvr.kick_profile", "FREEPVR_KICK_PROFILE"))
+   if (!pvr_diag_opt_in("debug.freepvr.kick_profile", "FREEPVR_KICK_PROFILE") &&
+       pvr_kick_prof_split_hash() == 0U)
       return NULL;
 
    struct pvr_kick_prof *prof = calloc(1, sizeof(*prof));
@@ -1724,6 +1872,20 @@ void pvr_kick_prof_set_reset_status(struct pvr_kick_prof *prof,
                                     void *status)
 {
    prof->reset_status[ctx] = status;
+}
+
+void pvr_kick_prof_set_geom_wait_comp(struct pvr_kick_prof *prof, bool is_comp)
+{
+   if (prof)
+      atomic_store_explicit(&prof->geom_wait_is_comp, is_comp,
+                            memory_order_relaxed);
+}
+
+bool pvr_kick_prof_geom_wait_is_comp(const struct pvr_kick_prof *prof)
+{
+   return prof ? atomic_load_explicit(&prof->geom_wait_is_comp,
+                                      memory_order_relaxed)
+               : false;
 }
 
 void pvr_kick_prof_begin_submit(struct pvr_kick_prof *prof)

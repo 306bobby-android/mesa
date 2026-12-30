@@ -862,17 +862,55 @@ static bool vectorize_short_loads(unsigned align_mul, unsigned align_offset,
                                   hole_size, low, high, data);
 }
 
+struct volcanic_packed_io_ctx {
+   bool dwords_only;
+   bool local_shmem;
+   bool cap_shared_load_64;
+};
+
+static bool volcanic_has_loop_shared_load(const nir_shader *nir)
+{
+   nir_foreach_function_impl(impl, nir) {
+      nir_foreach_block(block, impl) {
+         bool in_loop = false;
+         for (const nir_cf_node *node = block->cf_node.parent; node;
+              node = node->parent) {
+            if (node->type == nir_cf_node_loop) {
+               in_loop = true;
+               break;
+            }
+         }
+         if (!in_loop)
+            continue;
+         nir_foreach_instr(instr, block) {
+            if (instr->type == nir_instr_type_intrinsic &&
+                nir_instr_as_intrinsic(instr)->intrinsic ==
+                   nir_intrinsic_load_shared)
+               return true;
+         }
+      }
+   }
+   return false;
+}
+
 static bool vectorize_volcanic_packed_io(unsigned align_mul, unsigned align_offset,
                                         unsigned bit_size, unsigned num_components,
                                         int64_t hole_size, nir_intrinsic_instr *low,
                                         UNUSED nir_intrinsic_instr *high,
                                         void *data)
 {
-   const bool dwords_only = data && *(const bool *)data;
+   const struct volcanic_packed_io_ctx *ctx = data;
+   const bool dwords_only = ctx && ctx->dwords_only;
+   const bool cap_shared_load_64 = ctx && ctx->cap_shared_load_64;
    bool shared = low->intrinsic == nir_intrinsic_load_shared ||
                  low->intrinsic == nir_intrinsic_store_shared;
-   /* Avoid extending live ranges for shared tiles with strided loads. */
-   unsigned max_bits = low->intrinsic == nir_intrinsic_load_shared &&
+   /* Keep tiled/looping global-backed shared loads with strided alignment
+    * capped at 64 bits to limit live-range pressure across FMAs; allow
+    * 128-bit vectorization (e.g. 12B vec3 DMA.LD) on flat-local LDMOV and
+    * non-tiled global-backed shaders.
+    */
+   unsigned max_bits = cap_shared_load_64 &&
+                       low->intrinsic == nir_intrinsic_load_shared &&
                        !(nir_intrinsic_access(low) & ACCESS_COHERENT) &&
                        nir_combined_align(align_mul, align_offset) < 16 ? 64 : 128;
    unsigned min_align = low->intrinsic == nir_intrinsic_load_ssbo ? 2 : 4;
@@ -881,9 +919,75 @@ static bool vectorize_volcanic_packed_io(unsigned align_mul, unsigned align_offs
           bit_size * num_components <= max_bits;
 }
 
+struct volcanic_local_addr_base {
+   nir_def *a;
+   nir_def *b; /* non-NULL iff base is a * b (imad/imul) */
+   uint32_t const_off;
+   bool is_const;
+};
+
+static struct volcanic_local_addr_base
+decompose_volcanic_local_addr(nir_def *addr)
+{
+   uint32_t const_off = 0U;
+   nir_def *cur = addr;
+
+   while (cur) {
+      nir_scalar s = nir_scalar_resolved(cur, 0);
+      if (nir_scalar_is_const(s)) {
+         return (struct volcanic_local_addr_base){
+            .const_off = const_off + (uint32_t)nir_scalar_as_uint(s),
+            .is_const = true,
+         };
+      }
+      if (!nir_scalar_is_alu(s))
+         break;
+
+      nir_alu_instr *alu = nir_scalar_as_alu(s);
+      if (alu->def.num_components != 1 || alu->def.bit_size != 32)
+         break;
+
+      if (alu->op == nir_op_iadd) {
+         nir_scalar s0 = nir_scalar_resolved(alu->src[0].src.ssa, alu->src[0].swizzle[0]);
+         nir_scalar s1 = nir_scalar_resolved(alu->src[1].src.ssa, alu->src[1].swizzle[0]);
+         if (nir_scalar_is_const(s0) && s1.def->num_components == 1 && s1.comp == 0) {
+            const_off += (uint32_t)nir_scalar_as_uint(s0);
+            cur = s1.def;
+            continue;
+         }
+         if (nir_scalar_is_const(s1) && s0.def->num_components == 1 && s0.comp == 0) {
+            const_off += (uint32_t)nir_scalar_as_uint(s1);
+            cur = s0.def;
+            continue;
+         }
+      } else if (alu->op == nir_op_imad) {
+         nir_scalar s2 = nir_scalar_resolved(alu->src[2].src.ssa, alu->src[2].swizzle[0]);
+         if (nir_scalar_is_const(s2)) {
+            nir_scalar s0 = nir_scalar_resolved(alu->src[0].src.ssa, alu->src[0].swizzle[0]);
+            nir_scalar s1 = nir_scalar_resolved(alu->src[1].src.ssa, alu->src[1].swizzle[0]);
+            if (s0.def->num_components == 1 && s1.def->num_components == 1 &&
+                s0.comp == 0 && s1.comp == 0) {
+               return (struct volcanic_local_addr_base){
+                  .a = s0.def,
+                  .b = s1.def,
+                  .const_off = const_off + (uint32_t)nir_scalar_as_uint(s2),
+               };
+            }
+         }
+      }
+      break;
+   }
+
+   return (struct volcanic_local_addr_base){
+      .a = cur,
+      .const_off = const_off,
+   };
+}
+
 struct volcanic_local_addr_ctx {
    unsigned base_bytes;
    bool local_ap_atomics;
+   bool additive_tag;
 };
 
 static bool tag_volcanic_local_address(nir_builder *b, nir_intrinsic_instr *intr,
@@ -912,9 +1016,29 @@ static bool tag_volcanic_local_address(nir_builder *b, nir_intrinsic_instr *intr
    b->cursor = nir_before_instr(&intr->instr);
    nir_src *offset = nir_get_io_offset_src(intr);
    nir_def *addr = offset->ssa;
-   if (base_bytes)
-      addr = nir_iadd_imm(b, addr, base_bytes);
-   nir_src_rewrite(offset, nir_ior_imm(b, addr, PCO_VOLCANIC_FLAT_LOCAL_TAG));
+   if (!ctx || !ctx->additive_tag) {
+      if (base_bytes)
+         addr = nir_iadd_imm(b, addr, base_bytes);
+      nir_src_rewrite(offset, nir_ior_imm(b, addr, PCO_VOLCANIC_FLAT_LOCAL_TAG));
+      return true;
+   }
+
+   /* When base_bytes + ALIGN_POT(shared_size, 16) <= 0x10000, every in-bounds
+    * offset has bit 16 clear, so (off + base_bytes) | 0x10000 == off + (base_bytes + 0x10000).
+    * Folding the tag into the constant term avoids per-access iadd32 + logical.or.
+    */
+   const uint32_t folded_base = base_bytes + PCO_VOLCANIC_FLAT_LOCAL_TAG;
+   const struct volcanic_local_addr_base parts = decompose_volcanic_local_addr(addr);
+   if (parts.is_const) {
+      nir_src_rewrite(offset, nir_imm_int(b, folded_base + parts.const_off));
+      return true;
+   }
+
+   const uint32_t folded = folded_base + parts.const_off;
+   nir_def *res = parts.b
+      ? nir_imad(b, parts.a, parts.b, nir_imm_int(b, folded))
+      : nir_iadd_imm(b, parts.a, folded);
+   nir_src_rewrite(offset, res);
    return true;
 }
 
@@ -1283,6 +1407,57 @@ volcanic_unroll_small_indirect_temp_loops(nir_shader *nir)
  * indirectly index function_temp arrays, preventing lower_indirect_derefs
  * from exploding into bcsel mux trees and occupancy-killing TEMP counts.
  */
+static bool volcanic_cse_dynamic_shift_masks(nir_shader *nir)
+{
+   if (nir->info.stage != MESA_SHADER_COMPUTE || nir->info.internal)
+      return false;
+
+   bool progress = false;
+   nir_foreach_function_impl(impl, nir) {
+      bool changed = false;
+      nir_builder b = nir_builder_create(impl);
+      struct hash_table_u64 *counts = _mesa_hash_table_u64_create(NULL);
+      nir_foreach_block(block, impl) {
+         nir_foreach_instr(instr, block) {
+            if (instr->type != nir_instr_type_alu) continue;
+            nir_alu_instr *alu = nir_instr_as_alu(instr);
+            if (alu->op != nir_op_ushr && alu->op != nir_op_ishr && alu->op != nir_op_ishl)
+               continue;
+            nir_def *sh = alu->src[1].src.ssa;
+            if (sh->bit_size != 32 || sh->num_components != 1) continue;
+            nir_instr *si = nir_def_instr(sh);
+            if (si->type == nir_instr_type_load_const) continue;
+            if (si->type == nir_instr_type_alu &&
+                nir_instr_as_alu(si)->op == nir_op_iand) {
+               nir_alu_instr *aa = nir_instr_as_alu(si);
+               if (nir_src_is_const(aa->src[1].src) && nir_src_as_uint(aa->src[1].src) <= 31U)
+                  continue;
+            }
+            uintptr_t c = (uintptr_t)_mesa_hash_table_u64_search(counts, (uintptr_t)sh);
+            _mesa_hash_table_u64_insert(counts, (uintptr_t)sh, (void *)(c + 1));
+         }
+      }
+      nir_foreach_block(block, impl) {
+         nir_foreach_instr_safe(instr, block) {
+            if (instr->type != nir_instr_type_alu) continue;
+            nir_alu_instr *alu = nir_instr_as_alu(instr);
+            if (alu->op != nir_op_ushr && alu->op != nir_op_ishr && alu->op != nir_op_ishl)
+               continue;
+            nir_def *sh = alu->src[1].src.ssa;
+            if ((uintptr_t)_mesa_hash_table_u64_search(counts, (uintptr_t)sh) < 2)
+               continue;
+            b.cursor = nir_before_instr(instr);
+            nir_def *masked = nir_iand_imm(&b, sh, 31U);
+            nir_src_rewrite(&alu->src[1].src, masked);
+            changed = true;
+         }
+      }
+      _mesa_hash_table_u64_destroy(counts);
+      progress |= nir_progress(changed, impl, nir_metadata_control_flow);
+   }
+   return progress;
+}
+
 static bool volcanic_unroll_indirect_func_temp_loops(nir_shader *nir)
 {
    bool marked = false;
@@ -1343,6 +1518,324 @@ static bool volcanic_loop_indexes_ubo(nir_loop *loop)
  * budget. Count the final iteration too: a bottom-tested loop executes
  * its body once more than it takes the back edge.
  */
+
+static bool
+volcanic_instr_is_pure_for_if_fuse(nir_instr *instr)
+{
+   switch (instr->type) {
+   case nir_instr_type_alu:
+   case nir_instr_type_load_const:
+   case nir_instr_type_undef:
+   case nir_instr_type_phi:
+      return true;
+   case nir_instr_type_tex: {
+      nir_tex_instr *tex = nir_instr_as_tex(instr);
+      /* Only allow explicit-LOD / non-implicit-derivative fetches. */
+      return tex->op == nir_texop_txd || tex->op == nir_texop_txl ||
+             tex->op == nir_texop_txf || tex->op == nir_texop_txf_ms ||
+             tex->op == nir_texop_txs || tex->op == nir_texop_query_levels ||
+             tex->op == nir_texop_tg4;
+   }
+   case nir_instr_type_intrinsic: {
+      nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
+      switch (intr->intrinsic) {
+      case nir_intrinsic_load_ubo:
+      case nir_intrinsic_load_input:
+      case nir_intrinsic_load_interpolated_input:
+      case nir_intrinsic_load_push_constant:
+      case nir_intrinsic_load_barycentric_pixel:
+      case nir_intrinsic_load_barycentric_centroid:
+      case nir_intrinsic_load_barycentric_sample:
+      case nir_intrinsic_load_barycentric_at_offset:
+      case nir_intrinsic_load_barycentric_at_sample:
+      case nir_intrinsic_load_frag_coord:
+      case nir_intrinsic_load_front_face:
+      case nir_intrinsic_load_sample_id:
+      case nir_intrinsic_load_sample_mask_in:
+      case nir_intrinsic_load_layer_id:
+      case nir_intrinsic_load_primitive_id:
+      case nir_intrinsic_load_subgroup_id:
+      case nir_intrinsic_load_vulkan_descriptor:
+      case nir_intrinsic_vulkan_resource_index:
+      case nir_intrinsic_vulkan_resource_reindex:
+         return true;
+      case nir_intrinsic_load_deref: {
+         nir_variable *v = nir_intrinsic_get_var(intr, 0);
+         return v && (v->data.mode == nir_var_shader_in ||
+                      v->data.mode == nir_var_uniform ||
+                      v->data.mode == nir_var_mem_ubo ||
+                      v->data.mode == nir_var_mem_push_const);
+      }
+      default:
+         return false;
+      }
+   }
+   default:
+      return false;
+   }
+}
+
+static bool
+volcanic_cf_list_is_pure_for_if_fuse(struct exec_list *list)
+{
+   foreach_list_typed(nir_cf_node, cf, node, list) {
+      if (cf->type == nir_cf_node_block) {
+         nir_block *b = nir_cf_node_as_block(cf);
+         if (nir_block_ends_in_jump(b))
+            return false;
+         nir_foreach_instr(instr, b) {
+            if (!volcanic_instr_is_pure_for_if_fuse(instr))
+               return false;
+         }
+      } else if (cf->type == nir_cf_node_if) {
+         nir_if *nif = nir_cf_node_as_if(cf);
+         if (!volcanic_cf_list_is_pure_for_if_fuse(&nif->then_list) ||
+             !volcanic_cf_list_is_pure_for_if_fuse(&nif->else_list))
+            return false;
+      } else {
+         return false;
+      }
+   }
+   return true;
+}
+
+struct if_fuse_def_set {
+   struct set *defs;
+   bool conflict;
+};
+
+static bool
+if_fuse_check_src(nir_src *src, void *state)
+{
+   struct if_fuse_def_set *s = state;
+   if (_mesa_set_search(s->defs, src->ssa)) {
+      s->conflict = true;
+      return false;
+   }
+   return true;
+}
+
+static bool
+if_fuse_collect_def(nir_def *def, void *state)
+{
+   _mesa_set_add(state, def);
+   return true;
+}
+
+static bool
+volcanic_if_uses_defs(nir_if *nif, struct set *defs)
+{
+   struct if_fuse_def_set state = { .defs = defs, .conflict = false };
+   nir_foreach_block_in_cf_node(b, &nif->cf_node) {
+      nir_foreach_instr(instr, b) {
+         if (!nir_foreach_src(instr, if_fuse_check_src, &state))
+            return true;
+      }
+      nir_if *sub = nir_block_get_following_if(b);
+      if (sub && _mesa_set_search(defs, sub->condition.ssa))
+         return true;
+   }
+   return state.conflict;
+}
+
+static bool
+volcanic_def_is_phi_in_block(nir_def *def, nir_block *block)
+{
+   nir_instr *parent = nir_def_instr(def);
+   return parent->type == nir_instr_type_phi && parent->block == block;
+}
+
+static bool
+volcanic_if_uses_any_phi(nir_if *nif, nir_block *after1)
+{
+   nir_foreach_phi(phi, after1) {
+      nir_foreach_use_including_if(use, &phi->def) {
+         nir_cf_node *n = &nir_src_get_block(use)->cf_node;
+         while (n) {
+            if (n == &nif->cf_node)
+               return true;
+            n = n->parent;
+         }
+      }
+   }
+   return false;
+}
+
+/* Fuse pure same-condition nir_if pairs separated only by pure, independent
+ * CF nodes.  Recreates the second if's merge-block phis at the head of the
+ * first if's merge block using exact then/else predecessors after reinsert.
+ */
+static bool
+volcanic_fuse_same_cond_ifs_in_list(nir_shader *nir, struct exec_list *list)
+{
+   bool progress = false;
+   foreach_list_typed(nir_cf_node, cf, node, list) {
+      if (cf->type == nir_cf_node_if) {
+         nir_if *nif = nir_cf_node_as_if(cf);
+         progress |= volcanic_fuse_same_cond_ifs_in_list(nir, &nif->then_list);
+         progress |= volcanic_fuse_same_cond_ifs_in_list(nir, &nif->else_list);
+      } else if (cf->type == nir_cf_node_loop) {
+         nir_loop *loop = nir_cf_node_as_loop(cf);
+         progress |= volcanic_fuse_same_cond_ifs_in_list(nir, &loop->body);
+         if (nir_loop_has_continue_construct(loop))
+            progress |= volcanic_fuse_same_cond_ifs_in_list(nir, &loop->continue_list);
+      }
+   }
+
+   struct set *mid_defs = _mesa_pointer_set_create(NULL);
+   bool local_prog;
+   do {
+      local_prog = false;
+      foreach_list_typed(nir_cf_node, cf1, node, list) {
+         if (cf1->type != nir_cf_node_if)
+            continue;
+         nir_if *first = nir_cf_node_as_if(cf1);
+         if (!volcanic_cf_list_is_pure_for_if_fuse(&first->then_list) ||
+             !volcanic_cf_list_is_pure_for_if_fuse(&first->else_list))
+            continue;
+
+         nir_block *after1 = nir_cf_node_as_block(nir_cf_node_next(cf1));
+         if (nir_block_ends_in_jump(after1))
+            continue;
+         _mesa_set_clear(mid_defs, NULL);
+         bool mid_ok = true;
+         nir_foreach_instr(instr, after1) {
+            if (instr->type == nir_instr_type_phi)
+               continue;
+            if (!volcanic_instr_is_pure_for_if_fuse(instr)) {
+               mid_ok = false;
+               break;
+            }
+            nir_foreach_def(instr, if_fuse_collect_def, mid_defs);
+         }
+         if (!mid_ok)
+            continue;
+
+         nir_cf_node *cur = nir_cf_node_next(&after1->cf_node);
+         while (cur) {
+            if (cur->type == nir_cf_node_if) {
+               nir_if *cand = nir_cf_node_as_if(cur);
+               if (cand->condition.ssa == first->condition.ssa &&
+                   volcanic_cf_list_is_pure_for_if_fuse(&cand->then_list) &&
+                   volcanic_cf_list_is_pure_for_if_fuse(&cand->else_list) &&
+                   !volcanic_if_uses_defs(cand, mid_defs) &&
+                   !volcanic_if_uses_any_phi(cand, after1)) {
+                  nir_block *after2 = nir_cf_node_as_block(nir_cf_node_next(cur));
+                  nir_block *t1_last = nir_if_last_then_block(first);
+                  nir_block *e1_last = nir_if_last_else_block(first);
+                  nir_block *t2_last = nir_if_last_then_block(cand);
+                  nir_block *e2_last = nir_if_last_else_block(cand);
+
+                  struct saved_phi {
+                     nir_phi_instr *phi;
+                     nir_def *then_val;
+                     nir_def *else_val;
+                  };
+                  struct util_dynarray phis = UTIL_DYNARRAY_INIT;
+                  bool phis_ok = true;
+                  nir_foreach_phi(phi, after2) {
+                     nir_phi_src *ts = nir_phi_get_src_from_block(phi, t2_last);
+                     nir_phi_src *es = nir_phi_get_src_from_block(phi, e2_last);
+                     if (!ts || !es ||
+                         _mesa_set_search(mid_defs, ts->src.ssa) ||
+                         _mesa_set_search(mid_defs, es->src.ssa) ||
+                         volcanic_def_is_phi_in_block(ts->src.ssa, after1) ||
+                         volcanic_def_is_phi_in_block(es->src.ssa, after1)) {
+                        phis_ok = false;
+                        break;
+                     }
+                     struct saved_phi sp = {
+                        .phi = phi,
+                        .then_val = ts->src.ssa,
+                        .else_val = es->src.ssa,
+                     };
+                     util_dynarray_append(&phis, sp);
+                  }
+                  if (!phis_ok) {
+                     util_dynarray_fini(&phis);
+                     break;
+                  }
+
+                  nir_cf_list t_list, e_list;
+                  nir_cf_extract(&t_list, nir_before_cf_list(&cand->then_list),
+                                 nir_after_cf_list(&cand->then_list));
+                  nir_cf_extract(&e_list, nir_before_cf_list(&cand->else_list),
+                                 nir_after_cf_list(&cand->else_list));
+
+                  nir_cf_reinsert(&t_list, nir_after_block(t1_last));
+                  nir_cf_reinsert(&e_list, nir_after_block(e1_last));
+
+                  nir_block *new_t_last = nir_if_last_then_block(first);
+                  nir_block *new_e_last = nir_if_last_else_block(first);
+
+                  util_dynarray_foreach(&phis, struct saved_phi, sp) {
+                     nir_phi_instr *np = nir_phi_instr_create(nir);
+                     nir_def_init(&np->instr, &np->def,
+                                  sp->phi->def.num_components,
+                                  sp->phi->def.bit_size);
+                     nir_phi_instr_add_src(np, new_t_last, sp->then_val);
+                     nir_phi_instr_add_src(np, new_e_last, sp->else_val);
+                     nir_instr_insert(nir_before_block(after1), &np->instr);
+                     nir_def_rewrite_uses(&sp->phi->def, &np->def);
+                     nir_instr_remove(&sp->phi->instr);
+                  }
+                  util_dynarray_fini(&phis);
+
+                  nir_cf_node_remove(&cand->cf_node);
+                  local_prog = true;
+                  progress = true;
+                  break;
+               }
+               if (!volcanic_cf_list_is_pure_for_if_fuse(&cand->then_list) ||
+                   !volcanic_cf_list_is_pure_for_if_fuse(&cand->else_list))
+                  break;
+               nir_foreach_block_in_cf_node(b, cur) {
+                  nir_foreach_instr(instr, b)
+                     nir_foreach_def(instr, if_fuse_collect_def, mid_defs);
+               }
+            } else if (cur->type == nir_cf_node_block) {
+               nir_block *b = nir_cf_node_as_block(cur);
+               if (nir_block_ends_in_jump(b))
+                  break;
+               bool ok = true;
+               nir_foreach_instr(instr, b) {
+                  if (!volcanic_instr_is_pure_for_if_fuse(instr)) {
+                     ok = false;
+                     break;
+                  }
+                  nir_foreach_def(instr, if_fuse_collect_def, mid_defs);
+               }
+               if (!ok)
+                  break;
+            } else {
+               break;
+            }
+            cur = nir_cf_node_next(cur);
+         }
+         if (local_prog)
+            break;
+      }
+   } while (local_prog);
+
+   _mesa_set_destroy(mid_defs, NULL);
+   return progress;
+}
+
+static bool
+volcanic_fuse_same_cond_ifs(nir_shader *nir)
+{
+   bool progress = false;
+   nir_foreach_function_impl(impl, nir) {
+      if (volcanic_fuse_same_cond_ifs_in_list(nir, &impl->body)) {
+         nir_progress(true, impl, nir_metadata_none);
+         progress = true;
+      } else {
+         nir_no_progress(impl);
+      }
+   }
+   return progress;
+}
+
 static bool volcanic_unroll_fragment_ubo_loop(nir_shader *nir)
 {
    nir_function_impl *impl = nir_shader_get_entrypoint(nir);
@@ -1855,6 +2348,12 @@ void pco_preprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
             UINT32_MAX);
 
    NIR_PASS(_, nir, nir_lower_vars_to_ssa);
+   if (is_volcanic && !internal && nir->info.stage == MESA_SHADER_FRAGMENT) {
+      NIR_PASS(_, nir, nir_opt_cse);
+      NIR_PASS(_, nir, volcanic_fuse_same_cond_ifs);
+      NIR_PASS(_, nir, nir_opt_if, nir_opt_if_optimize_phi_true_false);
+      NIR_PASS(_, nir, nir_opt_cse);
+   }
 
    if (is_volcanic && !internal && nir->info.stage == MESA_SHADER_FRAGMENT)
       NIR_PASS(_, nir, pco_nir_opt_dead_quads);
@@ -2370,7 +2869,9 @@ static bool volcanic_used_in_block(nir_def *def, const nir_block *block)
 }
 
 static bool volcanic_merge_block_loads(nir_shader *nir, const pco_common_data *common,
-                                       bool local_only, bool *has_cross_block)
+                                       bool local_only, bool split_xblock,
+                                       bool *has_cross_block,
+                                       bool *has_mixed_cross_block)
 {
    bool progress = false;
    struct hash_table *lsb = _mesa_pointer_hash_table_create(NULL);
@@ -2389,10 +2890,10 @@ static bool volcanic_merge_block_loads(nir_shader *nir, const pco_common_data *c
             if (!volcanic_bounded_ubo(intr, common) && !volcanic_block_ssbo(intr, common))
                continue;
             const bool local_use =
-               (local_only || has_cross_block)
+               (local_only || split_xblock || has_cross_block || has_mixed_cross_block)
                   ? volcanic_used_in_block(&intr->def, block)
                   : true;
-            if (local_only && !local_use && !has_cross_block)
+            if (local_only && !local_use && !has_cross_block && !has_mixed_cross_block)
                continue;
 
             struct volcanic_dword_load load = {
@@ -2424,13 +2925,33 @@ static bool volcanic_merge_block_loads(nir_shader *nir, const pco_common_data *c
                      local_mask |= bit;
                }
             }
-            if (local_only && has_cross_block && all_mask != local_mask &&
-                !util_is_power_of_two_nonzero(all_mask))
-               *has_cross_block = true;
+            const unsigned xblock_mask = all_mask & ~local_mask;
+            bool disjoint_split = false;
+            if (local_mask && xblock_mask) {
+               const unsigned xblock_span =
+                  ((1u << util_last_bit(xblock_mask)) - 1u) &
+                  ~((1u << (ffs(xblock_mask) - 1)) - 1u);
+               const unsigned local_span =
+                  ((1u << util_last_bit(local_mask)) - 1u) &
+                  ~((1u << (ffs(local_mask) - 1)) - 1u);
+               disjoint_split = !(local_mask & xblock_span) &&
+                                !(xblock_mask & local_span);
+            }
+            if (local_only && all_mask != local_mask &&
+                !util_is_power_of_two_nonzero(all_mask)) {
+               if (has_cross_block)
+                  *has_cross_block = true;
+               if (has_mixed_cross_block && disjoint_split &&
+                   (!util_is_power_of_two_nonzero(xblock_mask) ||
+                    !util_is_power_of_two_nonzero(local_mask)))
+                  *has_mixed_cross_block = true;
+            }
 
             if (local_only && !first->local_use)
                continue;
-            const unsigned mask = local_only ? local_mask : all_mask;
+            unsigned mask = local_only ? local_mask : all_mask;
+            if (split_xblock && disjoint_split)
+               mask = first->local_use ? local_mask : xblock_mask;
             if (util_is_power_of_two_nonzero(mask))
                continue;
 
@@ -2452,7 +2973,7 @@ static bool volcanic_merge_block_loads(nir_shader *nir, const pco_common_data *c
             for (struct volcanic_dword_load *load = first; load < end; load++) {
                if (!load->intr || !volcanic_same_block(&ref, load))
                   continue;
-               if (local_only && !load->local_use)
+               if (!(mask & BITFIELD_BIT(load->dword)))
                   continue;
                nir_def_replace(&load->intr->def, nir_channel(&b, vec, load->dword - start));
                load->intr = NULL;
@@ -3873,7 +4394,7 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
          NIR_PASS(_, nir, nir_opt_constant_folding);
          NIR_PASS(_, nir, nir_lower_io_to_scalar, nir_var_mem_ubo, static_gfx_ubo, NULL);
          NIR_PASS(_, nir, nir_opt_cse);
-         NIR_PASS(_, nir, volcanic_merge_block_loads, &data->common, false, NULL);
+         NIR_PASS(_, nir, volcanic_merge_block_loads, &data->common, false, false, NULL, NULL);
          NIR_PASS(_, nir, nir_shader_intrinsics_pass,
                   lower_volcanic_bounded_ubo_load,
                   nir_metadata_control_flow, &data->common);
@@ -3902,11 +4423,17 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
             if (!volcanic_tight_ubo_budget(ctx, nir) &&
                 pco_nir_is_volcanic_multi_slot_barrier(ctx, nir, data)) {
                const bool local_only = !data->volcanic.merge_cross_block_loads;
+               const bool split_xblock = data->volcanic.split_cross_block_loads;
                bool has_cross_block = false;
+               bool has_mixed_cross_block = false;
                NIR_PASS(_, nir, volcanic_merge_block_loads, &data->common,
-                        local_only, local_only ? &has_cross_block : NULL);
+                        local_only, split_xblock,
+                        local_only ? &has_cross_block : NULL,
+                        local_only ? &has_mixed_cross_block : NULL);
                if (has_cross_block)
                   data->volcanic.has_cross_block_loads = true;
+               if (has_mixed_cross_block)
+                  data->volcanic.has_mixed_cross_block_loads = true;
             }
             NIR_PASS(_, nir, nir_shader_intrinsics_pass,
                      lower_volcanic_bounded_ubo_load,
@@ -3924,11 +4451,22 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
                   &data->common);
       }
 
+      struct volcanic_packed_io_ctx packed_io_ctx = {
+         .dwords_only = false,
+         .local_shmem = local_shmem,
+         .cap_shared_load_64 =
+            !local_shmem &&
+            (data->volcanic.shared_load_pairs ||
+             data->volcanic.stream_shared_loads ||
+             data->volcanic.schedule_for_pressure ||
+             volcanic_has_loop_shared_load(nir)),
+      };
       NIR_PASS(_, nir, nir_opt_load_store_vectorize,
                &(nir_load_store_vectorize_options){
                   .modes = nir_var_mem_shared | nir_var_mem_ssbo,
                   .callback = vectorize_volcanic_packed_io,
                   .robust_modes = robust_ssbos ? nir_var_mem_ssbo : 0,
+                  .cb_data = &packed_io_ctx,
                });
       NIR_PASS(_,
                nir,
@@ -4304,6 +4842,143 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
       puts("after pco_lower_nir:");
       nir_print_shader(nir, stdout);
    }
+}
+
+static bool
+fold_trivial_and_deriv_neg_cb(nir_builder *b, nir_instr *instr, UNUSED void *cb_data)
+{
+   if (instr->type == nir_instr_type_alu) {
+      nir_alu_instr *alu = nir_instr_as_alu(instr);
+      if (alu->def.num_components != 1U)
+         return false;
+
+      const unsigned bit_size = alu->def.bit_size;
+      const uint64_t all_ones =
+         bit_size == 64U ? ~0ULL : ((1ULL << bit_size) - 1ULL);
+
+      nir_def *repl = NULL;
+      switch (alu->op) {
+      case nir_op_bcsel:
+         if (nir_src_is_const(alu->src[0].src)) {
+            unsigned idx = nir_src_comp_as_bool(alu->src[0].src,
+                                                alu->src[0].swizzle[0])
+                              ? 1U
+                              : 2U;
+            b->cursor = nir_before_instr(instr);
+            repl = nir_mov_alu(b, alu->src[idx], 1U);
+         }
+         break;
+
+      case nir_op_iand:
+         for (unsigned i = 0; i < 2U; i++) {
+            if (!nir_src_is_const(alu->src[i].src))
+               continue;
+            uint64_t c = nir_src_comp_as_uint(alu->src[i].src,
+                                              alu->src[i].swizzle[0]);
+            if (c == 0U) {
+               b->cursor = nir_before_instr(instr);
+               repl = nir_imm_intN_t(b, 0, bit_size);
+               break;
+            }
+            if (c == all_ones) {
+               b->cursor = nir_before_instr(instr);
+               repl = nir_mov_alu(b, alu->src[1U - i], 1U);
+               break;
+            }
+         }
+         break;
+
+      case nir_op_ior:
+         for (unsigned i = 0; i < 2U; i++) {
+            if (!nir_src_is_const(alu->src[i].src))
+               continue;
+            uint64_t c = nir_src_comp_as_uint(alu->src[i].src,
+                                              alu->src[i].swizzle[0]);
+            if (c == 0U) {
+               b->cursor = nir_before_instr(instr);
+               repl = nir_mov_alu(b, alu->src[1U - i], 1U);
+               break;
+            }
+            if (c == all_ones) {
+               b->cursor = nir_before_instr(instr);
+               repl = nir_imm_intN_t(b, all_ones, bit_size);
+               break;
+            }
+         }
+         break;
+
+      case nir_op_ixor:
+         for (unsigned i = 0; i < 2U; i++) {
+            if (!nir_src_is_const(alu->src[i].src))
+               continue;
+            uint64_t c = nir_src_comp_as_uint(alu->src[i].src,
+                                              alu->src[i].swizzle[0]);
+            if (c == 0U) {
+               b->cursor = nir_before_instr(instr);
+               repl = nir_mov_alu(b, alu->src[1U - i], 1U);
+               break;
+            }
+         }
+         break;
+
+      default:
+         break;
+      }
+
+      if (!repl)
+         return false;
+
+      nir_def_rewrite_uses(&alu->def, repl);
+      nir_instr_remove(instr);
+      return true;
+   }
+
+   if (instr->type == nir_instr_type_intrinsic) {
+      nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
+      switch (intr->intrinsic) {
+      case nir_intrinsic_ddx:
+      case nir_intrinsic_ddx_coarse:
+      case nir_intrinsic_ddx_fine:
+      case nir_intrinsic_ddy:
+      case nir_intrinsic_ddy_coarse:
+      case nir_intrinsic_ddy_fine:
+         break;
+      default:
+         return false;
+      }
+
+      if (intr->def.num_components != 1U || intr->def.bit_size != 32U)
+         return false;
+
+      nir_instr *src_instr = nir_def_instr(intr->src[0].ssa);
+      if (src_instr->type != nir_instr_type_alu)
+         return false;
+
+      nir_alu_instr *src_alu = nir_instr_as_alu(src_instr);
+      if (src_alu->op != nir_op_fneg || src_alu->def.num_components != 1U ||
+          src_alu->def.bit_size != 32U)
+         return false;
+
+      b->cursor = nir_before_instr(instr);
+      nir_def *inner = nir_mov_alu(b, src_alu->src[0], 1U);
+      nir_src_rewrite(&intr->src[0], inner);
+
+      b->cursor = nir_after_instr(instr);
+      nir_def *neg = nir_fneg(b, &intr->def);
+      nir_def_rewrite_uses_after(&intr->def, neg);
+      return true;
+   }
+
+   return false;
+}
+
+bool
+pco_nir_fold_trivial_and_deriv_neg(nir_shader *nir)
+{
+   return nir_shader_instructions_pass(nir,
+                                       fold_trivial_and_deriv_neg_cb,
+                                       nir_metadata_control_flow,
+                                       NULL);
 }
 
 static bool
@@ -5277,7 +5952,1302 @@ static bool volcanic_tile_address(nir_instr *instr)
       return false;
 
    nir_op op = nir_instr_as_alu(instr)->op;
-   return op == nir_op_iadd || op == nir_op_imad || op == nir_op_uadd64_32;
+   return op == nir_op_iadd || op == nir_op_imad || op == nir_op_ishl ||
+          op == nir_op_uadd64_32;
+}
+
+static bool volcanic_is_push_const_pair(nir_scalar lo, nir_scalar hi)
+{
+   if (!nir_scalar_is_intrinsic(lo) || !nir_scalar_is_intrinsic(hi))
+      return false;
+   nir_intrinsic_instr *ilo = nir_scalar_as_intrinsic(lo);
+   nir_intrinsic_instr *ihi = nir_scalar_as_intrinsic(hi);
+   if (ilo->intrinsic != nir_intrinsic_load_push_constant ||
+       ihi->intrinsic != nir_intrinsic_load_push_constant ||
+       ilo->def.num_components != 1 || ihi->def.num_components != 1 ||
+       ilo->def.bit_size != 32 || ihi->def.bit_size != 32 ||
+       !nir_src_is_const(ilo->src[0]) || !nir_src_is_const(ihi->src[0]))
+      return false;
+   unsigned lo_off = nir_src_as_uint(ilo->src[0]);
+   unsigned hi_off = nir_src_as_uint(ihi->src[0]);
+   return (lo_off & 1U) == 0U && hi_off == lo_off + 1U;
+}
+
+/* Fold 64-bit buffer-device-address additions against an even-aligned push
+ * constant pointer pair into nir_op_uadd64_32 so the Volcanic backend can
+ * emit DMA(addr_base = SH, addr_off = off32) without 64-bit carry math.
+ */
+static bool fold_volcanic_bda_add64_32(nir_shader *nir)
+{
+   bool progress = false;
+
+   nir_foreach_function_impl(impl, nir) {
+      bool changed = false;
+      nir_builder b = nir_builder_create(impl);
+
+      nir_foreach_block(block, impl) {
+         nir_foreach_instr_safe(instr, block) {
+            if (instr->type != nir_instr_type_intrinsic)
+               continue;
+            nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
+            unsigned addr_src;
+            if (intr->intrinsic == nir_intrinsic_load_global_2x32)
+               addr_src = 0U;
+            else if (intr->intrinsic == nir_intrinsic_store_global_2x32)
+               addr_src = 1U;
+            else
+               continue;
+
+            nir_def *addr = intr->src[addr_src].ssa;
+            if (addr->bit_size != 32 || addr->num_components != 2 ||
+                !nir_def_is_alu(addr))
+               continue;
+
+            nir_scalar sum_lo = nir_scalar_resolved(addr, 0);
+            nir_scalar sum_hi = nir_scalar_resolved(addr, 1);
+            if (!nir_scalar_is_alu(sum_hi) ||
+                nir_scalar_alu_op(sum_hi) != nir_op_iadd)
+               continue;
+
+            nir_scalar hi0 = nir_scalar_chase_alu_src(sum_hi, 0);
+            nir_scalar hi1 = nir_scalar_chase_alu_src(sum_hi, 1);
+            nir_scalar base_hi, carry_s;
+            nir_scalar base_lo, off_s;
+            bool matched = false;
+
+            for (unsigned h = 0; h < 2 && !matched; h++) {
+               base_hi = h ? hi1 : hi0;
+               carry_s = h ? hi0 : hi1;
+               if (!nir_scalar_is_alu(carry_s))
+                  continue;
+
+               nir_op cop = nir_scalar_alu_op(carry_s);
+               if (cop == nir_op_uadd_with_carry_out &&
+                   nir_scalar_is_alu(sum_lo) &&
+                   nir_scalar_alu_op(sum_lo) == nir_op_uadd_with_carry_out &&
+                   sum_lo.def == carry_s.def &&
+                   sum_lo.comp == 0 && carry_s.comp == 1) {
+                  nir_scalar a0 = nir_scalar_chase_alu_src(sum_lo, 0);
+                  nir_scalar a1 = nir_scalar_chase_alu_src(sum_lo, 1);
+                  if (volcanic_is_push_const_pair(a0, base_hi)) {
+                     base_lo = a0;
+                     off_s = a1;
+                     matched = true;
+                  } else if (volcanic_is_push_const_pair(a1, base_hi)) {
+                     base_lo = a1;
+                     off_s = a0;
+                     matched = true;
+                  }
+               } else if (cop == nir_op_b2i32 &&
+                          nir_scalar_is_alu(sum_lo) &&
+                          nir_scalar_alu_op(sum_lo) == nir_op_iadd) {
+                  nir_scalar cmp = nir_scalar_chase_alu_src(carry_s, 0);
+                  if (!nir_scalar_is_alu(cmp) ||
+                      nir_scalar_alu_op(cmp) != nir_op_ult)
+                     continue;
+                  nir_scalar c0 = nir_scalar_chase_alu_src(cmp, 0);
+                  nir_scalar c1 = nir_scalar_chase_alu_src(cmp, 1);
+                  if (c0.def != sum_lo.def || c0.comp != sum_lo.comp)
+                     continue;
+                  nir_scalar a0 = nir_scalar_chase_alu_src(sum_lo, 0);
+                  nir_scalar a1 = nir_scalar_chase_alu_src(sum_lo, 1);
+                  bool cmp_matches = (c1.def == a0.def && c1.comp == a0.comp) ||
+                                     (c1.def == a1.def && c1.comp == a1.comp);
+                  if (!cmp_matches)
+                     continue;
+                  if (volcanic_is_push_const_pair(a0, base_hi)) {
+                     base_lo = a0;
+                     off_s = a1;
+                     matched = true;
+                  } else if (volcanic_is_push_const_pair(a1, base_hi)) {
+                     base_lo = a1;
+                     off_s = a0;
+                     matched = true;
+                  }
+               }
+            }
+
+            if (!matched || base_lo.def->bit_size != 32 ||
+                base_hi.def->bit_size != 32 || off_s.def->bit_size != 32)
+               continue;
+
+            b.cursor = nir_before_instr(instr);
+            nir_def *u64 = nir_uadd64_32(&b,
+                                         nir_mov_scalar(&b, base_lo),
+                                         nir_mov_scalar(&b, base_hi),
+                                         nir_mov_scalar(&b, off_s));
+            nir_src_rewrite(&intr->src[addr_src], u64);
+            changed = true;
+         }
+      }
+
+      progress |= nir_progress(changed, impl, nir_metadata_control_flow);
+   }
+
+   return progress;
+}
+
+static bool volcanic_is_readonly_vec_load(nir_instr *instr)
+{
+   if (!volcanic_tile_read(instr))
+      return false;
+   nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
+   return intr->def.bit_size == 32 && intr->def.num_components >= 2;
+}
+
+/* Sink reorderable read-only vector loads (and their single-use address ALU)
+ * to their first use in the block without crossing stores, atomics, barriers,
+ * or non-reorderable intrinsics.
+ */
+static bool volcanic_is_readonly_load_sink_barrier(nir_instr *instr)
+{
+   switch (instr->type) {
+   case nir_instr_type_alu:
+   case nir_instr_type_load_const:
+   case nir_instr_type_undef:
+      return false;
+   case nir_instr_type_intrinsic: {
+      nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
+      switch (intr->intrinsic) {
+      case nir_intrinsic_load_global_2x32:
+      case nir_intrinsic_load_ssbo:
+         return (nir_intrinsic_access(intr) & (ACCESS_VOLATILE | ACCESS_COHERENT)) != 0;
+      case nir_intrinsic_load_push_constant:
+      case nir_intrinsic_load_ubo:
+      case nir_intrinsic_load_local_invocation_id:
+      case nir_intrinsic_load_local_invocation_index:
+      case nir_intrinsic_load_workgroup_id:
+      case nir_intrinsic_load_num_workgroups:
+      case nir_intrinsic_load_workgroup_size:
+      case nir_intrinsic_load_global_invocation_id:
+      case nir_intrinsic_load_reg:
+      case nir_intrinsic_store_reg:
+         return false;
+      default:
+         return true;
+      }
+   }
+   default:
+      return true;
+   }
+}
+
+
+static unsigned volcanic_count_func_v16_loads(nir_function_impl *impl)
+{
+   unsigned n = 0;
+   nir_foreach_block(blk, impl) {
+      nir_foreach_instr(in, blk) {
+         if (volcanic_is_readonly_vec_load(in) &&
+             nir_instr_as_intrinsic(in)->def.num_components == 16U)
+            n++;
+      }
+   }
+   return n;
+}
+
+static bool volcanic_split_load_halves_sequential(nir_shader *nir)
+{
+   bool progress = false;
+   nir_foreach_function_impl(impl, nir) {
+      if (volcanic_count_func_v16_loads(impl) < 20U)
+         continue;
+      bool changed = false;
+      nir_foreach_block(block, impl) {
+         nir_intrinsic_instr *v16[32];
+         unsigned nv16 = 0;
+         nir_foreach_instr(instr, block) {
+            if (volcanic_is_readonly_vec_load(instr) &&
+                nir_instr_as_intrinsic(instr)->def.num_components == 16U) {
+               if (nv16 < ARRAY_SIZE(v16))
+                  v16[nv16++] = nir_instr_as_intrinsic(instr);
+            }
+         }
+         if (nv16 < 4U)
+            continue;
+
+         for (unsigned g = 0; g + 3U < nv16; g += 4U) {
+            nir_index_instrs(impl);
+            nir_instr *l0 = &v16[g]->instr;
+            nir_instr *l1 = &v16[g + 1U]->instr;
+            nir_instr *l2 = &v16[g + 2U]->instr;
+            nir_instr *l3 = &v16[g + 3U]->instr;
+
+            if (l0->index >= l1->index || l1->index >= l2->index || l2->index >= l3->index)
+               continue;
+
+            nir_instr *region_end = (g + 4U < nv16) ? &v16[g + 4U]->instr : NULL;
+
+            struct set *lo_set = _mesa_pointer_set_create(NULL);
+            struct set *hi_set = _mesa_pointer_set_create(NULL);
+            struct set *merge_set = _mesa_pointer_set_create(NULL);
+            struct set *written_regs = _mesa_pointer_set_create(NULL);
+            _mesa_set_add(lo_set, l0);
+            _mesa_set_add(lo_set, l1);
+            _mesa_set_add(hi_set, l2);
+            _mesa_set_add(hi_set, l3);
+
+            nir_instr *last_lohi = l3;
+            bool ok = true;
+            for (nir_instr *scan = nir_instr_next(l0); scan && scan != region_end; scan = nir_instr_next(scan)) {
+               if (scan == l1 || scan == l2 || scan == l3) continue;
+               if (volcanic_is_readonly_load_sink_barrier(scan)) {
+                  region_end = scan;
+                  break;
+               }
+               if (scan->type == nir_instr_type_intrinsic) {
+                  nir_intrinsic_instr *intr = nir_instr_as_intrinsic(scan);
+                  if (intr->intrinsic == nir_intrinsic_store_reg) {
+                     nir_instr *v = nir_def_instr(intr->src[0].ssa);
+                     if (_mesa_set_search(lo_set, v) ||
+                         _mesa_set_search(hi_set, v) ||
+                         _mesa_set_search(merge_set, v)) {
+                        _mesa_set_add(merge_set, scan);
+                        _mesa_set_add(written_regs, intr->src[1].ssa);
+                     }
+                  } else if (intr->intrinsic == nir_intrinsic_load_reg) {
+                     if (_mesa_set_search(written_regs, intr->src[0].ssa)) {
+                        region_end = scan;
+                        break;
+                     }
+                  }
+                  continue;
+               }
+               if (scan->type != nir_instr_type_alu) continue;
+               nir_alu_instr *alu = nir_instr_as_alu(scan);
+               unsigned nsrc = nir_op_infos[alu->op].num_inputs;
+               bool rl = false, rh = false, rm = false;
+               for (unsigned k = 0; k < nsrc; k++) {
+                  nir_instr *si = nir_def_instr(alu->src[k].src.ssa);
+                  if (_mesa_set_search(lo_set, si)) rl = true;
+                  if (_mesa_set_search(hi_set, si)) rh = true;
+                  if (_mesa_set_search(merge_set, si)) rm = true;
+               }
+               if (rm || (rl && rh)) {
+                  _mesa_set_add(merge_set, scan);
+               } else if (rl) {
+                  _mesa_set_add(lo_set, scan);
+                  last_lohi = scan;
+               } else if (rh) {
+                  _mesa_set_add(hi_set, scan);
+                  last_lohi = scan;
+               }
+            }
+
+            nir_instr *stop = nir_instr_next(last_lohi);
+            if (!stop || lo_set->entries < 20U || hi_set->entries < 20U) {
+               _mesa_set_destroy(written_regs, NULL);
+               _mesa_set_destroy(lo_set, NULL);
+               _mesa_set_destroy(hi_set, NULL);
+               _mesa_set_destroy(merge_set, NULL);
+               continue;
+            }
+
+            struct set *deps_lo = _mesa_pointer_set_create(NULL);
+            struct set *deps_hi = _mesa_pointer_set_create(NULL);
+
+            nir_instr *hld[2] = { l2, l3 };
+            for (int i = 0; i < 2; i++) {
+               nir_instr *ai = nir_def_instr(nir_instr_as_intrinsic(hld[i])->src[0].ssa);
+               if (ai->block == block && ai->index > l0->index && ai->index < stop->index &&
+                   !_mesa_set_search(lo_set, ai) && !_mesa_set_search(merge_set, ai)) {
+                  _mesa_set_add(deps_hi, ai);
+                  if (ai->type == nir_instr_type_alu) {
+                     nir_alu_instr *aa = nir_instr_as_alu(ai);
+                     for (unsigned k = 0; k < nir_op_infos[aa->op].num_inputs; k++) {
+                        nir_instr *di = nir_def_instr(aa->src[k].src.ssa);
+                        if (di->block == block && di->index > l0->index && di->index < stop->index &&
+                            !_mesa_set_search(lo_set, di) && !_mesa_set_search(merge_set, di))
+                           _mesa_set_add(deps_hi, di);
+                     }
+                  }
+               }
+            }
+
+            for (nir_instr *scan = l0; scan && scan != stop; scan = nir_instr_next(scan)) {
+               if (scan->type != nir_instr_type_alu) continue;
+               nir_alu_instr *alu = nir_instr_as_alu(scan);
+               if (alu->op != nir_op_unpack_unorm_4x8) continue;
+               bool ul = false, uh = false, uo = false;
+               nir_foreach_use_including_if(u, &alu->def) {
+                  if (nir_src_is_if(u)) { uo = true; break; }
+                  nir_instr *ui = nir_src_use_instr(u);
+                  if (_mesa_set_search(lo_set, ui)) ul = true;
+                  else if (_mesa_set_search(hi_set, ui)) uh = true;
+                  else uo = true;
+               }
+               if (!uo && ul && !uh) _mesa_set_add(deps_lo, scan);
+               else if (!uo && uh && !ul) _mesa_set_add(deps_hi, scan);
+            }
+
+            struct util_dynarray other_arr = UTIL_DYNARRAY_INIT;
+            struct util_dynarray lo_arr = UTIL_DYNARRAY_INIT;
+            struct util_dynarray hi_arr = UTIL_DYNARRAY_INIT;
+            struct util_dynarray merge_arr = UTIL_DYNARRAY_INIT;
+            struct set *deferred_writes = _mesa_pointer_set_create(NULL);
+
+            for (nir_instr *scan = l0; scan && scan != stop; scan = nir_instr_next(scan)) {
+               bool il = _mesa_set_search(lo_set, scan) || _mesa_set_search(deps_lo, scan);
+               bool ih = _mesa_set_search(hi_set, scan) || _mesa_set_search(deps_hi, scan);
+               bool im = _mesa_set_search(merge_set, scan) != NULL;
+               if ((il && ih) || ((il || ih) && im)) { ok = false; break; }
+               if (il) util_dynarray_append(&lo_arr, scan);
+               else if (ih) util_dynarray_append(&hi_arr, scan);
+               else if (im) {
+                  if (scan->type == nir_instr_type_intrinsic &&
+                      nir_instr_as_intrinsic(scan)->intrinsic == nir_intrinsic_store_reg)
+                     _mesa_set_add(deferred_writes, nir_instr_as_intrinsic(scan)->src[1].ssa);
+                  util_dynarray_append(&merge_arr, scan);
+               } else {
+                  if (scan->type == nir_instr_type_intrinsic) {
+                     nir_intrinsic_instr *intr = nir_instr_as_intrinsic(scan);
+                     if (intr->intrinsic == nir_intrinsic_load_reg &&
+                         _mesa_set_search(deferred_writes, intr->src[0].ssa)) {
+                        ok = false; break;
+                     }
+                     if (intr->intrinsic == nir_intrinsic_store_reg &&
+                         _mesa_set_search(deferred_writes, intr->src[1].ssa)) {
+                        ok = false; break;
+                     }
+                  }
+                  util_dynarray_append(&other_arr, scan);
+               }
+            }
+            _mesa_set_destroy(deferred_writes, NULL);
+
+            if (ok) {
+               struct set *placed = _mesa_pointer_set_create(NULL);
+               struct util_dynarray *order[4] = { &other_arr, &lo_arr, &hi_arr, &merge_arr };
+               for (int p = 0; p < 4 && ok; p++) {
+                  util_dynarray_foreach(order[p], nir_instr *, pi) {
+                     nir_instr *ins = *pi;
+                     if (ins->type == nir_instr_type_alu) {
+                        nir_alu_instr *a = nir_instr_as_alu(ins);
+                        for (unsigned k = 0; k < nir_op_infos[a->op].num_inputs; k++) {
+                           nir_instr *si = nir_def_instr(a->src[k].src.ssa);
+                           if (si->block == block && si->index >= l0->index && si->index < stop->index &&
+                               !_mesa_set_search(placed, si)) {
+                              ok = false; break;
+                           }
+                        }
+                     } else if (ins->type == nir_instr_type_intrinsic) {
+                        nir_intrinsic_instr *intr = nir_instr_as_intrinsic(ins);
+                        for (unsigned k = 0; k < nir_intrinsic_infos[intr->intrinsic].num_srcs; k++) {
+                           nir_instr *si = nir_def_instr(intr->src[k].ssa);
+                           if (si->block == block && si->index >= l0->index && si->index < stop->index &&
+                               !_mesa_set_search(placed, si)) {
+                              ok = false; break;
+                           }
+                        }
+                     }
+                     if (!ok) break;
+                     _mesa_set_add(placed, ins);
+                  }
+               }
+               _mesa_set_destroy(placed, NULL);
+            }
+
+            if (ok) {
+               util_dynarray_foreach(&lo_arr, nir_instr *, pi)
+                  nir_instr_move(nir_before_instr(stop), *pi);
+               util_dynarray_foreach(&hi_arr, nir_instr *, pi)
+                  nir_instr_move(nir_before_instr(stop), *pi);
+               util_dynarray_foreach(&merge_arr, nir_instr *, pi)
+                  nir_instr_move(nir_before_instr(stop), *pi);
+               changed = true;
+            }
+            util_dynarray_fini(&other_arr);
+            util_dynarray_fini(&lo_arr);
+            util_dynarray_fini(&hi_arr);
+            util_dynarray_fini(&merge_arr);
+            _mesa_set_destroy(deps_lo, NULL);
+            _mesa_set_destroy(deps_hi, NULL);
+            _mesa_set_destroy(written_regs, NULL);
+            _mesa_set_destroy(merge_set, NULL);
+            _mesa_set_destroy(hi_set, NULL);
+            _mesa_set_destroy(lo_set, NULL);
+         }
+      }
+      progress |= nir_progress(changed, impl, nir_metadata_control_flow);
+   }
+   return progress;
+}
+
+static bool sink_volcanic_readonly_loads(nir_shader *nir)
+{
+   bool progress = false;
+
+   nir_foreach_function_impl(impl, nir) {
+      bool changed = false;
+      nir_foreach_block(block, impl) {
+         unsigned vec_loads = 0;
+         nir_foreach_instr(instr, block) {
+            if (volcanic_is_readonly_vec_load(instr))
+               vec_loads++;
+         }
+         if (vec_loads < 8U)
+            continue;
+
+         nir_index_instrs(impl);
+         nir_instr *barrier = NULL;
+         nir_foreach_instr_reverse_safe(instr, block) {
+            nir_instr *first = NULL;
+            if (volcanic_tile_read(instr)) {
+               first = barrier;
+               nir_def *def = nir_instr_def(instr);
+               nir_foreach_use_including_if(use, def) {
+                  if (nir_src_is_if(use)) {
+                     first = NULL;
+                     break;
+                  }
+                  nir_instr *user = nir_src_use_instr(use);
+                  if (user->block == block && (!first || user->index < first->index))
+                     first = user;
+               }
+            } else if (volcanic_tile_address(instr)) {
+               nir_def *def = nir_instr_def(instr);
+               if (!list_is_singular(&def->uses))
+                  continue;
+               nir_src *use = list_first_entry(&def->uses, nir_src, use_link);
+               if (nir_src_is_if(use))
+                  continue;
+               nir_instr *user = nir_src_use_instr(use);
+               if (user->block == block &&
+                   (volcanic_tile_read(user) || volcanic_tile_address(user)))
+                  first = user;
+            } else if (volcanic_is_readonly_load_sink_barrier(instr)) {
+               barrier = instr;
+               continue;
+            } else {
+               continue;
+            }
+
+            if (!first || first == instr || first->index <= instr->index ||
+                first == nir_instr_next(instr))
+               continue;
+
+            /* Keep already-sunk loads/addresses ordered before their user. */
+            if (volcanic_tile_address(instr)) {
+               nir_instr_move(nir_before_instr(first), instr);
+               instr->index = first->index;
+               changed = true;
+            } else {
+               for (nir_instr *prev = nir_instr_prev(first);
+                    prev && prev->index == first->index;
+                    prev = nir_instr_prev(first))
+                  first = prev;
+               if (first != nir_instr_next(instr)) {
+                  nir_instr_move(nir_before_instr(first), instr);
+                  instr->index = first->index;
+                  changed = true;
+               }
+            }
+         }
+      }
+      progress |= nir_progress(changed, impl, nir_metadata_control_flow);
+   }
+
+   return progress;
+}
+
+static bool volcanic_bda_vec_offset(nir_instr *instr,
+                                    unsigned want_comps,
+                                    nir_scalar *pc_lo,
+                                    nir_scalar *pc_hi,
+                                    nir_scalar *base,
+                                    int32_t *disp)
+{
+   if (!volcanic_is_readonly_vec_load(instr))
+      return false;
+   nir_intrinsic_instr *load = nir_instr_as_intrinsic(instr);
+   if (load->intrinsic != nir_intrinsic_load_global_2x32 ||
+       load->def.num_components != want_comps ||
+       nir_intrinsic_align(load) < 16)
+      return false;
+
+   nir_scalar addr0 = nir_scalar_resolved(load->src[0].ssa, 0);
+   nir_scalar addr1 = nir_scalar_resolved(load->src[0].ssa, 1);
+   if (addr0.def != addr1.def || addr0.comp != 0 || addr1.comp != 1 ||
+       !nir_scalar_is_alu(addr0) || nir_scalar_alu_op(addr0) != nir_op_uadd64_32)
+      return false;
+
+   nir_scalar lo = nir_scalar_chase_alu_src(addr0, 0);
+   nir_scalar hi = nir_scalar_chase_alu_src(addr0, 1);
+   if (!volcanic_is_push_const_pair(lo, hi))
+      return false;
+
+   *pc_lo = lo;
+   *pc_hi = hi;
+   *base = nir_scalar_chase_alu_src(addr0, 2);
+   *disp = 0;
+   if (nir_scalar_is_alu(*base) && nir_scalar_alu_op(*base) == nir_op_iadd) {
+      for (unsigned i = 0; i < 2; i++) {
+         nir_scalar imm = nir_scalar_chase_alu_src(*base, i);
+         if (nir_scalar_is_const(imm)) {
+            *base = nir_scalar_chase_alu_src(*base, 1 - i);
+            *disp = (int32_t)nir_scalar_as_uint(imm);
+            break;
+         }
+      }
+   }
+   return true;
+}
+
+/* Coalesce contiguous push-constant BDA vec4 -> vec8 -> vec16 loads into
+ * wider bursts (cutting DMA packet count, address ALU, and cache lookups)
+ * without crossing memory barriers or non-reorderable ops.
+ */
+static bool coalesce_volcanic_bda_loads_width(nir_shader *nir,
+                                              unsigned src_comps,
+                                              unsigned min_loads)
+{
+   const unsigned dst_comps = src_comps * 2U;
+   const int64_t want_delta = (int64_t)src_comps * 4;
+   const unsigned low_mask = (1U << src_comps) - 1U;
+   const unsigned high_mask = low_mask << src_comps;
+   bool progress = false;
+
+   nir_foreach_function_impl(impl, nir) {
+      bool changed = false;
+      nir_builder b = nir_builder_create(impl);
+      nir_foreach_block(block, impl) {
+         unsigned vec_loads = 0;
+         nir_foreach_instr(instr, block) {
+            if (volcanic_is_readonly_vec_load(instr) &&
+                nir_instr_as_intrinsic(instr)->def.num_components == src_comps)
+               vec_loads++;
+         }
+         if (vec_loads < min_loads)
+            continue;
+
+         for (nir_instr *first = nir_block_first_instr(block); first;
+              first = nir_instr_next(first)) {
+            nir_scalar lo0, hi0, base0;
+            int32_t off0;
+            if (!volcanic_bda_vec_offset(first, src_comps, &lo0, &hi0, &base0, &off0))
+               continue;
+
+            nir_intrinsic_instr *l0 = nir_instr_as_intrinsic(first);
+            unsigned access = nir_intrinsic_access(l0);
+            nir_intrinsic_instr *l1 = NULL;
+            for (nir_instr *scan = nir_instr_next(first); scan;
+                 scan = nir_instr_next(scan)) {
+               if (volcanic_is_readonly_load_sink_barrier(scan))
+                  break;
+               nir_scalar lo1, hi1, base1;
+               int32_t off1;
+               if (!volcanic_bda_vec_offset(scan, src_comps, &lo1, &hi1, &base1, &off1))
+                  continue;
+               if (nir_intrinsic_access(nir_instr_as_intrinsic(scan)) != access ||
+                   !nir_scalar_equal(lo0, lo1) || !nir_scalar_equal(hi0, hi1) ||
+                   !nir_scalar_equal(base0, base1))
+                  continue;
+               if ((int64_t)off1 - (int64_t)off0 == want_delta) {
+                  l1 = nir_instr_as_intrinsic(scan);
+                  break;
+               }
+            }
+            if (!l1)
+               continue;
+
+            b.cursor = nir_before_instr(first);
+            nir_def *burst = nir_load_global_2x32(&b, dst_comps, 32, l0->src[0].ssa,
+               .access = access,
+               .align_mul = nir_intrinsic_align_mul(l0),
+               .align_offset = nir_intrinsic_align_offset(l0));
+            nir_def *c0 = nir_channels(&b, burst, low_mask);
+            nir_def *c1 = nir_channels(&b, burst, high_mask);
+            nir_def_replace(&l0->def, c0);
+            nir_def_replace(&l1->def, c1);
+            first = nir_def_instr(c1);
+            changed = true;
+         }
+      }
+      progress |= nir_progress(changed, impl, nir_metadata_control_flow);
+   }
+
+   return progress;
+}
+
+static bool coalesce_volcanic_bda_loads(nir_shader *nir)
+{
+   bool progress = coalesce_volcanic_bda_loads_width(nir, 4U, 8U);
+   progress |= coalesce_volcanic_bda_loads_width(nir, 8U, 4U);
+   return progress;
+}
+
+static bool volcanic_collect_load_addr_deps(nir_instr *instr,
+                                            nir_block *block,
+                                            unsigned anchor_idx,
+                                            nir_instr **deps,
+                                            unsigned *num_deps,
+                                            unsigned max_deps)
+{
+   unsigned num_srcs = 0;
+   nir_src *srcs[4] = { NULL };
+
+   if (instr->type == nir_instr_type_intrinsic) {
+      nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
+      const nir_intrinsic_info *info = &nir_intrinsic_infos[intr->intrinsic];
+      num_srcs = info->num_srcs;
+      if (num_srcs > ARRAY_SIZE(srcs))
+         return false;
+      for (unsigned i = 0; i < num_srcs; i++)
+         srcs[i] = &intr->src[i];
+   } else if (instr->type == nir_instr_type_alu) {
+      nir_alu_instr *alu = nir_instr_as_alu(instr);
+      num_srcs = nir_op_infos[alu->op].num_inputs;
+      if (num_srcs > ARRAY_SIZE(srcs))
+         return false;
+      for (unsigned i = 0; i < num_srcs; i++)
+         srcs[i] = &alu->src[i].src;
+   } else {
+      return false;
+   }
+
+   for (unsigned i = 0; i < num_srcs; i++) {
+      nir_instr *di = nir_def_instr(srcs[i]->ssa);
+      if (di->block != block || di->type == nir_instr_type_phi || di->index < anchor_idx)
+         continue;
+
+      bool seen = false;
+      for (unsigned k = 0; k < *num_deps; k++) {
+         if (deps[k] == di) {
+            seen = true;
+            break;
+         }
+      }
+      if (seen)
+         continue;
+
+      bool movable_const = di->type == nir_instr_type_load_const ||
+                           di->type == nir_instr_type_undef;
+      bool movable_pc = di->type == nir_instr_type_intrinsic &&
+                        (nir_instr_as_intrinsic(di)->intrinsic ==
+                            nir_intrinsic_load_push_constant ||
+                         nir_instr_as_intrinsic(di)->intrinsic ==
+                            nir_intrinsic_load_local_invocation_id ||
+                         nir_instr_as_intrinsic(di)->intrinsic ==
+                            nir_intrinsic_load_local_invocation_index ||
+                         nir_instr_as_intrinsic(di)->intrinsic ==
+                            nir_intrinsic_load_workgroup_id ||
+                         nir_instr_as_intrinsic(di)->intrinsic ==
+                            nir_intrinsic_load_global_invocation_id);
+      bool movable_addr = volcanic_tile_address(di);
+      if (!movable_const && !movable_pc && !movable_addr)
+         return false;
+
+      if (movable_addr &&
+          !volcanic_collect_load_addr_deps(di, block, anchor_idx,
+                                           deps, num_deps, max_deps))
+         return false;
+
+      if (*num_deps >= max_deps)
+         return false;
+      deps[(*num_deps)++] = di;
+   }
+
+   return true;
+}
+
+/* Group consecutive reorderable read-only vector loads into bounded chunks
+ * (up to 4 loads / 16 dwords) with their address ALU hoisted strictly ahead
+ * of the chunk so the Volcanic backend can issue them back-to-back under a
+ * single D0 deschedule without W0/W1 ping-pong clobbering ld_batch.
+ */
+static bool batch_volcanic_readonly_loads(nir_shader *nir)
+{
+   enum {
+      MAX_BATCH_LOADS = 6U,
+      MAX_BATCH_DWORDS = 72U,
+      MAX_BATCH_DEPS = 32U,
+   };
+   bool progress = false;
+
+   nir_foreach_function_impl(impl, nir) {
+      bool changed = false;
+      nir_foreach_block(block, impl) {
+         unsigned vec_loads = 0;
+         unsigned nv16_blk = 0;
+         nir_foreach_instr(instr, block) {
+            if (volcanic_is_readonly_vec_load(instr)) {
+               vec_loads++;
+               if (nir_instr_as_intrinsic(instr)->def.num_components == 16U)
+                  nv16_blk++;
+            }
+         }
+         if (vec_loads < 4U)
+            continue;
+         /* High-pressure tiled blocks keep disjoint halves sequential at b128
+          * to avoid exceeding the 128-temp occupancy tier while preserving b256
+          * batching on smaller kernels.
+          */
+         const unsigned max_batch_dwords =
+            (volcanic_count_func_v16_loads(impl) >= 20U) ? 32U : MAX_BATCH_DWORDS;
+
+         nir_index_instrs(impl);
+         nir_instr *loads[MAX_BATCH_LOADS];
+         nir_instr *deps[MAX_BATCH_DEPS];
+         unsigned num_loads = 0;
+         unsigned num_dwords = 0;
+         unsigned num_deps = 0;
+         unsigned anchor_idx = 0;
+
+         nir_instr *instr = nir_block_first_instr(block);
+         while (instr) {
+            nir_instr *next = nir_instr_next(instr);
+            if (volcanic_is_readonly_load_sink_barrier(instr)) {
+               if (num_loads >= 2U) {
+                  for (unsigned k = 0; k < num_deps; k++)
+                     nir_instr_move(nir_before_instr(loads[0]), deps[k]);
+                  for (unsigned k = 1; k < num_loads; k++)
+                     nir_instr_move(nir_after_instr(loads[k - 1]), loads[k]);
+                  changed = true;
+                  nir_index_instrs(impl);
+               }
+               num_loads = 0;
+               num_dwords = 0;
+               num_deps = 0;
+               instr = next;
+               continue;
+            }
+
+            if (!volcanic_is_readonly_vec_load(instr)) {
+               instr = next;
+               continue;
+            }
+
+            nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
+            unsigned comps = intr->def.num_components;
+            if (num_loads == 0) {
+               loads[0] = instr;
+               num_loads = 1;
+               num_dwords = comps;
+               num_deps = 0;
+               anchor_idx = instr->index;
+               instr = next;
+               continue;
+            }
+
+            unsigned saved_deps = num_deps;
+            bool fits = num_loads < MAX_BATCH_LOADS &&
+                        num_dwords + comps <= max_batch_dwords &&
+                        volcanic_collect_load_addr_deps(instr, block, anchor_idx,
+                                                        deps, &num_deps,
+                                                        MAX_BATCH_DEPS);
+            if (fits) {
+               loads[num_loads++] = instr;
+               num_dwords += comps;
+               instr = next;
+               continue;
+            }
+
+            num_deps = saved_deps;
+            if (num_loads >= 2U) {
+               for (unsigned k = 0; k < num_deps; k++)
+                  nir_instr_move(nir_before_instr(loads[0]), deps[k]);
+               for (unsigned k = 1; k < num_loads; k++)
+                  nir_instr_move(nir_after_instr(loads[k - 1]), loads[k]);
+               changed = true;
+               nir_index_instrs(impl);
+            }
+            loads[0] = instr;
+            num_loads = 1;
+            num_dwords = comps;
+            num_deps = 0;
+            anchor_idx = instr->index;
+            instr = next;
+         }
+
+         if (num_loads >= 2U) {
+            for (unsigned k = 0; k < num_deps; k++)
+               nir_instr_move(nir_before_instr(loads[0]), deps[k]);
+            for (unsigned k = 1; k < num_loads; k++)
+               nir_instr_move(nir_after_instr(loads[k - 1]), loads[k]);
+            changed = true;
+         }
+      }
+      progress |= nir_progress(changed, impl, nir_metadata_control_flow);
+   }
+
+   return progress;
+}
+
+/* After batching read-only vector loads, sink multi-component unorm unpacks
+ * (and their single-use mask/shift feeding ALU) to first use in the same
+ * block so 4-wide unpack results are not kept live across DMA batches.
+ */
+static bool volcanic_is_unpack_sink_alu(nir_instr *instr)
+{
+   if (instr->type != nir_instr_type_alu)
+      return false;
+   nir_op op = nir_instr_as_alu(instr)->op;
+   return op == nir_op_iand || op == nir_op_ushr || op == nir_op_ishl ||
+          op == nir_op_unpack_unorm_4x8;
+}
+
+/* Hoist the first batched read-only DMA chunk (plus its pure address deps)
+ * to the start of its block when doing so skips >= 8 independent ALU
+ * instructions (and zero barriers), allowing the encoder to defer the D0
+ * wait past that ALU so it overlaps with the DRAM round trip.
+ */
+static bool volcanic_block_has_store_reg(nir_block *block, nir_def *reg,
+                                         unsigned start_idx, unsigned end_idx)
+{
+   nir_foreach_instr(instr, block) {
+      if (instr->index < start_idx)
+         continue;
+      if (instr->index >= end_idx)
+         break;
+      if (instr->type == nir_instr_type_intrinsic) {
+         nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
+         if (intr->intrinsic == nir_intrinsic_store_reg &&
+             intr->src[1].ssa == reg)
+            return true;
+      }
+   }
+   return false;
+}
+
+static bool volcanic_collect_load_addr_deps_hoist(nir_instr *instr,
+                                                  nir_block *block,
+                                                  unsigned anchor_idx,
+                                                  unsigned end_idx,
+                                                  nir_instr **deps,
+                                                  unsigned *num_deps,
+                                                  unsigned max_deps)
+{
+   unsigned num_srcs = 0;
+   nir_src *srcs[4] = { NULL };
+
+   if (instr->type == nir_instr_type_intrinsic) {
+      nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
+      const nir_intrinsic_info *info = &nir_intrinsic_infos[intr->intrinsic];
+      num_srcs = info->num_srcs;
+      if (num_srcs > ARRAY_SIZE(srcs))
+         return false;
+      for (unsigned i = 0; i < num_srcs; i++)
+         srcs[i] = &intr->src[i];
+   } else if (instr->type == nir_instr_type_alu) {
+      nir_alu_instr *alu = nir_instr_as_alu(instr);
+      num_srcs = nir_op_infos[alu->op].num_inputs;
+      if (num_srcs > ARRAY_SIZE(srcs))
+         return false;
+      for (unsigned i = 0; i < num_srcs; i++)
+         srcs[i] = &alu->src[i].src;
+   } else {
+      return false;
+   }
+
+   for (unsigned i = 0; i < num_srcs; i++) {
+      nir_instr *di = nir_def_instr(srcs[i]->ssa);
+      if (di->block != block || di->type == nir_instr_type_phi ||
+          di->index < anchor_idx)
+         continue;
+
+      bool seen = false;
+      for (unsigned k = 0; k < *num_deps; k++) {
+         if (deps[k] == di) {
+            seen = true;
+            break;
+         }
+      }
+      if (seen)
+         continue;
+
+      bool movable_const = di->type == nir_instr_type_load_const ||
+                           di->type == nir_instr_type_undef;
+      bool movable_reg = di->type == nir_instr_type_intrinsic &&
+                         nir_instr_as_intrinsic(di)->intrinsic ==
+                            nir_intrinsic_load_reg &&
+                         !volcanic_block_has_store_reg(block,
+                            nir_instr_as_intrinsic(di)->src[0].ssa,
+                            anchor_idx, di->index);
+      bool movable_pc = di->type == nir_instr_type_intrinsic &&
+                        (nir_instr_as_intrinsic(di)->intrinsic ==
+                            nir_intrinsic_load_push_constant ||
+                         nir_instr_as_intrinsic(di)->intrinsic ==
+                            nir_intrinsic_load_local_invocation_id ||
+                         nir_instr_as_intrinsic(di)->intrinsic ==
+                            nir_intrinsic_load_local_invocation_index ||
+                         nir_instr_as_intrinsic(di)->intrinsic ==
+                            nir_intrinsic_load_workgroup_id ||
+                         nir_instr_as_intrinsic(di)->intrinsic ==
+                            nir_intrinsic_load_global_invocation_id);
+      bool movable_addr = volcanic_tile_address(di);
+      if (!movable_const && !movable_reg && !movable_pc && !movable_addr)
+         return false;
+
+      if (movable_addr &&
+          !volcanic_collect_load_addr_deps_hoist(di, block, anchor_idx, end_idx,
+                                                 deps, num_deps, max_deps))
+         return false;
+
+      if (*num_deps >= max_deps)
+         return false;
+      deps[(*num_deps)++] = di;
+   }
+
+   return true;
+}
+
+static bool hoist_volcanic_first_dma_batch(nir_shader *nir)
+{
+   enum { MAX_HOIST_LOADS = 6U, MAX_HOIST_DEPS = 96U };
+   bool progress = false;
+
+   nir_foreach_function_impl(impl, nir) {
+      bool changed = false;
+      nir_foreach_block(block, impl) {
+         nir_index_instrs(impl);
+         nir_instr *loads[MAX_HOIST_LOADS];
+         unsigned num_loads = 0;
+         unsigned alu_before = 0;
+         bool hit_barrier = false;
+
+         nir_instr *anchor = NULL;
+         nir_foreach_instr(instr, block) {
+            if (instr->type == nir_instr_type_phi)
+               continue;
+            if (!anchor)
+               anchor = instr;
+            if (volcanic_is_readonly_vec_load(instr)) {
+               loads[num_loads++] = instr;
+               nir_instr *scan = nir_instr_next(instr);
+               while (scan && num_loads < MAX_HOIST_LOADS &&
+                      volcanic_is_readonly_vec_load(scan)) {
+                  loads[num_loads++] = scan;
+                  scan = nir_instr_next(scan);
+               }
+               break;
+            }
+            if (volcanic_is_readonly_load_sink_barrier(instr)) {
+               hit_barrier = true;
+               break;
+            }
+            if (instr->type == nir_instr_type_alu)
+               alu_before++;
+         }
+
+         if (!anchor || hit_barrier || num_loads < 2U || alu_before < 8U)
+            continue;
+
+         nir_instr *deps[MAX_HOIST_DEPS];
+         unsigned num_deps = 0;
+         bool ok = true;
+         for (unsigned k = 0; k < num_loads; k++) {
+            if (!volcanic_collect_load_addr_deps_hoist(loads[k], block,
+                                                       anchor->index,
+                                                       loads[k]->index,
+                                                       deps, &num_deps,
+                                                       MAX_HOIST_DEPS)) {
+               ok = false;
+               break;
+            }
+         }
+         if (!ok)
+            continue;
+
+         /* Move deps strictly after phis in ascending original order so no
+          * dep can ever be placed ahead of its own input (including anchor).
+          */
+         for (unsigned i = 0; i < num_deps; i++) {
+            for (unsigned j = i + 1; j < num_deps; j++) {
+               if (deps[j]->index < deps[i]->index) {
+                  nir_instr *tmp = deps[i];
+                  deps[i] = deps[j];
+                  deps[j] = tmp;
+               }
+            }
+         }
+         /* Ensure every dep actually exists before moving; place at
+          * block-after-phis via a stable advancing cursor.
+          */
+         nir_instr *last_placed = NULL;
+         nir_foreach_instr(it, block) {
+            if (it->type == nir_instr_type_phi)
+               last_placed = it;
+            else
+               break;
+         }
+         for (unsigned k = 0; k < num_deps; k++) {
+            nir_cursor c = last_placed ? nir_after_instr(last_placed)
+                                       : nir_before_block(block);
+            if (deps[k] != last_placed)
+               nir_instr_move(c, deps[k]);
+            last_placed = deps[k];
+         }
+         for (unsigned k = 0; k < num_loads; k++) {
+            nir_cursor c = last_placed ? nir_after_instr(last_placed)
+                                       : nir_before_block(block);
+            nir_instr_move(c, loads[k]);
+            last_placed = loads[k];
+         }
+         changed = true;
+      }
+      progress |= nir_progress(changed, impl, nir_metadata_control_flow);
+   }
+
+   return progress;
+}
+
+static bool sink_volcanic_unpack_to_use(nir_shader *nir, bool sink_tight)
+{
+   bool progress = false;
+
+   nir_foreach_function_impl(impl, nir) {
+      bool changed = false;
+      nir_foreach_block(block, impl) {
+         unsigned vec_loads = 0;
+         nir_foreach_instr(instr, block) {
+            if (volcanic_is_readonly_vec_load(instr))
+               vec_loads++;
+         }
+         if (vec_loads < 4U)
+            continue;
+
+         nir_index_instrs(impl);
+         nir_instr *barrier = NULL;
+         nir_foreach_instr_reverse_safe(instr, block) {
+            if (volcanic_is_readonly_load_sink_barrier(instr)) {
+               barrier = instr;
+               continue;
+            }
+            if (!volcanic_is_unpack_sink_alu(instr))
+               continue;
+            nir_alu_instr *alu = nir_instr_as_alu(instr);
+            bool is_root = alu->op == nir_op_unpack_unorm_4x8;
+            if (!is_root && !list_is_singular(&alu->def.uses))
+               continue;
+
+            nir_instr *first = barrier;
+            nir_foreach_use_including_if(use, &alu->def) {
+               if (nir_src_is_if(use)) {
+                  first = NULL;
+                  break;
+               }
+               nir_instr *user = nir_src_use_instr(use);
+               if (user->block == block && (!first || user->index < first->index))
+                  first = user;
+            }
+            if (!first || first == instr || first->index <= instr->index ||
+                first == nir_instr_next(instr))
+               continue;
+
+            if (!is_root) {
+               if (!volcanic_is_unpack_sink_alu(first))
+                  continue;
+            } else if (!sink_tight) {
+               bool crosses_load = false;
+               for (nir_instr *scan = nir_instr_next(instr);
+                    scan && scan != first; scan = nir_instr_next(scan)) {
+                  if (volcanic_is_readonly_vec_load(scan)) {
+                     crosses_load = true;
+                     break;
+                  }
+               }
+               if (!crosses_load)
+                  continue;
+            }
+
+            nir_instr_move(nir_before_instr(first), instr);
+            instr->index = first->index;
+            changed = true;
+         }
+      }
+      progress |= nir_progress(changed, impl, nir_metadata_control_flow);
+   }
+
+   return progress;
+}
+
+/* When a Volcanic compute block defines many unpack_unorm_4x8 results that
+ * stay live across subsequent blocks (e.g. a peeled token tile keeping 64
+ * unpacked weight floats live instead of packed uints), clone only the
+ * unpack_unorm_4x8 instruction into each consuming block so its masked/shifted
+ * operand stays hoisted once in the producer block instead of repeating bit
+ * ops in every consumer.
+ */
+static nir_def *volcanic_clone_unpack_to_block(nir_builder *b,
+                                               nir_alu_instr *alu)
+{
+   nir_alu_instr *clone = nir_alu_instr_create(b->shader, alu->op);
+   nir_def_init(&clone->instr, &clone->def, alu->def.num_components,
+                alu->def.bit_size);
+   unsigned nsrc = nir_op_infos[alu->op].num_inputs;
+   for (unsigned i = 0; i < nsrc; i++) {
+      clone->src[i].src = nir_src_for_ssa(alu->src[i].src.ssa);
+      for (unsigned c = 0; c < nir_ssa_alu_instr_src_components(clone, i); c++)
+         clone->src[i].swizzle[c] = alu->src[i].swizzle[c];
+   }
+   nir_builder_instr_insert(b, &clone->instr);
+   return &clone->def;
+}
+
+static bool remat_volcanic_cross_block_unpacks(nir_shader *nir)
+{
+   bool progress = false;
+
+   nir_foreach_function_impl(impl, nir) {
+      unsigned cross_unpacks = 0;
+      nir_foreach_block(block, impl) {
+         nir_foreach_instr(instr, block) {
+            if (instr->type != nir_instr_type_alu ||
+                nir_instr_as_alu(instr)->op != nir_op_unpack_unorm_4x8)
+               continue;
+            nir_alu_instr *alu = nir_instr_as_alu(instr);
+            bool cross = false;
+            nir_foreach_use_including_if(use, &alu->def) {
+               if (!nir_src_is_if(use) && nir_src_use_instr(use)->block != block) {
+                  cross = true;
+                  break;
+               }
+            }
+            if (cross)
+               cross_unpacks++;
+         }
+      }
+      if (cross_unpacks < 8U)
+         continue;
+
+      bool changed = false;
+      nir_builder b = nir_builder_create(impl);
+      nir_index_blocks(impl);
+      nir_index_instrs(impl);
+
+      nir_foreach_block(block, impl) {
+         nir_foreach_instr_safe(instr, block) {
+            if (instr->type != nir_instr_type_alu ||
+                nir_instr_as_alu(instr)->op != nir_op_unpack_unorm_4x8)
+               continue;
+            nir_alu_instr *alu = nir_instr_as_alu(instr);
+
+            struct hash_table *per_block =
+               _mesa_pointer_hash_table_create(NULL);
+            nir_foreach_use_safe(use, &alu->def) {
+               nir_instr *user = nir_src_use_instr(use);
+               if (user->block == block)
+                  continue;
+
+               struct hash_entry *he =
+                  _mesa_hash_table_search(per_block, user->block);
+               nir_def *repl = he ? he->data : NULL;
+               if (!repl) {
+                  nir_instr *first = user;
+                  nir_foreach_use(u2, &alu->def) {
+                     nir_instr *ui = nir_src_use_instr(u2);
+                     if (ui->block == user->block && ui->index < first->index)
+                        first = ui;
+                  }
+                  b.cursor = nir_before_instr(first);
+                  repl = volcanic_clone_unpack_to_block(&b, alu);
+                  _mesa_hash_table_insert(per_block, user->block, repl);
+               }
+               nir_src_rewrite(use, repl);
+               changed = true;
+            }
+            _mesa_hash_table_destroy(per_block, NULL);
+         }
+      }
+      progress |= nir_progress(changed, impl, nir_metadata_control_flow);
+   }
+
+   return progress;
+}
+
+/* Move pure binary fadd reduction nodes immediately after their operands'
+ * latest definition or non-fadd use in the same block. Preserves exact
+ * IEEE-754 operand order while allowing vector loads to die before the rest
+ * of the block executes.
+ */
+static bool pull_up_volcanic_fadd_trees(nir_shader *nir)
+{
+   bool progress = false;
+
+   nir_foreach_function_impl(impl, nir) {
+      bool changed = false;
+      nir_foreach_block(block, impl) {
+         unsigned vec_loads = 0;
+         nir_foreach_instr(instr, block) {
+            if (volcanic_is_readonly_vec_load(instr))
+               vec_loads++;
+         }
+         if (vec_loads < 8U)
+            continue;
+
+         for (unsigned iter = 0; iter < 128U; iter++) {
+            bool iter_changed = false;
+            nir_index_instrs(impl);
+            nir_foreach_instr_safe(instr, block) {
+               if (instr->type != nir_instr_type_alu)
+                  continue;
+               nir_alu_instr *alu = nir_instr_as_alu(instr);
+               if (alu->op != nir_op_fadd || alu->def.bit_size != 32 ||
+                   alu->def.num_components != 1)
+                  continue;
+
+               nir_instr *anchor = NULL;
+               bool eligible = false;
+               for (unsigned s = 0; s < 2; s++) {
+                  nir_def *d = alu->src[s].src.ssa;
+                  nir_instr *di = nir_def_instr(d);
+                  if (di->block != block)
+                     continue;
+                  if (volcanic_is_readonly_vec_load(di) ||
+                      (di->type == nir_instr_type_alu &&
+                       nir_instr_as_alu(di)->op == nir_op_fadd))
+                     eligible = true;
+                  if (!anchor || di->index > anchor->index)
+                     anchor = di;
+                  nir_foreach_use_including_if(use, d) {
+                     if (nir_src_is_if(use))
+                        continue;
+                     nir_instr *user = nir_src_use_instr(use);
+                     if (user->block != block || user->index >= instr->index)
+                        continue;
+                     if (user->type == nir_instr_type_alu &&
+                         nir_instr_as_alu(user)->op == nir_op_fadd)
+                        continue;
+                     if (!anchor || user->index > anchor->index)
+                        anchor = user;
+                  }
+               }
+               if (!eligible || !anchor || anchor->index >= instr->index)
+                  continue;
+
+               nir_instr *next_after = nir_instr_next(anchor);
+               if (!next_after || next_after == instr)
+                  continue;
+               bool non_fadd_between = false;
+               bool barrier_between = false;
+               for (nir_instr *scan = next_after; scan && scan != instr;
+                    scan = nir_instr_next(scan)) {
+                  if (volcanic_is_readonly_load_sink_barrier(scan)) {
+                     barrier_between = true;
+                     break;
+                  }
+                  if (scan->type != nir_instr_type_alu ||
+                      nir_instr_as_alu(scan)->op != nir_op_fadd) {
+                     non_fadd_between = true;
+                  }
+               }
+               if (barrier_between || !non_fadd_between)
+                  continue;
+               nir_instr_move(nir_after_instr(anchor), instr);
+               iter_changed = true;
+               break;
+            }
+            if (!iter_changed)
+               break;
+            changed = true;
+         }
+         if (changed)
+            nir_progress(true, impl, nir_metadata_control_flow);
+      }
+      progress |= changed;
+   }
+
+   return progress;
 }
 
 /* Delay tile reads to their first use without crossing stores or barriers.
@@ -7676,6 +9646,488 @@ static bool sink_sample_coords(UNUSED nir_builder *b, nir_intrinsic_instr *intr,
           sink_sample_src(intr->src[0].ssa, &intr->instr, 4);
 }
 
+static bool pco_blk_instr_blocks_load_hoist(const nir_instr *instr)
+{
+   switch (instr->type) {
+   case nir_instr_type_call:
+      return true;
+   case nir_instr_type_intrinsic: {
+      const nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
+      switch (intr->intrinsic) {
+      case nir_intrinsic_load_ssbo_block_pco:
+      case nir_intrinsic_load_ssbo_bounded_pco:
+      case nir_intrinsic_load_ubo:
+      case nir_intrinsic_load_ssbo:
+      case nir_intrinsic_get_ubo_size:
+      case nir_intrinsic_get_ssbo_size:
+      case nir_intrinsic_load_input:
+      case nir_intrinsic_load_interpolated_input:
+      case nir_intrinsic_load_barycentric_pixel:
+      case nir_intrinsic_load_barycentric_centroid:
+      case nir_intrinsic_load_barycentric_sample:
+      case nir_intrinsic_load_barycentric_at_offset:
+      case nir_intrinsic_load_barycentric_at_sample:
+      case nir_intrinsic_load_frag_coord:
+      case nir_intrinsic_load_front_face:
+      case nir_intrinsic_load_push_constant:
+      case nir_intrinsic_load_vulkan_descriptor:
+      case nir_intrinsic_load_global_invocation_id:
+      case nir_intrinsic_load_local_invocation_id:
+      case nir_intrinsic_load_local_invocation_index:
+      case nir_intrinsic_load_workgroup_id:
+      case nir_intrinsic_load_num_workgroups:
+      case nir_intrinsic_load_subgroup_invocation:
+      case nir_intrinsic_load_instance_id:
+      case nir_intrinsic_load_vertex_id:
+      case nir_intrinsic_load_sample_id:
+      case nir_intrinsic_load_sample_pos:
+      case nir_intrinsic_load_sample_mask_in:
+      case nir_intrinsic_load_helper_invocation:
+      case nir_intrinsic_load_layer_id:
+      case nir_intrinsic_load_primitive_id:
+      case nir_intrinsic_is_helper_invocation:
+         return false;
+      default:
+         return true;
+      }
+   }
+   case nir_instr_type_alu:
+   case nir_instr_type_load_const:
+   case nir_instr_type_undef:
+   case nir_instr_type_tex:
+   case nir_instr_type_phi:
+      return false;
+   default:
+      return true;
+   }
+}
+
+static bool pco_is_hoistable_pco_load(const nir_instr *instr)
+{
+   if (instr->type != nir_instr_type_intrinsic)
+      return false;
+   const nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
+   if (intr->intrinsic != nir_intrinsic_load_ssbo_block_pco &&
+       intr->intrinsic != nir_intrinsic_load_ssbo_bounded_pco)
+      return false;
+   const unsigned access = nir_intrinsic_access(intr);
+   if (access & (ACCESS_COHERENT | ACCESS_VOLATILE))
+      return false;
+   return true;
+}
+
+static bool pco_load_srcs_match_for_hoist(const nir_intrinsic_instr *a,
+                                          const nir_intrinsic_instr *b,
+                                          nir_block *prev_blk)
+{
+   if (a->intrinsic != b->intrinsic ||
+       a->def.num_components != b->def.num_components ||
+       a->def.bit_size != b->def.bit_size ||
+       nir_intrinsic_access(a) != nir_intrinsic_access(b))
+      return false;
+   const unsigned n = nir_intrinsic_infos[a->intrinsic].num_srcs;
+   for (unsigned i = 0; i < n; i++) {
+      const nir_def *sa = a->src[i].ssa;
+      const nir_def *sb = b->src[i].ssa;
+      if (sa->bit_size != sb->bit_size ||
+          sa->num_components != sb->num_components)
+         return false;
+      const nir_instr *ia = nir_def_instr(sa);
+      const nir_instr *ib = nir_def_instr(sb);
+      if (ia->type == nir_instr_type_load_const &&
+          ib->type == nir_instr_type_load_const) {
+         const nir_load_const_instr *ca = nir_instr_as_load_const(ia);
+         const nir_load_const_instr *cb = nir_instr_as_load_const(ib);
+         if (memcmp(ca->value, cb->value,
+                    sa->num_components * sizeof(nir_const_value)) != 0)
+            return false;
+      } else if (sa == sb && nir_block_dominates(ia->block, prev_blk)) {
+         continue;
+      } else {
+         return false;
+      }
+   }
+   return true;
+}
+
+static bool pco_hoist_if_else_loads_list(nir_shader *nir, struct exec_list *cf_list)
+{
+   bool progress = false;
+   foreach_list_typed (nir_cf_node, node, node, cf_list) {
+      if (node->type == nir_cf_node_loop) {
+         nir_loop *loop = nir_cf_node_as_loop(node);
+         progress |= pco_hoist_if_else_loads_list(nir, &loop->body);
+         if (nir_loop_has_continue_construct(loop))
+            progress |= pco_hoist_if_else_loads_list(nir, &loop->continue_list);
+         continue;
+      }
+      if (node->type != nir_cf_node_if)
+         continue;
+
+      nir_if *nif = nir_cf_node_as_if(node);
+      progress |= pco_hoist_if_else_loads_list(nir, &nif->then_list);
+      progress |= pco_hoist_if_else_loads_list(nir, &nif->else_list);
+
+      nir_cf_node *prev = nir_cf_node_prev(node);
+      if (!prev || prev->type != nir_cf_node_block)
+         continue;
+      nir_block *prev_blk = nir_cf_node_as_block(prev);
+      nir_block *then_blk = nir_if_first_then_block(nif);
+      nir_block *else_blk = nir_if_first_else_block(nif);
+
+      /* Collect prefix hoistable loads in else_blk before any barrier/store. */
+      nir_intrinsic_instr *else_loads[32];
+      unsigned n_else = 0;
+      nir_foreach_instr (instr, else_blk) {
+         if (pco_blk_instr_blocks_load_hoist(instr))
+            break;
+         if (pco_is_hoistable_pco_load(instr) && n_else < ARRAY_SIZE(else_loads))
+            else_loads[n_else++] = nir_instr_as_intrinsic(instr);
+      }
+      if (!n_else)
+         continue;
+
+      nir_foreach_instr_safe (instr, then_blk) {
+         if (pco_blk_instr_blocks_load_hoist(instr))
+            break;
+         if (!pco_is_hoistable_pco_load(instr))
+            continue;
+         nir_intrinsic_instr *ti = nir_instr_as_intrinsic(instr);
+         for (unsigned e = 0; e < n_else; e++) {
+            nir_intrinsic_instr *ei = else_loads[e];
+            if (!ei || !pco_load_srcs_match_for_hoist(ti, ei, prev_blk))
+               continue;
+            const unsigned n = nir_intrinsic_infos[ti->intrinsic].num_srcs;
+            nir_instr_move(nir_before_cf_node(node), &ti->instr);
+            for (unsigned i = 0; i < n; i++) {
+               nir_instr *si = nir_def_instr(ti->src[i].ssa);
+               if (si->type == nir_instr_type_load_const) {
+                  nir_instr *clone = nir_instr_clone(nir, si);
+                  nir_instr_insert_before(&ti->instr, clone);
+                  nir_src_rewrite(&ti->src[i], nir_instr_def(clone));
+               }
+            }
+            nir_def_replace(&ei->def, &ti->def);
+            else_loads[e] = NULL;
+            progress = true;
+            break;
+         }
+      }
+   }
+   return progress;
+}
+
+static bool
+pco_nir_fold_orshl_cb(nir_builder *b, nir_alu_instr *alu, UNUSED void *cb_data)
+{
+   if (alu->op != nir_op_ishl || alu->def.bit_size != 32U ||
+       alu->def.num_components != 1U || !nir_src_is_const(alu->src[1].src))
+      return false;
+
+   const unsigned c2 =
+      nir_src_comp_as_uint(alu->src[1].src, alu->src[1].swizzle[0]) & 31U;
+   if (!c2)
+      return false;
+
+   nir_def *src0 = alu->src[0].src.ssa;
+   if (src0->num_components != 1U || !nir_def_is_alu(src0))
+      return false;
+
+   nir_alu_instr *ora = nir_def_as_alu(src0);
+   if (ora->op != nir_op_ior)
+      return false;
+
+   for (unsigned i = 0; i < 2U; i++) {
+      if (!nir_src_is_const(ora->src[1 - i].src))
+         continue;
+      const uint32_t k =
+         nir_src_comp_as_uint(ora->src[1 - i].src, ora->src[1 - i].swizzle[0]);
+      nir_def *sh_def = ora->src[i].src.ssa;
+      if (sh_def->num_components != 1U || !nir_def_is_alu(sh_def))
+         continue;
+      nir_alu_instr *sh = nir_def_as_alu(sh_def);
+      if (sh->op != nir_op_ishl || !nir_src_is_const(sh->src[1].src))
+         continue;
+      const unsigned c1 =
+         nir_src_comp_as_uint(sh->src[1].src, sh->src[1].swizzle[0]) & 31U;
+      if (!c1 || c1 + c2 >= 32U || (k & ~((1U << c1) - 1U)) != 0U)
+         continue;
+
+      b->cursor = nir_before_instr(&alu->instr);
+      nir_def *x = nir_channel(b, sh->src[0].src.ssa, sh->src[0].swizzle[0]);
+      nir_def *res = nir_iadd_imm(b, nir_ishl_imm(b, x, c1 + c2), k << c2);
+      nir_def_replace(&alu->def, res);
+      return true;
+   }
+   return false;
+}
+
+static bool
+pco_nir_fold_orshl(nir_shader *nir)
+{
+   return nir_shader_alu_pass(nir, pco_nir_fold_orshl_cb,
+                              nir_metadata_control_flow, NULL);
+}
+
+static bool
+pco_nir_fold_bool_roundtrip_cb(nir_builder *b, nir_alu_instr *alu, void *cb_data)
+{
+   const bool same_block_only = *(const bool *)cb_data;
+   if ((alu->op != nir_op_ine && alu->op != nir_op_ieq) ||
+       alu->def.num_components != 1U)
+      return false;
+
+   nir_def *x = NULL;
+   for (unsigned i = 0; i < 2U; i++) {
+      if (nir_src_is_const(alu->src[1 - i].src) &&
+          nir_src_comp_as_uint(alu->src[1 - i].src,
+                               alu->src[1 - i].swizzle[0]) == 0U &&
+          alu->src[i].swizzle[0] == 0U) {
+         x = alu->src[i].src.ssa;
+         break;
+      }
+   }
+   if (!x || x->num_components != 1U || !nir_def_is_alu(x))
+      return false;
+
+   nir_alu_instr *xa = nir_def_as_alu(x);
+   if (xa->op == nir_op_ineg) {
+      if (xa->src[0].swizzle[0] != 0U || xa->src[0].src.ssa->num_components != 1U ||
+          !nir_def_is_alu(xa->src[0].src.ssa))
+         return false;
+      xa = nir_def_as_alu(xa->src[0].src.ssa);
+   }
+   if (xa->op != nir_op_b2i32)
+      return false;
+
+   nir_def *orig_def = xa->src[0].src.ssa;
+   if (orig_def->bit_size != alu->def.bit_size)
+      return false;
+   if (same_block_only && nir_def_instr(orig_def)->block != alu->instr.block)
+      return false;
+
+   b->cursor = nir_before_instr(&alu->instr);
+   nir_def *orig = nir_channel(b, orig_def, xa->src[0].swizzle[0]);
+   nir_def *res = alu->op == nir_op_ine ? orig : nir_inot(b, orig);
+   nir_def_replace(&alu->def, res);
+   return true;
+}
+
+static bool
+pco_nir_fold_bool_roundtrip(nir_shader *nir, bool same_block_only)
+{
+   return nir_shader_alu_pass(nir, pco_nir_fold_bool_roundtrip_cb,
+                              nir_metadata_control_flow, &same_block_only);
+}
+
+bool pco_nir_hoist_if_else_ubo_loads(nir_shader *nir)
+{
+   bool progress = false;
+   nir_foreach_function_impl (impl, nir) {
+      nir_metadata_require(impl, nir_metadata_dominance);
+      progress |= nir_progress(pco_hoist_if_else_loads_list(nir, &impl->body),
+                               impl, nir_metadata_control_flow);
+   }
+   return progress;
+}
+
+static bool
+cs_is_gap_remat_alu(nir_op op)
+{
+   switch (op) {
+   case nir_op_ffloor:
+   case nir_op_fceil:
+   case nir_op_ftrunc:
+   case nir_op_fneg:
+   case nir_op_fabs:
+   case nir_op_inot:
+   case nir_op_i2f32:
+   case nir_op_u2f32:
+   case nir_op_f2i32:
+   case nir_op_f2u32:
+   case nir_op_f2f16:
+   case nir_op_f2f32:
+   case nir_op_iadd:
+   case nir_op_isub:
+   case nir_op_fadd:
+   case nir_op_fsub:
+   case nir_op_fmul:
+      return true;
+   default:
+      return false;
+   }
+}
+
+static nir_loop *
+cs_enclosing_loop(nir_block *blk)
+{
+   for (nir_cf_node *n = blk->cf_node.parent; n; n = n->parent) {
+      if (n->type == nir_cf_node_loop)
+         return nir_cf_node_as_loop(n);
+   }
+   return NULL;
+}
+
+/* Split long-lived pure scalar ALU instructions across high-pressure regions
+ * in compute shaders by rematerializing them right before distant uses
+ * whenever every non-constant source SSA is already live at those uses (zero
+ * extra register pins, zero memory/barrier side effects).
+ */
+bool
+pco_nir_remat_cs_alu_gaps(nir_shader *nir)
+{
+   bool progress = false;
+   nir_foreach_function_impl (impl, nir) {
+      nir_metadata_require(impl, nir_metadata_live_defs |
+                                 nir_metadata_dominance |
+                                 nir_metadata_instr_index |
+                                 nir_metadata_block_index);
+      const unsigned orig_defs = impl->ssa_alloc;
+      if (!orig_defs)
+         continue;
+
+      /* Pre-collect candidates so inserting clones never triggers revisits. */
+      struct util_dynarray cands = UTIL_DYNARRAY_INIT;
+      nir_foreach_block (blk, impl) {
+         nir_foreach_instr (instr, blk) {
+            if (instr->type != nir_instr_type_alu)
+               continue;
+            nir_alu_instr *alu = nir_instr_as_alu(instr);
+            if (alu->def.num_components != 1U ||
+                !cs_is_gap_remat_alu(alu->op))
+               continue;
+            if (alu->def.bit_size != 32U && alu->def.bit_size != 16U &&
+                alu->def.bit_size != 1U)
+               continue;
+            const unsigned nsrc = nir_op_infos[alu->op].num_inputs;
+            bool ok_srcs = (nsrc >= 1U && nsrc <= 2U);
+            bool any_nonconst = false;
+            for (unsigned k = 0; k < nsrc && ok_srcs; k++) {
+               nir_def *sk = alu->src[k].src.ssa;
+               if (sk->num_components != 1U ||
+                   (sk->bit_size != 32U && sk->bit_size != 16U &&
+                    sk->bit_size != 1U)) {
+                  ok_srcs = false;
+                  break;
+               }
+               nir_instr *sik = nir_def_instr(sk);
+               if (sik->type != nir_instr_type_load_const &&
+                   sik->type != nir_instr_type_undef)
+                  any_nonconst = true;
+            }
+            if (!ok_srcs || !any_nonconst)
+               continue;
+            util_dynarray_append_typed(&cands, nir_alu_instr *, alu);
+         }
+      }
+
+      bool impl_prog = false;
+      util_dynarray_foreach (&cands, nir_alu_instr *, p_alu) {
+         nir_alu_instr *alu = *p_alu;
+         nir_instr *instr = &alu->instr;
+         nir_block *blk = instr->block;
+         nir_loop *def_loop = cs_enclosing_loop(blk);
+         const unsigned nsrc = nir_op_infos[alu->op].num_inputs;
+         unsigned max_ok_ip = UINT_MAX;
+         bool bad_src = false;
+         for (unsigned k = 0; k < nsrc; k++) {
+            nir_def *sk = alu->src[k].src.ssa;
+            nir_instr *sik = nir_def_instr(sk);
+            if (sik->type == nir_instr_type_load_const ||
+                sik->type == nir_instr_type_undef)
+               continue;
+            if (sk->index >= orig_defs) {
+               bad_src = true;
+               break;
+            }
+            if (!u_sparse_bitset_test(&blk->live_out, sk->index)) {
+               unsigned last_src_ip = 0U;
+               nir_foreach_use_including_if (su, sk) {
+                  if (nir_src_is_if(su)) {
+                     if (nir_src_get_block(su) == blk)
+                        last_src_ip = blk->end_ip;
+                     continue;
+                  }
+                  nir_instr *sui = nir_src_use_instr(su);
+                  if (sui == instr)
+                     continue;
+                  if (sui->block == blk && sui->index > last_src_ip)
+                     last_src_ip = sui->index;
+               }
+               if (last_src_ip < max_ok_ip)
+                  max_ok_ip = last_src_ip;
+            }
+         }
+         if (bad_src)
+            continue;
+
+         bool ok = true;
+         unsigned late_count = 0U;
+         nir_foreach_use_including_if (use, &alu->def) {
+            if (nir_src_is_if(use)) {
+               ok = false;
+               break;
+            }
+            nir_instr *ui = nir_src_use_instr(use);
+            if (ui->type == nir_instr_type_phi) {
+               ok = false;
+               break;
+            }
+            if (ui->block == blk) {
+               if (ui->index > instr->index + 128U) {
+                  if (ui->index > max_ok_ip) {
+                     ok = false;
+                     break;
+                  }
+                  late_count++;
+               }
+            } else {
+               if (cs_enclosing_loop(ui->block) != def_loop ||
+                   !nir_block_dominates(blk, ui->block)) {
+                  ok = false;
+                  break;
+               }
+               for (unsigned k = 0; k < nsrc; k++) {
+                  nir_def *sk = alu->src[k].src.ssa;
+                  nir_instr *sik = nir_def_instr(sk);
+                  if (sik->type == nir_instr_type_load_const ||
+                      sik->type == nir_instr_type_undef)
+                     continue;
+                  if (!u_sparse_bitset_test(&ui->block->live_in, sk->index)) {
+                     ok = false;
+                     break;
+                  }
+               }
+               if (!ok)
+                  break;
+               late_count++;
+            }
+         }
+         if (!ok || late_count == 0U || late_count > (nsrc == 1U ? 6U : 2U))
+            continue;
+
+         nir_foreach_use_including_if_safe (use, &alu->def) {
+            nir_instr *ui = nir_src_use_instr(use);
+            bool distant = (ui->block != blk) || (ui->index > instr->index + 128U);
+            if (!distant)
+               continue;
+            nir_instr *c = nir_instr_clone(nir, instr);
+            nir_instr_insert(nir_before_instr(ui), c);
+            nir_src_rewrite(use, nir_instr_def(c));
+         }
+         if (nir_def_is_unused(&alu->def))
+            nir_instr_remove(instr);
+         impl_prog = true;
+      }
+      util_dynarray_fini(&cands);
+      if (impl_prog) {
+         nir_progress(true, impl, nir_metadata_control_flow);
+         progress = true;
+      }
+   }
+   return progress;
+}
+
 void pco_postprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
 {
    pco_diag_set_phase(PCO_COMPILE_PHASE_NIR_POSTPROCESS);
@@ -7705,6 +10157,8 @@ void pco_postprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
       }
 
       NIR_PASS(_, nir, pco_nir_opt_volcanic_licm);
+   } else if (volcanic_compute && !internal) {
+      NIR_PASS(_, nir, pco_nir_opt_volcanic_licm);
    }
 
    NIR_PASS(_, nir, nir_opt_sink, move_options);
@@ -7728,8 +10182,11 @@ void pco_postprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
          if (folded)
             NIR_PASS(_, nir, nir_opt_cse);
       }
-      if (volcanic_compute)
+      if (volcanic_compute) {
          NIR_PASS(_, nir, pco_nir_opt_volcanic_int);
+         if (volcanic_cse_dynamic_shift_masks(nir))
+            NIR_PASS(_, nir, nir_opt_cse);
+      }
       if (schedule_buffers)
          NIR_PASS(_, nir, pco_nir_opt_volcanic_packed);
       NIR_PASS(_, nir, nir_opt_constant_folding);
@@ -7753,6 +10210,19 @@ void pco_postprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
                        lower_phi_with_undefs,
                        nir_metadata_control_flow,
                        NULL);
+
+   if (volcanic && !internal) {
+      for (unsigned iter = 0; iter < 4U; iter++) {
+         bool folded = false;
+         NIR_PASS(folded, nir, pco_nir_fold_trivial_and_deriv_neg);
+         if (!folded)
+            break;
+         NIR_PASS(_, nir, nir_opt_copy_prop);
+         NIR_PASS(_, nir, nir_opt_constant_folding);
+         NIR_PASS(_, nir, nir_opt_cse);
+         NIR_PASS(_, nir, nir_opt_dce);
+      }
+   }
 
    if (ctx->dev_info && ctx->dev_info->ident.arch == PVR_DEVICE_ARCH_VOLCANIC)
       pco_nir_lower_volcanic_sub32(nir);
@@ -7785,12 +10255,15 @@ void pco_postprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
 
    if (volcanic_compute && nir->info.shared_size &&
        (data->cs.local_shmem || !data->cs.global_shmem)) {
-      bool dwords_only = true;
+      struct volcanic_packed_io_ctx packed_io_ctx = {
+         .dwords_only = true,
+         .local_shmem = true,
+      };
       NIR_PASS(_, nir, nir_opt_load_store_vectorize,
                &(nir_load_store_vectorize_options){
                   .modes = nir_var_mem_shared,
                   .callback = vectorize_volcanic_packed_io,
-                  .cb_data = &dwords_only,
+                  .cb_data = &packed_io_ctx,
                });
       const uint32_t cdm_csf =
          ctx->dev_info ? PVR_GET_FEATURE_VALUE(ctx->dev_info,
@@ -7807,6 +10280,10 @@ void pco_postprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
       struct volcanic_local_addr_ctx local_addr_ctx = {
          .base_bytes = local_base_bytes,
          .local_ap_atomics = data->cs.local_ap_atomics,
+         .additive_tag =
+            nir->info.shared_size <= PCO_VOLCANIC_FLAT_LOCAL_TAG &&
+            local_base_bytes <=
+               PCO_VOLCANIC_FLAT_LOCAL_TAG - ALIGN_POT(nir->info.shared_size, 16U),
       };
       NIR_PASS(_, nir, nir_shader_intrinsics_pass, tag_volcanic_local_address,
                nir_metadata_control_flow, &local_addr_ctx);
@@ -7990,7 +10467,7 @@ void pco_postprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
         volcanic_draw_pressure_retry)) {
       NIR_PASS(_, nir, pco_nir_sink_to_lca);
       NIR_PASS(_, nir, pco_nir_schedule_high_pressure_blocks);
-      if (!volcanic_draw_pressure_retry) {
+      if (!volcanic_draw_pressure_retry || nir->info.stage == MESA_SHADER_VERTEX) {
          bool rematerialized = false;
          NIR_PASS(rematerialized, nir, pco_nir_remat_loop_inputs);
          if (rematerialized) {
@@ -8030,6 +10507,40 @@ void pco_postprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
       NIR_PASS(_, nir, nir_shader_intrinsics_pass, sink_sample_coords,
                nir_metadata_control_flow, NULL);
 
+   if (volcanic && !internal) {
+      bool folded_orshl = false;
+      NIR_PASS(folded_orshl, nir, pco_nir_fold_orshl);
+      if (folded_orshl) {
+         NIR_PASS(_, nir, nir_opt_cse);
+         NIR_PASS(_, nir, nir_opt_dce);
+      }
+      bool folded_bool = false;
+      NIR_PASS(folded_bool, nir, pco_nir_fold_bool_roundtrip,
+               nir->info.stage == MESA_SHADER_VERTEX);
+      if (folded_bool)
+         NIR_PASS(_, nir, nir_opt_dce);
+      bool hoisted_if_loads = false;
+      NIR_PASS(hoisted_if_loads, nir, pco_nir_hoist_if_else_ubo_loads);
+      if (hoisted_if_loads)
+         NIR_PASS(_, nir, nir_opt_dce);
+      NIR_PASS(_, nir, pco_nir_hoist_narrow_extracts);
+      if (nir->info.stage != MESA_SHADER_COMPUTE) {
+         NIR_PASS(_, nir, pco_nir_sink_to_lca);
+         NIR_PASS(_, nir, pco_nir_schedule_pressure_monotone);
+         NIR_PASS(_, nir, pco_nir_remat_sh_const_alu);
+      }
+   }
+
+   if (volcanic_compute && !internal &&
+       !data->volcanic.stream_shared_loads &&
+       !data->volcanic.stream_packed_mma &&
+       pco_nir_has_high_reg_pressure(nir, 56U)) {
+      bool remat_gaps = false;
+      NIR_PASS(remat_gaps, nir, pco_nir_remat_cs_alu_gaps);
+      if (remat_gaps)
+         NIR_PASS(_, nir, nir_opt_dce);
+   }
+
    NIR_PASS(_, nir, nir_convert_from_ssa, true, false);
    NIR_PASS(_, nir, nir_opt_copy_prop);
    NIR_PASS(_, nir, nir_move_vec_src_uses_to_dest, true);
@@ -8059,6 +10570,34 @@ void pco_postprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
          NIR_PASS(_, nir, nir_opt_constant_folding);
          NIR_PASS(_, nir, nir_opt_dce);
       }
+   }
+
+   if (volcanic_compute) {
+      bool bda_folded = false;
+      NIR_PASS(bda_folded, nir, fold_volcanic_bda_add64_32);
+      if (bda_folded) {
+         NIR_PASS(_, nir, nir_opt_copy_prop);
+         NIR_PASS(_, nir, nir_opt_dce);
+         NIR_PASS(_, nir, nir_opt_cse);
+      }
+   }
+
+   if (volcanic_compute && !data->cs.global_shmem) {
+      NIR_PASS(_, nir, coalesce_volcanic_bda_loads);
+      NIR_PASS(_, nir, pull_up_volcanic_fadd_trees);
+      NIR_PASS(_, nir, sink_volcanic_readonly_loads);
+      NIR_PASS(_, nir, batch_volcanic_readonly_loads);
+      bool remat_xblk = false;
+      NIR_PASS(remat_xblk, nir, remat_volcanic_cross_block_unpacks);
+      NIR_PASS(_, nir, sink_volcanic_unpack_to_use, remat_xblk);
+      if (remat_xblk) {
+         bool remat_inputs = false;
+         NIR_PASS(remat_inputs, nir, remat_volcanic_block_inputs);
+         if (remat_inputs)
+            NIR_PASS(_, nir, nir_opt_dce);
+      }
+      NIR_PASS(_, nir, volcanic_split_load_halves_sequential);
+      NIR_PASS(_, nir, hoist_volcanic_first_dma_batch);
    }
 
    if (volcanic_compute && data->cs.global_shmem) {

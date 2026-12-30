@@ -211,6 +211,305 @@ static bool keep_dma_load_offsets(pco_shader *shader, unsigned width, bool batch
    return progress;
 }
 
+/* Find the SSA byte offset of a folded SH-based PCO_OP_ADD64_32 feeding ld. */
+static pco_ref find_ld_add64_offset(const pco_block *block, pco_ref addr)
+{
+   if (!pco_ref_is_ssa(addr))
+      return pco_ref_null();
+
+   pco_ref lo = pco_ref_null();
+   pco_foreach_instr_in_block_rev (it, block) {
+      if (it->op == PCO_OP_VEC && it->num_dests == 1 &&
+          pco_ref_is_ssa(it->dest[0]) && it->dest[0].val == addr.val &&
+          it->num_srcs >= 2) {
+         lo = it->src[0];
+         break;
+      }
+   }
+   if (!pco_ref_is_ssa(lo))
+      return pco_ref_null();
+
+   pco_foreach_instr_in_block_rev (it, block) {
+      if (it->op == PCO_OP_ADD64_32 && it->num_dests >= 2 &&
+          pco_ref_is_ssa(it->dest[0]) && it->dest[0].val == lo.val &&
+          pco_ref_is_reg(it->src[0]) &&
+          pco_ref_get_reg_class(it->src[0]) == PCO_REG_CLASS_SHARED &&
+          pco_ref_is_reg(it->src[1]) &&
+          pco_ref_get_reg_class(it->src[1]) == PCO_REG_CLASS_SHARED &&
+          pco_ref_is_ssa(it->src[2]))
+         return it->src[2];
+   }
+
+   return pco_ref_null();
+}
+
+static bool pco_resolve_const_u32_in_block(const pco_block *block,
+                                           pco_ref ref,
+                                           uint32_t *out)
+{
+   if (pco_ref_is_imm(ref)) {
+      *out = pco_ref_get_imm(ref);
+      return true;
+   }
+   if (!pco_ref_is_ssa(ref))
+      return false;
+   pco_foreach_instr_in_block_rev (it, block) {
+      if (it->num_dests == 1 && pco_ref_is_ssa(it->dest[0]) &&
+          it->dest[0].val == ref.val) {
+         if (it->op == PCO_OP_MOVI32 && pco_ref_is_imm(it->src[0])) {
+            *out = pco_ref_get_imm(it->src[0]);
+            return true;
+         }
+         return false;
+      }
+   }
+   return false;
+}
+
+static bool pco_ld_offset_base_disp(const pco_block *block,
+                                    pco_ref ref,
+                                    unsigned *base_ssa,
+                                    int64_t *disp)
+{
+   if (!pco_ref_is_ssa(ref))
+      return false;
+   *base_ssa = ref.val;
+   *disp = 0;
+
+   pco_foreach_instr_in_block_rev (it, block) {
+      if (it->num_dests == 1 && pco_ref_is_ssa(it->dest[0]) &&
+          it->dest[0].val == ref.val) {
+         if (it->op == PCO_OP_IADD32 && it->num_srcs >= 2 &&
+             pco_ref_is_null(it->src[2])) {
+            uint32_t c;
+            if (pco_ref_is_ssa(it->src[0]) &&
+                pco_resolve_const_u32_in_block(block, it->src[1], &c)) {
+               *base_ssa = it->src[0].val;
+               *disp = (int64_t)(int32_t)c;
+               return true;
+            }
+            if (pco_ref_is_ssa(it->src[1]) &&
+                pco_resolve_const_u32_in_block(block, it->src[0], &c)) {
+               *base_ssa = it->src[1].val;
+               *disp = (int64_t)(int32_t)c;
+               return true;
+            }
+         }
+         return true;
+      }
+   }
+   return true;
+}
+
+static bool pco_ld_only_comp_uses(pco_func *func, pco_ref def)
+{
+   bool any = false;
+   pco_foreach_instr_in_func (it, func) {
+      pco_foreach_instr_src_ssa (src, it) {
+         if (src->val != def.val)
+            continue;
+         if (it->op != PCO_OP_COMP || src != &it->src[0] ||
+             !pco_ref_is_imm(it->src[1]))
+            return false;
+         any = true;
+      }
+   }
+   return any;
+}
+
+static bool is_coalesceable_ld_buffer(const pco_instr *instr)
+{
+   if (instr->op != PCO_OP_LD_BUFFER ||
+       pco_instr_get_mcu_cache_mode_ld(instr) != PCO_MCU_CACHE_MODE_LD_NORMAL ||
+       !pco_ref_is_ssa(instr->dest[0]) ||
+       pco_ref_get_bits(instr->dest[0]) != 32U ||
+       !pco_ref_is_imm(instr->src[1]) ||
+       !pco_ref_is_reg(instr->src[2]) ||
+       pco_ref_get_reg_class(instr->src[2]) != PCO_REG_CLASS_SHARED ||
+       !pco_ref_is_ssa(instr->src[3]))
+      return false;
+   if ((pco_instr_has_olchk(instr) && pco_instr_get_olchk(instr)) ||
+       (pco_instr_has_atom(instr) && pco_instr_get_atom(instr)) ||
+       (pco_instr_has_end(instr) && pco_instr_get_end(instr)))
+      return false;
+   unsigned dw = pco_ref_get_imm(instr->src[1]);
+   return (dw == 16U || dw == 32U) && pco_ref_get_chans(instr->dest[0]) == dw;
+}
+
+static bool coalesce_consecutive_ld_buffer(pco_shader *shader)
+{
+   bool progress = false;
+
+   pco_foreach_func_in_shader (func, shader) {
+      bool pass_changed;
+      do {
+         pass_changed = false;
+         pco_foreach_block_in_func (block, func) {
+            for (pco_instr *l0 = pco_first_instr(block);
+                 l0 && l0->parent_block == block;
+                 l0 = pco_next_instr(l0)) {
+               if (!is_coalesceable_ld_buffer(l0))
+                  continue;
+
+               pco_instr *l1 = NULL;
+               for (pco_instr *scan = pco_next_instr(l0);
+                    scan && scan->parent_block == block;
+                    scan = pco_next_instr(scan)) {
+                  if (scan->op == PCO_OP_COMP || scan->op == PCO_OP_VEC)
+                     continue;
+                  if (scan->op == PCO_OP_LD_BUFFER)
+                     l1 = scan;
+                  break;
+               }
+               if (!l1 || !is_coalesceable_ld_buffer(l1))
+                  continue;
+
+               unsigned dw = pco_ref_get_imm(l0->src[1]);
+               if (pco_ref_get_imm(l1->src[1]) != dw ||
+                   pco_ref_get_drc(l0->src[0]) != pco_ref_get_drc(l1->src[0]) ||
+                   l0->src[2].val != l1->src[2].val ||
+                   pco_instr_get_exec_cnd(l0) != pco_instr_get_exec_cnd(l1))
+                  continue;
+
+               unsigned base0, base1;
+               int64_t disp0, disp1;
+               if (!pco_ld_offset_base_disp(block, l0->src[3], &base0, &disp0) ||
+                   !pco_ld_offset_base_disp(block, l1->src[3], &base1, &disp1) ||
+                   base0 != base1 || disp1 - disp0 != (int64_t)dw * 4)
+                  continue;
+
+               if (!pco_ld_only_comp_uses(func, l0->dest[0]) ||
+                   !pco_ld_only_comp_uses(func, l1->dest[0]))
+                  continue;
+
+               pco_ref old0 = l0->dest[0];
+               pco_ref old1 = l1->dest[0];
+               pco_ref dest = pco_ref_new_ssa(func, 32U, dw * 2U);
+               pco_builder b = pco_builder_create(func, pco_cursor_before_instr(l0));
+               pco_instr *merged = pco_ld_buffer(&b, dest, l0->src[0],
+                  pco_ref_imm8(dw * 2U), l0->src[2], l0->src[3],
+                  .exec_cnd = pco_instr_get_exec_cnd(l0),
+                  .mcu_cache_mode_ld = pco_instr_get_mcu_cache_mode_ld(l0));
+
+               pco_foreach_instr_in_func (it, func) {
+                  if (it->op != PCO_OP_COMP || !pco_ref_is_ssa(it->src[0]))
+                     continue;
+                  if (it->src[0].val == old0.val) {
+                     it->src[0] = dest;
+                  } else if (it->src[0].val == old1.val) {
+                     it->src[0] = dest;
+                     it->src[1] = pco_ref_imm8(pco_ref_get_imm(it->src[1]) + dw);
+                  }
+               }
+
+               pco_instr_delete(l0);
+               pco_instr_delete(l1);
+               l0 = merged;
+               pass_changed = true;
+               progress = true;
+            }
+         }
+      } while (pass_changed);
+   }
+
+   return progress;
+}
+
+/* Keep byte offsets live across consecutive BDA PCO_OP_LD bursts so RA cannot
+ * overwrite an earlier load's address offset with a later load's destination,
+ * which would force vemit_batch_load() to split the D0 deschedule.
+ */
+static bool is_bda_batch_ld(const pco_instr *instr)
+{
+   return (instr->op == PCO_OP_LD || instr->op == PCO_OP_LD_BUFFER) &&
+          pco_instr_get_mcu_cache_mode_ld(instr) == PCO_MCU_CACHE_MODE_LD_NORMAL &&
+          pco_ref_is_imm(instr->src[1]) &&
+          pco_ref_get_imm(instr->src[1]) != 0U &&
+          pco_ref_get_imm(instr->src[1]) <= 64U &&
+          pco_ref_get_imm(instr->src[1]) != 3U;
+}
+
+static bool keep_consecutive_ld_offsets(pco_shader *shader)
+{
+   bool progress = false;
+
+   pco_foreach_func_in_shader (func, shader) {
+      pco_foreach_block_in_func (block, func) {
+         for (pco_instr *instr = pco_first_instr(block);
+              instr && instr->parent_block == block;
+              instr = pco_next_instr(instr)) {
+            if (!is_bda_batch_ld(instr))
+               continue;
+
+            pco_instr *loads[6] = { instr };
+            unsigned count = 1;
+            unsigned words = pco_ref_get_imm(instr->src[1]);
+            for (pco_instr *next = pco_next_instr(instr);
+                 next && next->parent_block == block && count < ARRAY_SIZE(loads);
+                 next = pco_next_instr(next)) {
+               if (next->op == PCO_OP_COMP || next->op == PCO_OP_VEC)
+                  continue;
+               if (!is_bda_batch_ld(next))
+                  break;
+               unsigned nw = pco_ref_get_imm(next->src[1]);
+               if (words + nw > 72U)
+                  break;
+               words += nw;
+               loads[count++] = next;
+            }
+            if (count < 2U)
+               continue;
+
+            instr = loads[count - 1];
+            /* Anchor byte offsets past any immediately-following independent
+             * ALU up to the first use of any load dest in the batch so RA
+             * preserves addr_off across deferred D0 overlap ALU as well.
+             */
+            pco_instr *anchor_after = instr;
+            unsigned scan_limit = 0;
+            unsigned real_ops = 0;
+            for (pco_instr *scan = pco_next_instr(instr);
+                 scan && scan->parent_block == block && scan_limit < 96U;
+                 scan = pco_next_instr(scan), scan_limit++) {
+               if (scan->op == PCO_OP_COMP || scan->op == PCO_OP_VEC ||
+                   scan->op == PCO_OP_WDF || scan->op == PCO_OP_KEEP_DMA_OFFSET)
+                  continue;
+               bool touches_dst = false;
+               pco_foreach_instr_src_ssa (psrc, scan) {
+                  for (unsigned i = 0; i < count; i++) {
+                     if (pco_ref_is_ssa(loads[i]->dest[0]) &&
+                         psrc->val == loads[i]->dest[0].val) {
+                        touches_dst = true;
+                        break;
+                     }
+                  }
+                  if (touches_dst)
+                     break;
+               }
+               if (touches_dst)
+                  break;
+               anchor_after = scan;
+               real_ops++;
+            }
+            pco_builder b = pco_builder_create(func, pco_cursor_after_instr(
+               (real_ops >= 32U) ? anchor_after : instr));
+            unsigned keep_n = (real_ops >= 32U) ? count : (count - 1U);
+            for (unsigned i = 0; i < keep_n; i++) {
+               pco_ref off = loads[i]->op == PCO_OP_LD_BUFFER
+                  ? loads[i]->src[3]
+                  : find_ld_add64_offset(block, loads[i]->src[2]);
+               if (pco_ref_is_ssa(off)) {
+                  pco_keep_dma_offset(&b, off);
+                  progress = true;
+               }
+            }
+         }
+      }
+   }
+
+   return progress;
+}
+
 static bool is_volcanic_fmad(const pco_instr *instr, const pco_block *block)
 {
    return instr && instr->parent_block == block && instr->op == PCO_OP_FMAD &&
@@ -703,8 +1002,12 @@ static bool in_sample_window(const pco_instr *instr, bool allow_vreg_stage)
  * sample or any untracked ref/side effect. The encoder still handles physical
  * register hazards after allocation.
  */
-static bool schedule_volcanic_samples(pco_block *block, bool allow_vreg_stage)
+static bool schedule_volcanic_samples(pco_block *block, bool allow_vreg_stage,
+                                      unsigned max_samples)
 {
+   if (max_samples <= 1U)
+      return false;
+
    bool progress = false;
    pco_instr *first = pco_first_instr(block);
    while (first && first->parent_block == block) {
@@ -738,7 +1041,7 @@ static bool schedule_volcanic_samples(pco_block *block, bool allow_vreg_stage)
                break;
             pending[count++] = next;
             end = count;
-            if (++samples == 3)
+            if (++samples == max_samples)
                break;
          } else if (dependent) {
             pending[count++] = next;
@@ -1332,18 +1635,1311 @@ static bool schedule_volcanic_selects(pco_func *func)
  * \param[in,out] shader PCO shader.
  * \return True if the pass made progress.
  */
+
+/* Software-pipeline 4-wide UNPCK (+ its pure LOGICAL/SHIFT feeding ops) ahead
+ * of an immediately-preceding 4-op FOP reduction group when the two groups
+ * are data-independent (hiding async MOV(UPCK) latency behind the prior FOP
+ * wave on the opposite wait fence).
+ * Guarded to functions where adding 4 live float temps stays safely inside
+ * the target occupancy bucket (no spill / no occupancy cliff).
+ */
+static bool is_upck_fop_op(enum pco_op op)
+{
+   return op == PCO_OP_FMUL || op == PCO_OP_FMAD || op == PCO_OP_FADD;
+}
+
+static bool instr_defs_ssa_val(const pco_instr *instr, unsigned val)
+{
+   pco_foreach_instr_dest_ssa (d, instr) {
+      if (d->val == val)
+         return true;
+   }
+   return false;
+}
+
+static unsigned volcanic_occ_bucket(unsigned temps)
+{
+   if (temps <= 32U) return 32U;
+   if (temps <= 38U) return 38U;
+   if (temps <= 48U) return 48U;
+   if (temps <= 56U) return 56U;
+   if (temps <= 64U) return 64U;
+   if (temps <= 80U) return 80U;
+   if (temps <= 96U) return 96U;
+   if (temps <= 128U) return 128U;
+   if (temps <= 160U) return 160U;
+   if (temps <= 224U) return 224U;
+   return 256U;
+}
+
+static unsigned volcanic_block_headroom(pco_func *func, pco_block *block)
+{
+   unsigned n = func->next_ssa;
+   if (!n)
+      return 0U;
+   bool *def_in = rzalloc_array_size(func, sizeof(bool), n);
+   bool *used_in = rzalloc_array_size(func, sizeof(bool), n);
+   bool *used_out = rzalloc_array_size(func, sizeof(bool), n);
+   bool *def_before = rzalloc_array_size(func, sizeof(bool), n);
+   unsigned *chans = rzalloc_array_size(func, sizeof(unsigned), n);
+   unsigned *last_use = rzalloc_array_size(func, sizeof(unsigned), n);
+   unsigned *def_pos = rzalloc_array_size(func, sizeof(unsigned), n);
+
+   unsigned pos = 0;
+   bool seen_block = false;
+   pco_foreach_block_in_func (b, func) {
+      bool in_blk = (b == block);
+      if (in_blk)
+         seen_block = true;
+      pco_foreach_instr_in_block (it, b) {
+         if (in_blk)
+            pos++;
+         pco_foreach_instr_dest_ssa (d, it) {
+            if (d->val >= n) continue;
+            if (!chans[d->val])
+               chans[d->val] = MAX2(pco_ref_get_chans(*d), 1U);
+            if (it->op == PCO_OP_COMP || it->op == PCO_OP_VEC)
+               continue;
+            if (in_blk) {
+               def_in[d->val] = true;
+               def_pos[d->val] = pos;
+            } else if (!seen_block) {
+               def_before[d->val] = true;
+            }
+         }
+         pco_foreach_instr_src_ssa (sr, it) {
+            if (sr->val >= n) continue;
+            if (!chans[sr->val])
+               chans[sr->val] = MAX2(pco_ref_get_chans(*sr), 1U);
+            if (in_blk) {
+               used_in[sr->val] = true;
+               last_use[sr->val] = pos;
+            } else if (seen_block) {
+               used_out[sr->val] = true;
+            }
+         }
+      }
+   }
+
+   int *ddelta = rzalloc_array_size(func, sizeof(int), pos + 2U);
+   unsigned live_across = 0;
+   for (unsigned v = 0; v < n; ++v) {
+      if (!chans[v]) continue;
+      if (def_before[v] && (used_in[v] || used_out[v])) {
+         if (used_out[v]) {
+            live_across += chans[v];
+         } else {
+            ddelta[0] += (int)chans[v];
+            ddelta[last_use[v]] -= (int)chans[v];
+         }
+      } else if (def_in[v]) {
+         if (used_out[v]) {
+            ddelta[def_pos[v]] += (int)chans[v];
+         } else if (last_use[v] > def_pos[v]) {
+            ddelta[def_pos[v]] += (int)chans[v];
+            ddelta[last_use[v]] -= (int)chans[v];
+         }
+      }
+   }
+
+   int cur = (int)live_across;
+   unsigned peak = live_across;
+   for (unsigned i = 0; i <= pos; ++i) {
+      cur += ddelta[i];
+      if (cur > (int)peak)
+         peak = (unsigned)cur;
+   }
+
+   ralloc_free(def_in);
+   ralloc_free(used_in);
+   ralloc_free(used_out);
+   ralloc_free(def_before);
+   ralloc_free(chans);
+   ralloc_free(last_use);
+   ralloc_free(def_pos);
+   ralloc_free(ddelta);
+
+   unsigned bucket = volcanic_occ_bucket(peak);
+   return (bucket > peak) ? (bucket - peak) : 0U;
+}
+
+static bool block_has_upck_prefetch_headroom_margin(pco_func *func, pco_block *block, unsigned margin)
+{
+   return volcanic_block_headroom(func, block) >= margin;
+}
+
+static bool instr_depends_on_range(const pco_instr *cand, pco_instr *first,
+                                   pco_instr *last)
+{
+   pco_foreach_instr_src_ssa (s, cand) {
+      for (pco_instr *it = first; it; it = pco_next_instr(it)) {
+         if (instr_defs_ssa_val(it, s->val))
+            return true;
+         if (it == last)
+            break;
+      }
+   }
+   return false;
+}
+
+
+enum volcanic_alu_pipe {
+   VALU_PIPE_INT = 0,
+   VALU_PIPE_BIT = 1,
+   VALU_PIPE_MOV = 2,
+   VALU_PIPE_SEL = 3,
+   VALU_PIPE_COUNT = 4,
+};
+
+static int volcanic_pure_alu_pipe(const pco_instr *in)
+{
+   if ((pco_instr_has_exec_cnd(in) && !pco_instr_has_default_exec(in)) ||
+       (pco_instr_has_rpt(in) && pco_instr_get_rpt(in) != 1U) ||
+       (pco_instr_has_atom(in) && pco_instr_get_atom(in)) ||
+       (pco_instr_has_end(in) && pco_instr_get_end(in)) ||
+       in->num_dests != 1 || !pco_ref_is_ssa(in->dest[0]) ||
+       pco_ref_get_chans(in->dest[0]) != 1U)
+      return -1;
+   pco_foreach_instr_src (sr, in) {
+      if (pco_ref_is_drc(*sr) || pco_ref_is_pred(*sr) || pco_ref_has_mods_set(*sr))
+         return -1;
+   }
+   switch (in->op) {
+   case PCO_OP_IADD32:
+   case PCO_OP_IMUL32:
+      return pco_ref_is_null(in->src[2]) ? VALU_PIPE_INT : -1;
+   case PCO_OP_SHIFT:
+      return VALU_PIPE_INT;
+   case PCO_OP_LOGICAL:
+      return (pco_ref_is_null(in->src[0]) && pco_ref_is_null(in->src[2])) ? VALU_PIPE_BIT : -1;
+   case PCO_OP_UNPCK:
+      return (pco_instr_get_pck_fmt(in) == PCO_PCK_FMT_U32 ||
+              pco_instr_get_pck_fmt(in) == PCO_PCK_FMT_S32)
+                ? VALU_PIPE_MOV
+                : -1;
+   case PCO_OP_BCMP:
+   case PCO_OP_BCSEL:
+      return VALU_PIPE_SEL;
+   default:
+      return -1;
+   }
+}
+
+static bool volcanic_alu_run_sched(pco_func *func, pco_block *block,
+                                   pco_instr *first, pco_instr *last)
+{
+   unsigned cap = 0;
+   for (pco_instr *it = first; it; it = pco_next_instr(it)) {
+      cap++;
+      if (it == last)
+         break;
+   }
+   if (cap < 6U || cap > 96U)
+      return false;
+
+   /* Leave select-dominated runs to schedule_volcanic_selects(); wave-grouping
+    * only pays off when wf_tail-eligible INT/BIT/MOV ops dominate the run.
+    */
+   unsigned n_sel = 0, n_alu = 0;
+   for (pco_instr *it = first; it; it = pco_next_instr(it)) {
+      if (volcanic_pure_alu_pipe(it) == VALU_PIPE_SEL)
+         n_sel++;
+      else
+         n_alu++;
+      if (it == last)
+         break;
+   }
+   if (n_sel > n_alu)
+      return false;
+
+   pco_instr **ins = rzalloc_array_size(func, sizeof(*ins), cap);
+   int *pipe = rzalloc_array_size(func, sizeof(*pipe), cap);
+   bool *done = rzalloc_array_size(func, sizeof(*done), cap);
+   unsigned *in_deg = rzalloc_array_size(func, sizeof(*in_deg), cap);
+   unsigned *order = rzalloc_array_size(func, sizeof(*order), cap);
+   /* Pair adjacent SHR+AND when const shift/mask so vtry_emit_shr_and_bit keeps firing. */
+   int *pair_next = rzalloc_array_size(func, sizeof(*pair_next), cap);
+   bool *is_paired_tail = rzalloc_array_size(func, sizeof(*is_paired_tail), cap);
+
+   unsigned idx = 0;
+   for (pco_instr *it = first; it; it = pco_next_instr(it)) {
+      ins[idx] = it;
+      pipe[idx] = volcanic_pure_alu_pipe(it);
+      pair_next[idx] = -1;
+      idx++;
+      if (it == last)
+         break;
+   }
+   for (unsigned i = 0; i + 1 < cap; ++i) {
+      if (ins[i]->op == PCO_OP_SHIFT &&
+          pco_instr_get_shiftop(ins[i]) == PCO_SHIFTOP_SHR &&
+          ins[i + 1]->op == PCO_OP_LOGICAL &&
+          pco_instr_get_logiop(ins[i + 1]) == PCO_LOGIOP_AND) {
+         unsigned ssa = ins[i]->dest[0].val;
+         bool used_later = false;
+         bool used_in_next = false;
+         pco_foreach_instr_src_ssa (sr, ins[i + 1]) {
+            if (sr->val == ssa)
+               used_in_next = true;
+         }
+         for (unsigned k = i + 2; k < cap; ++k) {
+            pco_foreach_instr_src_ssa (sr, ins[k]) {
+               if (sr->val == ssa)
+                  used_later = true;
+            }
+         }
+         if (used_in_next && !used_later) {
+            pair_next[i] = (int)(i + 1);
+            is_paired_tail[i + 1] = true;
+            pipe[i] = VALU_PIPE_BIT;
+         }
+      }
+   }
+
+   /* Build simple O(N^2) SSA dependency DAG inside [first..last]. */
+   bool *dep = rzalloc_array_size(func, sizeof(bool), cap * cap);
+   for (unsigned j = 0; j < cap; ++j) {
+      for (unsigned i = 0; i < j; ++i) {
+         unsigned dval = ins[i]->dest[0].val;
+         bool has = false;
+         pco_foreach_instr_src_ssa (sr, ins[j]) {
+            if (sr->val == dval) {
+               has = true;
+               break;
+            }
+         }
+         if (has && !(pair_next[i] == (int)j)) {
+            dep[i * cap + j] = true;
+            in_deg[j]++;
+         }
+      }
+   }
+   /* Also fold dependencies of paired tail onto head so pair schedules atomically. */
+   for (unsigned i = 0; i < cap; ++i) {
+      if (pair_next[i] >= 0) {
+         unsigned t = (unsigned)pair_next[i];
+         for (unsigned k = 0; k < i; ++k) {
+            if (dep[k * cap + t] && !dep[k * cap + i]) {
+               dep[k * cap + i] = true;
+               in_deg[i]++;
+            }
+         }
+      }
+   }
+
+   unsigned out_n = 0;
+   int cur_pipe = -1;
+   unsigned emitted_units = 0;
+   while (out_n < cap) {
+      unsigned counts[VALU_PIPE_COUNT] = { 0 };
+      for (unsigned i = 0; i < cap; ++i) {
+         if (!done[i] && !is_paired_tail[i] && in_deg[i] == 0U)
+            counts[pipe[i]]++;
+      }
+      int pick_pipe = cur_pipe;
+      if (pick_pipe < 0 || counts[pick_pipe] == 0U) {
+         pick_pipe = -1;
+         unsigned best = 0;
+         /* Tie-break INT -> BIT -> MOV -> SEL. */
+         for (int pc = 0; pc < VALU_PIPE_COUNT; ++pc) {
+            if (counts[pc] > best) {
+               best = counts[pc];
+               pick_pipe = pc;
+            }
+         }
+      }
+
+      if (pick_pipe < 0)
+         break;
+      cur_pipe = pick_pipe;
+      int pick = -1;
+      for (unsigned i = 0; i < cap; ++i) {
+         if (!done[i] && !is_paired_tail[i] && in_deg[i] == 0U && pipe[i] == cur_pipe) {
+            pick = (int)i;
+            break;
+         }
+      }
+      assert(pick >= 0);
+      unsigned u = (unsigned)pick;
+      done[u] = true;
+      order[out_n++] = u;
+      for (unsigned j = 0; j < cap; ++j) {
+         if (dep[u * cap + j])
+            in_deg[j]--;
+      }
+      if (pair_next[u] >= 0) {
+         unsigned t = (unsigned)pair_next[u];
+         done[t] = true;
+         order[out_n++] = t;
+         for (unsigned j = 0; j < cap; ++j) {
+            if (dep[t * cap + j])
+               in_deg[j]--;
+         }
+      }
+      emitted_units++;
+   }
+
+   bool changed = false;
+   if (out_n == cap) {
+      for (unsigned i = 0; i < cap; ++i) {
+         if (order[i] != i) {
+            changed = true;
+            break;
+         }
+      }
+   }
+   if (changed) {
+      pco_instr *anchor = pco_next_instr(last);
+      struct list_head *insert_before = anchor ? &anchor->link : &block->instrs;
+      for (unsigned i = 0; i < cap; ++i) {
+         pco_instr *m = ins[order[i]];
+         list_del(&m->link);
+         list_addtail(&m->link, insert_before);
+      }
+   }
+
+   ralloc_free(ins);
+   ralloc_free(pipe);
+   ralloc_free(done);
+   ralloc_free(in_deg);
+   ralloc_free(order);
+   ralloc_free(pair_next);
+   ralloc_free(is_paired_tail);
+   ralloc_free(dep);
+   return changed;
+}
+
+static bool schedule_volcanic_alu_waves(pco_shader *shader)
+{
+   bool progress = false;
+   pco_foreach_func_in_shader (func, shader) {
+      if (shader->stage != MESA_SHADER_COMPUTE || shader->data.common.uses.barriers)
+         continue;
+      pco_foreach_block_in_func (block, func) {
+         if (!block_in_loop(block))
+            continue;
+         pco_instr *it = pco_first_instr(block);
+         while (it && it->parent_block == block) {
+            if (volcanic_pure_alu_pipe(it) < 0) {
+               it = pco_next_instr(it);
+               continue;
+            }
+            pco_instr *first = it;
+            pco_instr *last = it;
+            pco_instr *nx = pco_next_instr(it);
+            while (nx && nx->parent_block == block && volcanic_pure_alu_pipe(nx) >= 0) {
+               last = nx;
+               nx = pco_next_instr(nx);
+            }
+            progress |= volcanic_alu_run_sched(func, block, first, last);
+            it = nx;
+         }
+      }
+   }
+   return progress;
+}
+
+static bool schedule_volcanic_upck_prefetch(pco_shader *shader)
+{
+   bool progress = false;
+
+   pco_foreach_func_in_shader (func, shader) {
+      /* Conservative gate: skip if too few/no unpacks or non-compute. */
+      if (shader->stage != MESA_SHADER_COMPUTE)
+         continue;
+      if (shader->data.common.uses.barriers)
+         continue;
+      unsigned n_unpck = 0;
+      pco_foreach_instr_in_func (it, func) {
+         if (it->op == PCO_OP_UNPCK && pco_instr_get_rpt(it) == 4U &&
+             pco_instr_get_pck_fmt(it) == PCO_PCK_FMT_U8888 &&
+             pco_instr_get_scale(it))
+            n_unpck++;
+      }
+      if (n_unpck < 4U)
+         continue;
+
+      /* Only prefetch when the shader has enough room for one extra quad;
+       * in E6i, q4k_soa is 68T (12T free before 80T/oW=6) and q4k_soa_batch
+       * is 95T (only 1T free before 96T/oW=5). Leave headroom check in pco
+       * via max_ssa_pressure estimate or skip when func->next_vreg > 0.
+       */
+      pco_foreach_block_in_func (block, func) {
+         if (!block_in_loop(block))
+            continue;
+         if (!block_has_upck_prefetch_headroom_margin(func, block, 8U))
+            continue;
+         pco_instr *instr = pco_first_instr(block);
+         while (instr && instr->parent_block == block) {
+            if (instr->op != PCO_OP_UNPCK ||
+                pco_instr_get_rpt(instr) != 4U ||
+                pco_instr_get_pck_fmt(instr) != PCO_PCK_FMT_U8888 ||
+                !pco_instr_get_scale(instr)) {
+               instr = pco_next_instr(instr);
+               continue;
+            }
+            /* Collect optional 1-2 pure BIT/SHIFT producers immediately before UNPCK. */
+            pco_instr *grp_first = instr;
+            pco_instr *prev = pco_prev_instr(instr);
+            unsigned pre = 0;
+            while (prev && prev->parent_block == block && pre < 2U &&
+                   (prev->op == PCO_OP_LOGICAL || prev->op == PCO_OP_SHIFT) &&
+                   pco_instr_get_rpt(prev) == 1U &&
+                   prev->num_dests == 1 && pco_ref_is_ssa(prev->dest[0]) &&
+                   instr_depends_on_range(grp_first, prev, grp_first)) {
+               grp_first = prev;
+               prev = pco_prev_instr(prev);
+               pre++;
+            }
+            if (pre == 0U || !prev || prev->parent_block != block) {
+               instr = pco_next_instr(instr);
+               continue;
+            }
+            /* Skip COMP/VEC pseudos before grp_first to find the preceding FOP run. */
+            pco_instr *fop_last = prev;
+            while (fop_last && fop_last->parent_block == block &&
+                   (fop_last->op == PCO_OP_COMP || fop_last->op == PCO_OP_VEC))
+               fop_last = pco_prev_instr(fop_last);
+            if (!fop_last || fop_last->parent_block != block ||
+                !is_upck_fop_op(fop_last->op)) {
+               instr = pco_next_instr(instr);
+               continue;
+            }
+            pco_instr *fop_first = fop_last;
+            unsigned nfops = 1U;
+            pco_instr *scan = pco_prev_instr(fop_last);
+            while (scan && scan->parent_block == block && nfops < 4U &&
+                   is_upck_fop_op(scan->op)) {
+               fop_first = scan;
+               nfops++;
+               scan = pco_prev_instr(scan);
+            }
+            if (nfops < 3U) {
+               instr = pco_next_instr(instr);
+               continue;
+            }
+            /* Verify zero dependency from [grp_first .. instr] on [fop_first .. fop_last]
+             * (and avoid moving across anything that reads grp_first..instr).
+             */
+            bool dep = false;
+            for (pco_instr *it = grp_first; it; it = pco_next_instr(it)) {
+               if (instr_depends_on_range(it, fop_first, prev)) {
+                  dep = true;
+                  break;
+               }
+               if (it == instr)
+                  break;
+            }
+            if (dep) {
+               instr = pco_next_instr(instr);
+               continue;
+            }
+            /* Move [grp_first .. instr] immediately BEFORE fop_first!
+             * (Keep any COMP pseudos attached to UNPCK in place right after instr.)
+             */
+            pco_instr *next_after = pco_next_instr(instr);
+            pco_instr *move_it = grp_first;
+            while (move_it) {
+               pco_instr *nxt = (move_it == instr) ? NULL : pco_next_instr(move_it);
+               list_del(&move_it->link);
+               list_addtail(&move_it->link, &fop_first->link);
+               move_it = nxt;
+            }
+            progress = true;
+            instr = next_after;
+         }
+      }
+   }
+   return progress;
+}
+
+
+static bool is_upck_quad(const pco_instr *in)
+{
+   return in->op == PCO_OP_UNPCK &&
+          pco_instr_get_rpt(in) == 4U &&
+          pco_instr_get_pck_fmt(in) == PCO_PCK_FMT_U8888 &&
+          pco_instr_get_scale(in);
+}
+
+static bool is_volcanic_fop_ilp_op(const pco_instr *in, const pco_block *block)
+{
+   return is_volcanic_compute_fop(in, block);
+}
+
+/* Interleave independent SSA and VREG-accumulator FOP chains inside compute
+ * loops without reassociating arithmetic or exceeding the run's live SSA
+ * budget (orig_peak + max_extra_live, capped strictly inside the block's
+ * occupancy bucket). Tracking VREG RAW/WAR/WAW edges keeps per-token
+ * accumulators inside the same run so serial dot chains interleave 1:1 with
+ * independent reduction trees, using critical-path height as a tie-breaker
+ * when distance is satisfied.
+ */
+static bool volcanic_fop_ilp_run(pco_func *func, pco_block *block,
+                                 pco_instr *first, pco_instr *last,
+                                 unsigned min_dist, unsigned max_extra_live)
+{
+   unsigned cap = 0;
+   unsigned n_comp = 0;
+   for (pco_instr *it = first; it; it = pco_next_instr(it)) {
+      if (is_volcanic_fop_ilp_op(it, block))
+         cap++;
+      else if (it->op == PCO_OP_COMP || it->op == PCO_OP_VEC)
+         n_comp++;
+      if (it == last)
+         break;
+   }
+   if (cap < 6U || cap > 96U)
+      return false;
+
+   pco_instr **ins = rzalloc_array_size(func, sizeof(*ins), cap);
+   pco_instr **comps = n_comp ? rzalloc_array_size(func, sizeof(*comps), n_comp) : NULL;
+   unsigned ci = 0, fi = 0;
+   for (pco_instr *it = first; it; it = pco_next_instr(it)) {
+      if (is_volcanic_fop_ilp_op(it, block))
+         ins[fi++] = it;
+      else if (it->op == PCO_OP_COMP || it->op == PCO_OP_VEC)
+         comps[ci++] = it;
+      if (it == last)
+         break;
+   }
+
+   bool changed = false;
+   bool *is_ssa = NULL;
+   bool *dep = NULL;
+   unsigned *in_deg = NULL;
+   bool *done = NULL;
+   unsigned *order = NULL;
+   unsigned *ext_use = NULL;
+   unsigned *rem_uses = NULL;
+   unsigned *height = NULL;
+
+   is_ssa = rzalloc_array_size(func, sizeof(bool), cap);
+   for (unsigned i = 0; i < cap; ++i)
+      is_ssa[i] = pco_ref_is_ssa(ins[i]->dest[0]);
+
+   /* Bail if any COMP/VEC pseudo reads an SSA FOP defined inside this run. */
+   for (unsigned c = 0; c < n_comp; ++c) {
+      pco_foreach_instr_src_ssa (sr, comps[c]) {
+         for (unsigned i = 0; i < cap; ++i) {
+            if (is_ssa[i] && sr->val == ins[i]->dest[0].val)
+               goto out;
+         }
+      }
+   }
+
+   dep = rzalloc_array_size(func, sizeof(bool), cap * cap);
+   in_deg = rzalloc_array_size(func, sizeof(unsigned), cap);
+   done = rzalloc_array_size(func, sizeof(bool), cap);
+   order = rzalloc_array_size(func, sizeof(unsigned), cap);
+   ext_use = rzalloc_array_size(func, sizeof(unsigned), cap);
+   rem_uses = rzalloc_array_size(func, sizeof(unsigned), cap);
+   height = rzalloc_array_size(func, sizeof(unsigned), cap);
+
+   for (unsigned j = 0; j < cap; ++j) {
+      for (unsigned i = 0; i < j; ++i) {
+         bool has = false;
+         if (is_ssa[i]) {
+            unsigned dval = ins[i]->dest[0].val;
+            pco_foreach_instr_src_ssa (sr, ins[j]) {
+               if (sr->val == dval) {
+                  has = true;
+                  break;
+               }
+            }
+            if (has)
+               rem_uses[i]++;
+         } else {
+            /* VREG dest: preserve RAW and WAW ordering. */
+            unsigned dval = ins[i]->dest[0].val;
+            if (!is_ssa[j] && ins[j]->dest[0].val == dval) {
+               has = true;
+            } else {
+               pco_foreach_instr_src (sr, ins[j]) {
+                  if (pco_ref_is_vreg(*sr) && sr->val == dval) {
+                     has = true;
+                     break;
+                  }
+               }
+            }
+         }
+         if (!has && !is_ssa[j]) {
+            /* VREG dest on j: preserve WAR ordering against reads in i. */
+            unsigned dval = ins[j]->dest[0].val;
+            pco_foreach_instr_src (sr, ins[i]) {
+               if (pco_ref_is_vreg(*sr) && sr->val == dval) {
+                  has = true;
+                  break;
+               }
+            }
+         }
+         if (has) {
+            dep[i * cap + j] = true;
+            in_deg[j]++;
+         }
+      }
+   }
+
+   for (int i = (int)cap - 1; i >= 0; --i) {
+      unsigned h = 1U;
+      for (unsigned j = (unsigned)i + 1U; j < cap; ++j) {
+         if (dep[(unsigned)i * cap + j] && height[j] + 1U > h)
+            h = height[j] + 1U;
+      }
+      height[i] = h;
+   }
+
+   for (pco_instr *sc = pco_next_instr(last); sc; sc = pco_next_instr(sc)) {
+      pco_foreach_instr_src_ssa (sr, sc) {
+         for (unsigned i = 0; i < cap; ++i) {
+            if (is_ssa[i] && sr->val == ins[i]->dest[0].val)
+               ext_use[i] = 1U;
+         }
+      }
+   }
+
+   int orig_live = 0, orig_peak = 0;
+   unsigned *orig_rem = rzalloc_array_size(func, sizeof(unsigned), cap);
+   memcpy(orig_rem, rem_uses, cap * sizeof(unsigned));
+   for (unsigned i = 0; i < cap; ++i) {
+      for (unsigned k = 0; k < i; ++k) {
+         if (is_ssa[k] && dep[k * cap + i]) {
+            orig_rem[k]--;
+            if (orig_rem[k] == 0U && !ext_use[k])
+               orig_live--;
+         }
+      }
+      if (is_ssa[i])
+         orig_live++;
+      if (orig_live > orig_peak)
+         orig_peak = orig_live;
+   }
+   ralloc_free(orig_rem);
+
+   /* For large dual-chain runs (>= 60 FOPs, e.g. 32 serial FMAs + 31 reduction
+    * FADDs), cap target distance at 2 so the pair interleaves 1:1 instead of
+    * exhausting the tree 2:1 halfway through the serial chain.
+    */
+   unsigned eff_dist = (cap >= 60U) ? MIN2(min_dist, 2U) : min_dist;
+   int live_cap = orig_peak + (int)max_extra_live;
+   int cur_live = 0;
+   unsigned out_n = 0;
+   int last_def[4] = { -1, -1, -1, -1 };
+
+   while (out_n < cap) {
+      int best = -1;
+      int best_score = -1000000;
+      for (unsigned i = 0; i < cap; ++i) {
+         if (done[i] || in_deg[i] != 0U)
+            continue;
+         int kills = 0;
+         for (unsigned k = 0; k < i; ++k) {
+            if (is_ssa[k] && dep[k * cap + i] && rem_uses[k] == 1U && !ext_use[k])
+               kills++;
+         }
+         int next_live = cur_live + (is_ssa[i] ? 1 : 0) - kills;
+         if (next_live > live_cap)
+            continue;
+
+         unsigned dist = eff_dist;
+         for (unsigned d = 0; d < 4U && d < out_n; ++d) {
+            int p = last_def[d];
+            if (p >= 0 && dep[(unsigned)p * cap + i]) {
+               dist = d + 1U;
+               break;
+            }
+         }
+         int score = (int)(MIN2(dist, eff_dist) * 1000U) + kills * 50 +
+                     (int)height[i] * 10 - (int)i;
+         if (best < 0 || score > best_score) {
+            best = (int)i;
+            best_score = score;
+         }
+      }
+      if (best < 0)
+         break;
+
+      unsigned u = (unsigned)best;
+      done[u] = true;
+      order[out_n++] = u;
+      for (unsigned k = 0; k < u; ++k) {
+         if (is_ssa[k] && dep[k * cap + u]) {
+            rem_uses[k]--;
+            if (rem_uses[k] == 0U && !ext_use[k])
+               cur_live--;
+         }
+      }
+      if (is_ssa[u])
+         cur_live++;
+      for (unsigned j = 0; j < cap; ++j) {
+         if (dep[u * cap + j])
+            in_deg[j]--;
+      }
+      last_def[3] = last_def[2];
+      last_def[2] = last_def[1];
+      last_def[1] = last_def[0];
+      last_def[0] = (int)u;
+   }
+
+   if (out_n == cap) {
+      for (unsigned i = 0; i < cap; ++i) {
+         if (order[i] != i) {
+            changed = true;
+            break;
+         }
+      }
+   }
+   if (changed) {
+      pco_instr *anchor = pco_next_instr(last);
+      struct list_head *insert_before = anchor ? &anchor->link : &block->instrs;
+      for (unsigned c = 0; c < n_comp; ++c) {
+         list_del(&comps[c]->link);
+         list_addtail(&comps[c]->link, insert_before);
+      }
+      for (unsigned i = 0; i < cap; ++i) {
+         list_del(&ins[order[i]]->link);
+         list_addtail(&ins[order[i]]->link, insert_before);
+      }
+   }
+
+out:
+   ralloc_free(ins);
+   ralloc_free(is_ssa);
+   ralloc_free(height);
+   ralloc_free(comps);
+   ralloc_free(dep);
+   ralloc_free(in_deg);
+   ralloc_free(done);
+   ralloc_free(order);
+   ralloc_free(ext_use);
+   ralloc_free(rem_uses);
+   return changed;
+}
+
+static bool is_pure_upck_quad(const pco_instr *in)
+{
+   return is_upck_quad(in) && in->num_dests == 1 &&
+          pco_ref_is_ssa(in->dest[0]) &&
+          pco_instr_has_default_exec(in) &&
+          (!pco_instr_has_atom(in) || !pco_instr_get_atom(in)) &&
+          (!pco_instr_has_end(in) || !pco_instr_get_end(in));
+}
+
+static bool is_pure_addr_arith_op(const pco_instr *in)
+{
+   if (in->num_dests != 1 || !pco_ref_is_ssa(in->dest[0]) ||
+       pco_ref_get_chans(in->dest[0]) != 1U ||
+       (pco_instr_has_rpt(in) && pco_instr_get_rpt(in) != 1U) ||
+       (pco_instr_has_exec_cnd(in) && !pco_instr_has_default_exec(in)) ||
+       (pco_instr_has_atom(in) && pco_instr_get_atom(in)) ||
+       (pco_instr_has_end(in) && pco_instr_get_end(in)))
+      return false;
+   pco_foreach_instr_src (sr, in) {
+      if (pco_ref_is_drc(*sr) || pco_ref_is_pred(*sr))
+         return false;
+   }
+   switch (in->op) {
+   case PCO_OP_IADD32:
+   case PCO_OP_IMUL32:
+   case PCO_OP_SHIFT:
+   case PCO_OP_LOGICAL:
+      return true;
+   default:
+      return false;
+   }
+}
+
+static bool is_cover_load_op(const pco_instr *in)
+{
+   return in->op == PCO_OP_LD_BUFFER || in->op == PCO_OP_LD_BOUNDED ||
+          in->op == PCO_OP_LD_BLOCK;
+}
+
+/* Position a batched rpt4 UNPCK wave immediately after a DMA load (+ WDF and
+ * COMP/VEC pseudos) so the DMA FS1 drain can defer past the wave instead of
+ * stalling immediately on an in-place address update (Case A) or dependent
+ * FOP consumer (Case B).
+ */
+static bool schedule_volcanic_upck_dma_cover(pco_shader *shader)
+{
+   bool progress = false;
+   pco_foreach_func_in_shader (func, shader) {
+      if (shader->stage != MESA_SHADER_COMPUTE || shader->data.common.uses.barriers)
+         continue;
+      pco_foreach_block_in_func (block, func) {
+         if (!block_in_loop(block))
+            continue;
+         pco_instr *it = pco_first_instr(block);
+         while (it && it->parent_block == block) {
+            if (!is_cover_load_op(it)) {
+               it = pco_next_instr(it);
+               continue;
+            }
+            pco_instr *ld = it;
+            pco_instr *anchor = pco_next_instr(ld);
+            while (anchor && anchor->parent_block == block &&
+                   (anchor->op == PCO_OP_WDF || anchor->op == PCO_OP_COMP ||
+                    anchor->op == PCO_OP_VEC))
+               anchor = pco_next_instr(anchor);
+            if (!anchor || anchor->parent_block != block) {
+               it = pco_next_instr(ld);
+               continue;
+            }
+
+            /* Case A: ld -> [1..4 pure scalar addr arith] -> UNPCK wave. */
+            unsigned n_addr = 0;
+            pco_instr *sc = anchor;
+            while (sc && sc->parent_block == block && n_addr < 4U &&
+                   is_pure_addr_arith_op(sc)) {
+               if (instr_depends_on_range(sc, ld, anchor))
+                  break;
+               n_addr++;
+               sc = pco_next_instr(sc);
+            }
+            if (n_addr > 0U && sc && sc->parent_block == block &&
+                is_pure_upck_quad(sc)) {
+               pco_instr *u_first = sc;
+               pco_instr *u_last = sc;
+               pco_instr *nx = pco_next_instr(sc);
+               while (nx && nx->parent_block == block && is_pure_upck_quad(nx)) {
+                  u_last = nx;
+                  nx = pco_next_instr(nx);
+               }
+               pco_instr *addr_last = pco_prev_instr(u_first);
+               bool dep = false;
+               for (pco_instr *u = u_first; u; u = pco_next_instr(u)) {
+                  if (instr_depends_on_range(u, anchor, addr_last)) {
+                     dep = true;
+                     break;
+                  }
+                  if (u == u_last)
+                     break;
+               }
+               if (!dep) {
+                  pco_instr *insert_before = pco_next_instr(u_last);
+                  struct list_head *ins_lh =
+                     insert_before ? &insert_before->link : &block->instrs;
+                  pco_instr *mv = anchor;
+                  while (mv) {
+                     pco_instr *next_mv =
+                        (mv == addr_last) ? NULL : pco_next_instr(mv);
+                     list_del(&mv->link);
+                     list_addtail(&mv->link, ins_lh);
+                     mv = next_mv;
+                  }
+                  progress = true;
+                  it = insert_before;
+                  continue;
+               }
+            }
+
+            /* Case B: ld -> [pure FOPs (+COMP/VEC)] -> UNPCK wave. */
+            pco_instr *f_scan = anchor;
+            unsigned n_fop = 0;
+            while (f_scan && f_scan->parent_block == block &&
+                   (is_upck_fop_op(f_scan->op) || f_scan->op == PCO_OP_COMP ||
+                    f_scan->op == PCO_OP_VEC)) {
+               if (is_upck_fop_op(f_scan->op))
+                  n_fop++;
+               f_scan = pco_next_instr(f_scan);
+            }
+            if (n_fop > 0U && f_scan && f_scan->parent_block == block &&
+                is_pure_upck_quad(f_scan)) {
+               pco_instr *u_first = f_scan;
+               pco_instr *u_last = f_scan;
+               pco_instr *nx = pco_next_instr(f_scan);
+               while (nx && nx->parent_block == block && is_pure_upck_quad(nx)) {
+                  u_last = nx;
+                  nx = pco_next_instr(nx);
+               }
+               pco_instr *gap_end = pco_prev_instr(u_first);
+               bool dep = false;
+               for (pco_instr *u = u_first; u; u = pco_next_instr(u)) {
+                  if (instr_depends_on_range(u, ld, gap_end)) {
+                     dep = true;
+                     break;
+                  }
+                  if (u == u_last)
+                     break;
+               }
+               if (!dep) {
+                  pco_instr *mv = u_first;
+                  while (mv) {
+                     pco_instr *next_mv =
+                        (mv == u_last) ? NULL : pco_next_instr(mv);
+                     list_del(&mv->link);
+                     list_addtail(&mv->link, &anchor->link);
+                     mv = next_mv;
+                  }
+                  progress = true;
+                  it = nx;
+                  continue;
+               }
+            }
+            it = pco_next_instr(ld);
+         }
+      }
+   }
+   return progress;
+}
+
+static bool schedule_volcanic_fop_ilp(pco_shader *shader, unsigned min_dist,
+                                      unsigned max_extra)
+{
+   bool progress = false;
+   pco_foreach_func_in_shader (func, shader) {
+      if (shader->stage != MESA_SHADER_COMPUTE || shader->data.common.uses.barriers)
+         continue;
+      unsigned n_unpck = 0;
+      pco_foreach_instr_in_func (ui, func) {
+         if (is_upck_quad(ui))
+            n_unpck++;
+      }
+      /* When batching 8 rpt4 UNPCK quads per wave in large compute kernels,
+       * cap ILP distance at 2 so the live FOP tree stays within the 128T
+       * occupancy bucket (oW=4) instead of spilling to 130T/oW=3.
+       */
+      unsigned func_dist = (n_unpck >= 32U) ? MIN2(min_dist, 2U) : min_dist;
+      pco_foreach_block_in_func (block, func) {
+         if (!block_in_loop(block))
+            continue;
+         unsigned hr = volcanic_block_headroom(func, block);
+         unsigned blk_extra = MAX2(max_extra, MIN2(4U, hr));
+         pco_instr *it = pco_first_instr(block);
+         while (it && it->parent_block == block) {
+            if (!is_volcanic_fop_ilp_op(it, block)) {
+               it = pco_next_instr(it);
+               continue;
+            }
+            pco_instr *first = it;
+            pco_instr *last = it;
+            pco_instr *nx = pco_next_instr(it);
+            while (nx && nx->parent_block == block &&
+                   (is_volcanic_fop_ilp_op(nx, block) ||
+                    nx->op == PCO_OP_COMP || nx->op == PCO_OP_VEC)) {
+               if (is_volcanic_fop_ilp_op(nx, block))
+                  last = nx;
+               nx = pco_next_instr(nx);
+            }
+            unsigned blk_dist = (n_unpck >= 32U)
+                                   ? func_dist
+                                   : ((hr >= 4U) ? min_dist : MIN2(min_dist, 2U));
+            progress |= volcanic_fop_ilp_run(func, block, first, last,
+                                             blk_dist, blk_extra);
+            it = pco_next_instr(last);
+         }
+      }
+   }
+   return progress;
+}
+
+static bool schedule_volcanic_upck_batch(pco_shader *shader, unsigned max_k)
+{
+   bool progress = false;
+   if (max_k < 2U)
+      return false;
+
+   pco_foreach_func_in_shader (func, shader) {
+      if (shader->stage != MESA_SHADER_COMPUTE || shader->data.common.uses.barriers)
+         continue;
+      unsigned n_unpck = 0;
+      pco_foreach_instr_in_func (it, func) {
+         if (is_upck_quad(it))
+            n_unpck++;
+      }
+      if (n_unpck < 4U)
+         continue;
+
+      pco_foreach_block_in_func (block, func) {
+         if (!block_in_loop(block))
+            continue;
+         /* Large batched kernels (n_unpck >= 32) already sit in the 128T
+          * (oW=4) bucket where pre-coalesce block_has_upck_prefetch_headroom
+          * under-estimates live vector loads; batch up to max_k (8) to hide
+          * b128 DMAs and merge FOP reduction runs. Smaller kernels keep the
+          * 96T (oW=5) cap at 4 (or 1 when tight against an occupancy cliff).
+          */
+         unsigned blk_k;
+         if (n_unpck >= 32U) {
+            blk_k = MIN2(max_k, 8U);
+         } else {
+            blk_k = MIN2(max_k, 4U);
+            if (!block_has_upck_prefetch_headroom_margin(func, block, 8U))
+               blk_k = 1U;
+         }
+
+         /* Walk block collecting consecutive pure (pre[0..2], UNPCK) runs
+          * separated only by COMP/VEC pseudos and independent FOPs.
+          * Hoist each subsequent (pre, UNPCK) right behind the first UNPCK,
+          * keeping all pre ops together BEFORE all UNPCKs!
+          */
+         pco_instr *it = pco_first_instr(block);
+         while (it && it->parent_block == block) {
+            if (!is_upck_quad(it)) {
+               it = pco_next_instr(it);
+               continue;
+            }
+            /* Collect first group's pre ops + UNPCK. */
+            pco_instr *pre_first[8], *pre_last[8], *unpcks[8];
+            unsigned k = 0;
+            pco_instr *grp0_first = it;
+            pco_instr *pv = pco_prev_instr(it);
+            unsigned pre0 = 0;
+            while (pv && pv->parent_block == block && pre0 < 2U &&
+                   (pv->op == PCO_OP_LOGICAL || pv->op == PCO_OP_SHIFT) &&
+                   pco_instr_get_rpt(pv) == 1U &&
+                   pv->num_dests == 1 && pco_ref_is_ssa(pv->dest[0]) &&
+                   instr_depends_on_range(grp0_first, pv, grp0_first)) {
+               grp0_first = pv;
+               pv = pco_prev_instr(pv);
+               pre0++;
+            }
+            pre_first[0] = (pre0 > 0) ? grp0_first : NULL;
+            pre_last[0] = (pre0 > 0) ? pco_prev_instr(it) : NULL;
+            unpcks[0] = it;
+            k = 1;
+
+            pco_instr *scan = pco_next_instr(it);
+            while (k < blk_k && scan && scan->parent_block == block) {
+               /* Skip COMP/VEC pseudos and independent FOPs. */
+               while (scan && scan->parent_block == block &&
+                      (scan->op == PCO_OP_COMP || scan->op == PCO_OP_VEC ||
+                       is_upck_fop_op(scan->op))) {
+                  scan = pco_next_instr(scan);
+               }
+               if (!scan || scan->parent_block != block)
+                  break;
+               /* Optional 1-2 pure BIT/SHIFT producers. */
+               pco_instr *pf = NULL, *pl = NULL;
+               pco_instr *u = scan;
+               if ((u->op == PCO_OP_LOGICAL || u->op == PCO_OP_SHIFT) &&
+                   pco_instr_get_rpt(u) == 1U && u->num_dests == 1 &&
+                   pco_ref_is_ssa(u->dest[0])) {
+                  pf = u;
+                  pl = u;
+                  u = pco_next_instr(u);
+                  if (u && u->parent_block == block &&
+                      (u->op == PCO_OP_LOGICAL || u->op == PCO_OP_SHIFT) &&
+                      pco_instr_get_rpt(u) == 1U && u->num_dests == 1 &&
+                      pco_ref_is_ssa(u->dest[0])) {
+                     pl = u;
+                     u = pco_next_instr(u);
+                  }
+               }
+               if (!u || u->parent_block != block || !is_upck_quad(u))
+                  break;
+               /* Verify [pf..u] does not depend on anything in [pco_next(unpcks[k-1]) .. prev(pf or u)]. */
+               pco_instr *gap_start = pco_next_instr(unpcks[k - 1]);
+               pco_instr *check_first = pf ? pf : u;
+               pco_instr *gap_end = pco_prev_instr(check_first);
+               bool dep = false;
+               if (gap_start && gap_end && check_first != gap_start) {
+                  for (pco_instr *c = check_first; c; c = pco_next_instr(c)) {
+                     if (instr_depends_on_range(c, gap_start, gap_end)) {
+                        dep = true;
+                        break;
+                     }
+                     if (c == u)
+                        break;
+                  }
+               }
+               /* Also ensure pf..pl doesn't depend on earlier unpcks[0..k-1] */
+               if (!dep && pf) {
+                  for (pco_instr *c = pf; c; c = pco_next_instr(c)) {
+                     for (unsigned j = 0; j < k; ++j) {
+                        if (instr_depends_on_range(c, unpcks[j], unpcks[j])) {
+                           dep = true;
+                           break;
+                        }
+                     }
+                     if (dep || c == pl)
+                        break;
+                  }
+               }
+               if (dep)
+                  break;
+               pre_first[k] = pf;
+               pre_last[k] = pl;
+               unpcks[k] = u;
+               k++;
+               scan = pco_next_instr(u);
+            }
+
+            if (k >= 2U) {
+               /* Reorder: [all pre_first..pre_last] then [all unpcks] right before unpcks[0]. */
+               /* Group pure single-op LOGICAL (sh0) before SHIFT+LOGICAL (sh2)
+                * so BIT_LUT16 wf_tail stays homogeneous per shift mode.
+                */
+               pco_instr *anchor = unpcks[0];
+               for (unsigned pass = 0; pass < 2U; ++pass) {
+                  for (unsigned j = 0; j < k; ++j) {
+                     if (!pre_first[j])
+                        continue;
+                     bool has_shift = (pre_first[j]->op == PCO_OP_SHIFT);
+                     if ((pass == 0U) == has_shift)
+                        continue;
+                     pco_instr *m = pre_first[j];
+                     while (m) {
+                        pco_instr *nxt = (m == pre_last[j]) ? NULL : pco_next_instr(m);
+                        list_del(&m->link);
+                        list_addtail(&m->link, &anchor->link);
+                        m = nxt;
+                     }
+                  }
+               }
+               pco_instr *u_anchor = pco_next_instr(unpcks[0]);
+               for (unsigned j = 1; j < k; ++j) {
+                  list_del(&unpcks[j]->link);
+                  list_addtail(&unpcks[j]->link, &u_anchor->link);
+               }
+               progress = true;
+               it = scan;
+            } else {
+               it = pco_next_instr(it);
+            }
+         }
+      }
+   }
+   return progress;
+}
+
+static bool is_foldable_vreg_acc_fmad(const pco_instr *in)
+{
+   return in->op == PCO_OP_FMAD && in->num_dests == 1 && in->num_srcs == 3 &&
+          pco_instr_has_default_exec(in) &&
+          (!pco_instr_has_rpt(in) || pco_instr_get_rpt(in) == 1U) &&
+          (!pco_instr_has_atom(in) || !pco_instr_get_atom(in)) &&
+          (!pco_instr_has_end(in) || !pco_instr_get_end(in));
+}
+
+/* Fold redundant SSA-wrapping VREG accumulator pairs in large batched compute
+ * kernels (n_unpck >= 32):
+ *   fmad %t, a, b, $v
+ *   ... (no reference to $v) ...
+ *   fmad $v, c, d, %t
+ * into writing and reading $v directly. This eliminates the temporary SSA live
+ * range across long FOP runs and lets the ILP scheduler track RAW/WAW/WAR on
+ * $v directly.
+ */
+static bool fold_volcanic_vreg_acc_wrappers(pco_shader *shader)
+{
+   bool progress = false;
+   if (shader->stage != MESA_SHADER_COMPUTE || shader->data.common.uses.barriers)
+      return false;
+
+   pco_foreach_func_in_shader (func, shader) {
+      unsigned n_unpck = 0;
+      pco_foreach_instr_in_func (ui, func) {
+         if (is_upck_quad(ui))
+            n_unpck++;
+      }
+      if (n_unpck < 32U)
+         continue;
+
+      pco_foreach_block_in_func (block, func) {
+         if (!block_in_loop(block))
+            continue;
+         pco_foreach_instr_in_block (def, block) {
+            if (!is_foldable_vreg_acc_fmad(def) ||
+                !pco_ref_is_ssa(def->dest[0]) ||
+                pco_ref_get_chans(def->dest[0]) != 1U ||
+                pco_ref_get_bits(def->dest[0]) != 32U ||
+                !pco_ref_is_vreg(def->src[2]) ||
+                pco_ref_get_chans(def->src[2]) != 1U ||
+                pco_ref_get_bits(def->src[2]) != 32U ||
+                pco_ref_has_mods_set(def->src[2]))
+               continue;
+
+            unsigned tval = def->dest[0].val;
+            unsigned vval = def->src[2].val;
+
+            pco_instr *use = NULL;
+            for (pco_instr *scan = pco_next_instr(def);
+                 scan && scan->parent_block == block;
+                 scan = pco_next_instr(scan)) {
+               bool refs_v = false;
+               pco_foreach_instr_dest (pd, scan) {
+                  if (pco_ref_is_vreg(*pd) && pd->val == vval) {
+                     refs_v = true;
+                     break;
+                  }
+               }
+               if (!refs_v) {
+                  pco_foreach_instr_src (ps, scan) {
+                     if (pco_ref_is_vreg(*ps) && ps->val == vval) {
+                        refs_v = true;
+                        break;
+                     }
+                  }
+               }
+               if (refs_v) {
+                  use = scan;
+                  break;
+               }
+            }
+            if (!use || !is_foldable_vreg_acc_fmad(use) ||
+                !pco_ref_is_vreg(use->dest[0]) || use->dest[0].val != vval ||
+                pco_ref_get_chans(use->dest[0]) != 1U ||
+                pco_ref_get_bits(use->dest[0]) != 32U ||
+                pco_ref_has_mods_set(use->dest[0]) ||
+                !pco_ref_is_ssa(use->src[2]) || use->src[2].val != tval ||
+                pco_ref_has_mods_set(use->src[2]))
+               continue;
+
+            bool bad_use = false;
+            for (unsigned s = 0; s < 2U; ++s) {
+               if ((pco_ref_is_vreg(use->src[s]) && use->src[s].val == vval) ||
+                   (pco_ref_is_ssa(use->src[s]) && use->src[s].val == tval)) {
+                  bad_use = true;
+                  break;
+               }
+            }
+            if (bad_use)
+               continue;
+
+            unsigned t_uses = 0;
+            pco_foreach_instr_in_func (it, func) {
+               pco_foreach_instr_src_ssa (ps, it) {
+                  if (ps->val == tval) {
+                     t_uses++;
+                     if (t_uses > 1U || it != use || ps != &use->src[2]) {
+                        bad_use = true;
+                        break;
+                     }
+                  }
+               }
+               if (bad_use)
+                  break;
+            }
+            if (bad_use || t_uses != 1U)
+               continue;
+
+            pco_ref v_ref = pco_ref_reset_mods(use->dest[0]);
+            def->dest[0] = v_ref;
+            use->src[2] = v_ref;
+            progress = true;
+         }
+      }
+   }
+   return progress;
+}
+
 bool pco_schedule(pco_shader *shader)
 {
    bool progress = false;
    if ((shader->stage == MESA_SHADER_FRAGMENT ||
-        shader->stage == MESA_SHADER_VERTEX) &&
+        shader->stage == MESA_SHADER_VERTEX ||
+        shader->stage == MESA_SHADER_COMPUTE) &&
        !shader->data.volcanic.disable_sample_schedule &&
        shader->ctx->dev_info->ident.arch == PVR_DEVICE_ARCH_VOLCANIC) {
       bool sample_progress = false;
-      const bool allow_vreg = true;
+      const bool is_compute = shader->stage == MESA_SHADER_COMPUTE;
+      const bool allow_vreg = !shader->data.volcanic.disable_sample_vreg_alias;
+      const unsigned max_samples = is_compute ? 2U : 3U;
       pco_foreach_func_in_shader (func, shader) {
          pco_foreach_block_in_func (block, func)
-            sample_progress |= schedule_volcanic_samples(block, allow_vreg);
+            sample_progress |= schedule_volcanic_samples(block, allow_vreg,
+                                                         max_samples);
       }
       shader->data.volcanic.sample_schedule_applied |= sample_progress;
       progress |= sample_progress;
@@ -1365,11 +2961,15 @@ bool pco_schedule(pco_shader *shader)
        pco_volcanic_wf_tail_enabled()) {
       progress |= schedule_volcanic_fmad_rows(shader);
       progress |= schedule_volcanic_compute_fop_waves(shader);
+      progress |= schedule_volcanic_alu_waves(shader);
+      progress |= schedule_volcanic_upck_prefetch(shader);
+      progress |= schedule_volcanic_upck_batch(shader, 8U);
+      progress |= schedule_volcanic_upck_dma_cover(shader);
+      progress |= fold_volcanic_vreg_acc_wrappers(shader);
+      progress |= schedule_volcanic_fop_ilp(shader, 3U, 0U);
    }
    if (shader->ctx->dev_info->ident.arch == PVR_DEVICE_ARCH_VOLCANIC &&
-       pco_volcanic_wf_tail_enabled() &&
-       (shader->stage != MESA_SHADER_COMPUTE || shader->data.cs.local_shmem ||
-        shader->data.cs.global_shmem)) {
+       pco_volcanic_wf_tail_enabled()) {
       pco_foreach_func_in_shader (func, shader)
          progress |= schedule_volcanic_selects(func);
    }
@@ -1389,14 +2989,22 @@ bool pco_schedule(pco_shader *shader)
     * the two addresses independent without retaining extra TEMPs.
     */
    if (shader->stage == MESA_SHADER_COMPUTE &&
-       ((shader->data.cs.global_shmem && shader->data.cs.shmem.count) ||
-        shader->data.cs.local_shmem) &&
        shader->ctx->dev_info->ident.arch == PVR_DEVICE_ARCH_VOLCANIC &&
-       (width > 2 || shader->data.volcanic.schedule_for_pressure ||
-        shader->data.volcanic.batch_staging_loads || shader->data.volcanic.matvec_dual_batch) &&
-       debug_get_bool_option("PVR_VOLCANIC_DMA_LD_BATCH", true))
-      progress |= keep_dma_load_offsets(shader, width,
-         debug_get_bool_option("PVR_VOLCANIC_BATCH_XYZ", true));
+       debug_get_bool_option("PVR_VOLCANIC_DMA_LD_BATCH", true)) {
+      if ((shader->data.cs.global_shmem && shader->data.cs.shmem.count) ||
+          shader->data.cs.local_shmem) {
+         if (width > 2 || shader->data.volcanic.schedule_for_pressure ||
+             shader->data.volcanic.batch_staging_loads || shader->data.volcanic.matvec_dual_batch)
+            progress |= keep_dma_load_offsets(shader, width,
+               debug_get_bool_option("PVR_VOLCANIC_BATCH_XYZ", true));
+      } else {
+         if (coalesce_consecutive_ld_buffer(shader)) {
+            pco_dce(shader);
+            progress = true;
+         }
+         progress |= keep_consecutive_ld_offsets(shader);
+      }
+   }
 
    pco_foreach_func_in_shader (func, shader) {
       pco_foreach_instr_in_func_safe (instr, func) {

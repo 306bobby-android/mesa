@@ -138,6 +138,153 @@ test_kick_prof_disabled(void)
 }
 
 static void
+test_kick_prof_split(void)
+{
+   static const char *const no_hash[] = { "1", "0", "00000000", "36fb854", "36fb854dd", "0x36fb85" };
+   for (uint32_t i = 0U; i < ARRAY_SIZE(no_hash); i++) {
+      setenv("FREEPVR_KICK_PROFILE", no_hash[i], 1);
+      CHECK(pvr_kick_prof_split_hash() == 0U);
+   }
+   setenv("FREEPVR_KICK_PROFILE", "36Fb854d", 1);
+   CHECK(pvr_kick_prof_split_hash() == 0x36fb854dU);
+
+   struct pvr_kick_prof *prof = pvr_kick_prof_create();
+   CHECK(prof != NULL);
+   pvr_kick_prof_begin_submit(prof);
+   struct pvr_kick_info info = {
+      .submit_ns = 100U * MS, .draws = 5U, .width = 1280U, .height = 720U,
+      .samples = 1U, .geom_hash = { 1U, 1U }, .frag_hash = { 0xaU, 0xcU },
+   };
+   uint64_t end_ns = 100U * MS;
+   /* The whole render, then two parts with the same shader. */
+   for (uint32_t part = 0U; part < 3U; part++) {
+      info.part = part;
+      if (part != 0U)
+         info.frag_hash[1] = 0xaU;
+      info.kind = PVR_KICK_GEOM;
+      info.deps = PVR_KICK_DEP_ALL;
+      pvr_kick_prof_track(prof, &info, fake_fence_fd(1, end_ns += 2U * MS));
+      info.kind = PVR_KICK_FRAG_DRAW;
+      pvr_kick_prof_track(prof, &info, fake_fence_fd(1, end_ns += (3U + part) * MS));
+   }
+   static char text[16384];
+   read_log(prof, text, sizeof(text));
+   CHECK(strstr(text, " fls frag.draw ld=- st=- ms=12.000 n=3 "));
+   CHECK(strstr(text, " fs frag.draw ms=3.000 n=1 first=00000001/0000000a"
+                      " last=00000001/0000000c rt=1280x720x1 draws=5 ld=- st=-"
+                      " tb=0 ld_mb=0.000 st_mb=0.000\n"));
+   CHECK(strstr(text, " fs frag.draw ms=4.000 n=1 ") && strstr(text, " part=1\n"));
+   CHECK(strstr(text, " fs frag.draw ms=5.000 n=1 ") && strstr(text, " part=2\n"));
+   uint32_t geom_lines = 0U;
+   for (const char *at = text; (at = strstr(at, " fs geom ms=2.000 n=1 ")); at++)
+      geom_lines++;
+   CHECK(geom_lines == 2U);
+   pvr_kick_prof_destroy(prof);
+   unsetenv("FREEPVR_KICK_PROFILE");
+}
+
+static void
+test_kick_prof_deps(void)
+{
+   /* Explicit wait_all or firmware prevent_all_overlap waits on all engines. */
+   CHECK(pvr_kick_compute_deps(true, false, true, true) == PVR_KICK_DEP_ALL);
+   CHECK(pvr_kick_compute_deps(false, true, true, false) == PVR_KICK_DEP_ALL);
+   CHECK(pvr_kick_compute_deps(false, true, true, true) == PVR_KICK_DEP_ALL);
+   CHECK(pvr_kick_compute_deps(false, true, false, true) == PVR_KICK_DEP_ALL);
+
+   /* Without prevent_all_overlap, overlapping compute/transfer omits FRAG. */
+   CHECK(pvr_kick_compute_deps(false, false, true, true) == PVR_KICK_DEP(COMP));
+   CHECK(pvr_kick_compute_deps(false, false, true, false) == 0U);
+   CHECK(pvr_kick_compute_deps(false, false, false, true) ==
+         (PVR_KICK_DEP(GEOM) | PVR_KICK_DEP(COMP)));
+
+   /* Verify FW-wait attribution: a compute kick following a fragment kick with
+    * prevent_all_overlap=true charges the fragment wait to wait_ns, not dur_ns.
+    */
+   setenv("FREEPVR_KICK_PROFILE", "1", 1);
+   struct pvr_kick_prof *prof = pvr_kick_prof_create();
+   CHECK(prof != NULL);
+   pvr_kick_prof_begin_submit(prof);
+
+   track(prof, PVR_KICK_FRAG_DRAW, PVR_KICK_DEP(FRAG), 1U, 100U * MS, 1, 120U * MS);
+   track(prof, PVR_KICK_COMP_MAIN,
+         pvr_kick_compute_deps(false, false, true, true), 2U, 101U * MS, 1, 104U * MS);
+   track(prof, PVR_KICK_COMP_MAIN,
+         pvr_kick_compute_deps(false, true, true, true), 3U, 102U * MS, 1, 124U * MS);
+   pvr_kick_prof_drain(prof);
+
+   CHECK(prof->stats[PVR_KICK_COMP_MAIN].count == 2U);
+   CHECK(prof->stats[PVR_KICK_COMP_MAIN].total_ns == 7U * MS);
+   CHECK(prof->top_count == 3U);
+   CHECK(prof->top[0].rec.pass == 1U && prof->top[0].dur_ns == 20U * MS &&
+         prof->top[0].wait_ns == 0U);
+   CHECK(prof->top[1].rec.pass == 3U && prof->top[1].dur_ns == 4U * MS &&
+         prof->top[1].wait_ns == 18U * MS);
+   CHECK(prof->top[2].rec.pass == 2U && prof->top[2].dur_ns == 3U * MS &&
+         prof->top[2].wait_ns == 0U);
+   pvr_kick_prof_destroy(prof);
+}
+
+static void
+test_kick_prof_geom_deps(void)
+{
+   /* wait_frag_in_geom=true: waits on volcanic_wait_sync (all engines) when
+    * lanes are joined, or volcanic_gfx_sync (no concurrent COMP) when open.
+    */
+   CHECK(pvr_kick_geom_deps(true, false, false, false) == PVR_KICK_DEP_ALL);
+   CHECK(pvr_kick_geom_deps(true, false, true, false) == PVR_KICK_DEP_ALL);
+   CHECK(pvr_kick_geom_deps(true, false, true, true) == PVR_KICK_DEP_ALL);
+   CHECK(pvr_kick_geom_deps(true, true, false, false) ==
+         (PVR_KICK_DEP(GEOM) | PVR_KICK_DEP(FRAG)));
+   CHECK(pvr_kick_geom_deps(true, true, true, true) ==
+         (PVR_KICK_DEP(GEOM) | PVR_KICK_DEP(FRAG)));
+
+   /* wait_frag_in_geom=false: waits on volcanic_geom_wait_sync only when
+    * non-NULL; still tracks COMP when volcanic_geom_wait_sync holds a compute
+    * pre-pass even while lanes are open.
+    */
+   CHECK(pvr_kick_geom_deps(false, false, false, false) == PVR_KICK_DEP(GEOM));
+   CHECK(pvr_kick_geom_deps(false, true, false, false) == PVR_KICK_DEP(GEOM));
+   CHECK(pvr_kick_geom_deps(false, true, true, false) == PVR_KICK_DEP(GEOM));
+   CHECK(pvr_kick_geom_deps(false, true, true, true) ==
+         (PVR_KICK_DEP(GEOM) | PVR_KICK_DEP(COMP)));
+   CHECK(pvr_kick_geom_deps(false, false, true, true) ==
+         (PVR_KICK_DEP(GEOM) | PVR_KICK_DEP(COMP)));
+   CHECK(pvr_kick_geom_deps(false, false, true, false) == PVR_KICK_DEP(GEOM));
+
+   /* Verify COMP_PRE wait attribution while lanes are open: the wait behind
+    * COMP_PRE must be charged to wait_ns, not folded into geom dur_ns.
+    */
+   setenv("FREEPVR_KICK_PROFILE", "1", 1);
+   struct pvr_kick_prof *prof = pvr_kick_prof_create();
+   CHECK(prof != NULL);
+   CHECK(!pvr_kick_prof_geom_wait_is_comp(prof));
+   pvr_kick_prof_set_geom_wait_comp(prof, true);
+   CHECK(pvr_kick_prof_geom_wait_is_comp(prof));
+   pvr_kick_prof_begin_submit(prof);
+
+   track(prof, PVR_KICK_COMP_PRE, PVR_KICK_DEP(COMP), 1U, 100U * MS, 1,
+         120U * MS);
+   track(prof, PVR_KICK_GEOM,
+         pvr_kick_geom_deps(false, true, true,
+                            pvr_kick_prof_geom_wait_is_comp(prof)),
+         2U, 101U * MS, 1, 125U * MS);
+   pvr_kick_prof_set_geom_wait_comp(prof, false);
+   CHECK(!pvr_kick_prof_geom_wait_is_comp(prof));
+   pvr_kick_prof_drain(prof);
+
+   CHECK(prof->stats[PVR_KICK_GEOM].count == 1U);
+   CHECK(prof->stats[PVR_KICK_GEOM].total_ns == 5U * MS);
+   CHECK(prof->top[0].rec.pass == 1U && prof->top[0].dur_ns == 20U * MS &&
+         prof->top[0].wait_ns == 0U);
+   CHECK(prof->top[1].rec.pass == 2U && prof->top[1].dur_ns == 5U * MS &&
+         prof->top[1].wait_ns == 19U * MS);
+   pvr_kick_prof_destroy(prof);
+   pvr_kick_prof_set_geom_wait_comp(NULL, true);
+   CHECK(!pvr_kick_prof_geom_wait_is_comp(NULL));
+}
+
+static void
 test_kick_prof_histogram(void)
 {
    uint32_t prev = 0U;
@@ -577,6 +724,11 @@ main(void)
       PVR_DIAG_XFER_RSN_ADD(PVR_DIAG_XFER_FBCDC_DST);
       PVR_DIAG_IND_TESS_OVF_ADD(128ULL, 64ULL);
       PVR_DIAG_IND_TESS_OVF_EXPAND_ADD(4096ULL, 24576ULL, 2ULL);
+      PVR_DIAG_TESS_CDM_READY_ADD();
+      PVR_DIAG_TESS_CDM_BLOCKED_ADD(5ULL * 1000000ULL);
+      PVR_DIAG_TESS_OVF_TRUE_ADD();
+      PVR_DIAG_TESS_REPLAY_ADD();
+      PVR_DIAG_TESS_CDM_FALLBACK_ADD();
       PVR_DIAG_SPEC_REJ_ADD(PVR_DIAG_SPEC_REJ_SIMULTANEOUS_USE |
                             PVR_DIAG_SPEC_REJ_COLOR_LOAD);
       PVR_DIAG_B2I_REJ_ADD(PVR_DIAG_B2I_REJ_BPTC_SMALL_BLK |
@@ -602,6 +754,18 @@ main(void)
    CHECK(atomic_load_explicit(&g_diag.max_tess_ovf_tot_i,
                               memory_order_relaxed) == 0U);
    CHECK(atomic_load_explicit(&g_diag.tess_ovf_reg_draws,
+                              memory_order_relaxed) == 0U);
+   CHECK(atomic_load_explicit(&g_diag.tess_cdm_ready,
+                              memory_order_relaxed) == 0U);
+   CHECK(atomic_load_explicit(&g_diag.tess_cdm_blocked,
+                              memory_order_relaxed) == 0U);
+   CHECK(atomic_load_explicit(&g_diag.tess_cdm_wait_ns,
+                              memory_order_relaxed) == 0U);
+   CHECK(atomic_load_explicit(&g_diag.tess_ovf_true,
+                              memory_order_relaxed) == 0U);
+   CHECK(atomic_load_explicit(&g_diag.tess_replay_cnt,
+                              memory_order_relaxed) == 0U);
+   CHECK(atomic_load_explicit(&g_diag.tess_cdm_fallback,
                               memory_order_relaxed) == 0U);
    CHECK(atomic_load_explicit(&g_diag.spec_rej_mask,
                               memory_order_relaxed) == 0U);
@@ -697,6 +861,15 @@ main(void)
    PVR_DIAG_IND_TESS_OVF_EXPAND_ADD(1024ULL, 3072ULL, 1ULL);
    PVR_DIAG_IND_TESS_OVF_EXPAND_ADD(512ULL, 6144ULL, 0ULL);
    PVR_DIAG_IND_TESS_OVF_EXPAND_ADD(2048ULL, 1536ULL, 2ULL);
+   PVR_DIAG_TESS_CDM_READY_ADD();
+   PVR_DIAG_TESS_CDM_READY_ADD();
+   PVR_DIAG_TESS_CDM_BLOCKED_ADD(12ULL * 1000000ULL);
+   PVR_DIAG_TESS_CDM_BLOCKED_ADD(3ULL * 1000000ULL);
+   PVR_DIAG_TESS_OVF_TRUE_ADD();
+   PVR_DIAG_TESS_REPLAY_ADD();
+   PVR_DIAG_TESS_CDM_FALLBACK_ADD();
+   PVR_DIAG_TESS_CDM_FALLBACK_ADD();
+   PVR_DIAG_TESS_CDM_FALLBACK_ADD();
    PVR_DIAG_IND_RSN_ADD(PVR_DIAG_IND_TESS_OTHER);
    PVR_DIAG_IND_RSN_ADD(PVR_DIAG_IND_GS);
    PVR_DIAG_IND_RSN_ADD(PVR_DIAG_IND_GS);
@@ -805,7 +978,7 @@ main(void)
                       "\"ind\":2,\"tess\":1,\"ext\":1,\"int\":1}") != NULL);
    CHECK(strstr(line, "\"sub_cnt\":{\"gfx\":1,\"comp\":2,\"xfer\":3,"
                       "\"qry\":4,\"ind\":5},") != NULL);
-   char expected_ind_rsn[384];
+   char expected_ind_rsn[512];
    snprintf(expected_ind_rsn, sizeof(expected_ind_rsn),
             "\"ind_rsn\":{\"tess_ovf\":2,\"tess_other\":1,"
             "\"gs\":2,\"xfb\":1,\"base\":1,\"barrier\":1,"
@@ -815,7 +988,10 @@ main(void)
             "\"tess_ovf_reg_draws\":3,"
             "\"w_args\":1,\"w_comp_gs\":2,\"w_comp_tess\":3,"
             "\"w_tail\":1,\"w_err\":1,"
-            "\"spec_rej_mask\":%" PRIu32 ",\"spec_rej_last\":%" PRIu32 "},",
+            "\"spec_rej_mask\":%" PRIu32 ",\"spec_rej_last\":%" PRIu32
+            ",\"tess_cdm_ready\":2,\"tess_cdm_blocked\":2"
+            ",\"cdm_wait_ms\":15,\"tess_ovf_true\":1"
+            ",\"tess_replay_cnt\":1,\"tess_cdm_fallback\":3},",
             rej_or, rej_b);
    CHECK(strstr(line, expected_ind_rsn) != NULL);
    char expected_xfer_rsn[256];
@@ -869,6 +1045,18 @@ main(void)
                          memory_order_relaxed);
    atomic_store_explicit(&g_diag.tess_ovf_reg_draws, UINT64_MAX,
                          memory_order_relaxed);
+   atomic_store_explicit(&g_diag.tess_cdm_ready, UINT64_MAX,
+                         memory_order_relaxed);
+   atomic_store_explicit(&g_diag.tess_cdm_blocked, UINT64_MAX,
+                         memory_order_relaxed);
+   atomic_store_explicit(&g_diag.tess_cdm_wait_ns, UINT64_MAX,
+                         memory_order_relaxed);
+   atomic_store_explicit(&g_diag.tess_ovf_true, UINT64_MAX,
+                         memory_order_relaxed);
+   atomic_store_explicit(&g_diag.tess_replay_cnt, UINT64_MAX,
+                         memory_order_relaxed);
+   atomic_store_explicit(&g_diag.tess_cdm_fallback, UINT64_MAX,
+                         memory_order_relaxed);
    atomic_store_explicit(&g_diag.spec_rej_mask, UINT64_MAX,
                          memory_order_relaxed);
    atomic_store_explicit(&g_diag.spec_rej_last, UINT64_MAX,
@@ -911,6 +1099,18 @@ main(void)
    CHECK(atomic_load_explicit(&g_diag.max_tess_ovf_tot_i,
                               memory_order_relaxed) == 0U);
    CHECK(atomic_load_explicit(&g_diag.tess_ovf_reg_draws,
+                              memory_order_relaxed) == 0U);
+   CHECK(atomic_load_explicit(&g_diag.tess_cdm_ready,
+                              memory_order_relaxed) == 0U);
+   CHECK(atomic_load_explicit(&g_diag.tess_cdm_blocked,
+                              memory_order_relaxed) == 0U);
+   CHECK(atomic_load_explicit(&g_diag.tess_cdm_wait_ns,
+                              memory_order_relaxed) == 0U);
+   CHECK(atomic_load_explicit(&g_diag.tess_ovf_true,
+                              memory_order_relaxed) == 0U);
+   CHECK(atomic_load_explicit(&g_diag.tess_replay_cnt,
+                              memory_order_relaxed) == 0U);
+   CHECK(atomic_load_explicit(&g_diag.tess_cdm_fallback,
                               memory_order_relaxed) == 0U);
    CHECK(atomic_load_explicit(&g_diag.spec_rej_mask,
                               memory_order_relaxed) == 0U);
@@ -1262,6 +1462,9 @@ main(void)
    g_null_fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
    CHECK(g_null_fd >= 0);
    test_kick_prof_disabled();
+   test_kick_prof_split();
+   test_kick_prof_deps();
+   test_kick_prof_geom_deps();
    test_kick_prof_histogram();
    test_kick_prof_intervals();
    test_kick_prof_origins();

@@ -412,8 +412,11 @@ static void check_stream(const struct pvr_volcanic_sub_cmd *sub,
          assert(blocks[b++] == BLOCK_USC_FLUSH);
          assert(blocks[b++] == BLOCK_PDS_FENCE);
       }
-      assert(blocks[b++] ==
-             (i > 0 && !fenced ? BLOCK_LOAD_AFTER_USC : BLOCK_LOAD));
+      /* Unbarriered pure transfer, pure compute, and mixed user-transfer +
+       * app-compute streams all elide SD_TYPE_USC (internal transfers,
+       * shadow syncs, and global-shmem streams remain fail-closed).
+       */
+      assert(blocks[b++] == BLOCK_LOAD);
       assert(blocks[b++] == BLOCK_DISPATCH);
    }
    if (trailing_barrier) {
@@ -693,8 +696,9 @@ static void test_other_consumers(void)
    assert(vk.EndCommandBuffer(cmd) == VK_SUCCESS);
 }
 
-/* Copies, fills and updates which don't depend on each other share a job. Each
- * waits for the tasks of the one before, and only the end of the job is fenced.
+/* Copies, fills, updates and dispatches which don't depend on each other share
+ * a job. Pure transfer streams elide SD_TYPE_USC just like pure compute streams;
+ * mixed transfer+compute streams keep SD_TYPE_USC once both kinds are present.
  */
 static void test_independent_copies(void)
 {

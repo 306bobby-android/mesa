@@ -52,6 +52,7 @@ struct pvr_volcanic_fbcdc_table {
    struct pvr_volcanic_fbcdc_pool large_pool;
    VkPipelineLayout raw_copy_pl;
    VkPipeline raw_copy_pipe;
+   VkPipeline raw_copy_pipe16;
 
    /* Bound images that may get a storage shadow, by storage_id. Descriptor sets
     * and command buffers refer to them by ID, because a set may still contain
@@ -149,6 +150,11 @@ struct pvr_volcanic_fbcdc_image {
    uint32_t home_until;
    /* Other resources have used the same memory. */
    bool storage_aliased;
+   /* While moved, whether the compressed backing matches the shadow at the end
+    * of the last submitted command buffer touching this image. Protected by
+    * storage_mtx.
+    */
+   bool moved_compressed_valid;
    uint8_t tile_shape; /* VOLCANIC_FBCDC_TILE_SHAPE_*: 1=8x8, 2=16x4, 3=32x2 */
    uint8_t pixfmt;
    uint8_t swizzle;
@@ -230,6 +236,7 @@ bool pvr_volcanic_fbcdc_stencil_raw_copy_bytes(
    const struct pvr_volcanic_fbcdc_image *dst,
    uint64_t *copy_bytes_out);
 bool pvr_volcanic_fbcdc_raw_copy_cache_get(struct pvr_device *device,
+                                           bool wide_morton,
                                            VkPipelineLayout **pl_out,
                                            VkPipeline **pipe_out);
 bool pvr_volcanic_fbcdc_is_enabled(const struct pvr_device *device);

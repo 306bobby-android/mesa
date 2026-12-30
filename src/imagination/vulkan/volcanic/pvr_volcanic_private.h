@@ -36,6 +36,16 @@
 #define PVR_VOLCANIC_MAX_VERTEX_BINDINGS 16U
 #define PVR_VOLCANIC_MAX_VERTEX_ATTRIBS 32U
 #define PVR_VOLCANIC_MAX_COLOR_ATTACHMENTS 8U
+
+/* Bitmask of fullscreen NDC coverage proven statically from VS gl_Position.
+ * POS_AREA means 2x signed NDC area (x1-x0)*(y2-y0)-(y1-y0)*(x2-x0) > 0
+ * (CW in Y-down framebuffer when vp.width * vp.height > 0).
+ */
+#define PVR_VOLCANIC_FS_COVER_TRI_POS_AREA  (1U << 0)
+#define PVR_VOLCANIC_FS_COVER_TRI_NEG_AREA  (1U << 1)
+#define PVR_VOLCANIC_FS_COVER_QUAD_POS_AREA (1U << 2)
+#define PVR_VOLCANIC_FS_COVER_QUAD_NEG_AREA (1U << 3)
+#define PVR_VOLCANIC_FS_COVER_MASK          0x0fU
 /* Bindings at or above this index fail closed to used+writable. */
 #define PVR_VOLCANIC_STORAGE_BINDING_BITS 64U
 /* Limit of the shared registers used by one vertex or fragment shader. */
@@ -362,6 +372,12 @@ struct pvr_volcanic_pipeline {
          bool vs_has_layer;
          uint16_t vs_clip_cull_planes;
          uint32_t vs_output_clip_planes;
+         uint8_t vs_fullscreen_cover;
+         bool fs_has_discard_or_mask;
+         bool fs_cb_dyn_unsafe;
+         uint8_t fs_cb_opaque_full_mask;
+         uint8_t fs_uncond_color_mask;
+         uint8_t fs_uncond_comp_masks[PVR_VOLCANIC_MAX_COLOR_ATTACHMENTS];
 
          struct pvr_suballoc_bo *vs_shader_bo;
          struct pvr_suballoc_bo *fs_shader_bo;
@@ -1470,6 +1486,16 @@ struct pvr_volcanic_sub_cmd {
    uint32_t prof_frag_hash[2];
    uint32_t prof_origins;
    bool prof_tess;
+   /* Compute/transfer kick bytes and largest image extent for the kick profiler. */
+   uint64_t prof_xfer_bytes;
+   uint32_t prof_xfer_w;
+   uint32_t prof_xfer_h;
+   /* The part of a render which is split at shader changes, from 1. 0 is before
+    * the first draw, or not split.
+    */
+   uint32_t prof_part;
+   uint32_t prof_part_hash;
+   bool prof_started;
 
    /* Opt-in host-side draw/dispatch/barrier attribution (only set when enabled). */
    uint32_t da_sub_id;
@@ -1539,6 +1565,7 @@ struct pvr_volcanic_sub_cmd {
    bool any_draw_writes_depth;
    bool any_draw_reads_stencil;
    bool any_draw_writes_stencil;
+   bool has_inline_clear;
    VkFormat ds_format;
    VkClearDepthStencilValue ds_clear_value;
    uint64_t isp_zlsctl;
@@ -1646,6 +1673,7 @@ struct pvr_volcanic_sub_cmd {
     * descriptor: then no shader can store to it.
     */
    uint32_t fbcdc_storage_id;
+   uint8_t fbcdc_storage_flags;
    bool fbcdc_storage_skip;
    bool has_fused_fbcdc_recompress;
    uint32_t global_shmem_active_stride;
@@ -1742,6 +1770,7 @@ struct pvr_volcanic_draw_state {
    struct pvr_volcanic_vertex_binding_state
       vertex_bindings[PVR_VOLCANIC_MAX_VERTEX_BINDINGS];
    uint32_t vertex_bindings_mask;
+   uint32_t vertex_bindings_gen;
    uint8_t push_constants[PVR_MAX_PUSH_CONSTANTS_SIZE];
    uint32_t push_constants_size;
    uint32_t vs_push_const_gen;
@@ -1762,7 +1791,17 @@ struct pvr_volcanic_attachment_state {
    uint32_t used_views;
 };
 
-#define PVR_VOLCANIC_TEX_STATE_CACHE_SIZE 64U
+#define PVR_VOLCANIC_TEX_STATE_CACHE_WAYS 4U
+#define PVR_VOLCANIC_TEX_STATE_CACHE_SIZE 512U
+#define PVR_VOLCANIC_TEX_STATE_CACHE_BUCKETS \
+   (PVR_VOLCANIC_TEX_STATE_CACHE_SIZE / PVR_VOLCANIC_TEX_STATE_CACHE_WAYS)
+
+static_assert((PVR_VOLCANIC_TEX_STATE_CACHE_WAYS &
+               (PVR_VOLCANIC_TEX_STATE_CACHE_WAYS - 1U)) == 0U,
+              "tex_state_cache ways must be a power of two");
+static_assert((PVR_VOLCANIC_TEX_STATE_CACHE_BUCKETS &
+               (PVR_VOLCANIC_TEX_STATE_CACHE_BUCKETS - 1U)) == 0U,
+              "tex_state_cache buckets must be a power of two");
 
 struct pvr_volcanic_tex_state_cache_entry {
    uint32_t valid_gen;
@@ -1778,15 +1817,85 @@ struct pvr_volcanic_combined_cache_entry {
    uint32_t gather_idx;
 };
 
-#define PVR_VOLCANIC_COMBINED_CACHE_BITS 8U
+#define PVR_VOLCANIC_COMBINED_CACHE_BITS 7U
+#define PVR_VOLCANIC_COMBINED_CACHE_WAYS 4U
+#define PVR_VOLCANIC_COMBINED_CACHE_BUCKETS \
+   (1U << PVR_VOLCANIC_COMBINED_CACHE_BITS)
+#define PVR_VOLCANIC_COMBINED_CACHE_SIZE \
+   (PVR_VOLCANIC_COMBINED_CACHE_BUCKETS * PVR_VOLCANIC_COMBINED_CACHE_WAYS)
+
+static_assert((PVR_VOLCANIC_COMBINED_CACHE_WAYS &
+               (PVR_VOLCANIC_COMBINED_CACHE_WAYS - 1U)) == 0U,
+              "combined_cache ways must be a power of two");
 
 struct pvr_volcanic_combined_cache {
    struct pvr_volcanic_combined_cache_entry
-      entries[1U << PVR_VOLCANIC_COMBINED_CACHE_BITS];
+      entries[PVR_VOLCANIC_COMBINED_CACHE_SIZE];
+   uint32_t next;
 };
 
-/* Return the replacement slot on a miss. The image address and sampler
- * select a slot, but only the complete descriptor identifies both uploads.
+static inline uint64_t
+pvr_volcanic_mix64(uint64_t h)
+{
+   h ^= h >> 30;
+   h *= UINT64_C(0xbf58476d1ce4e5b9);
+   h ^= h >> 27;
+   h *= UINT64_C(0x94d049bb133111eb);
+   return h ^ (h >> 31);
+}
+
+static inline uint64_t
+pvr_volcanic_tex_state_cache_hash(const uint64_t *words, uint32_t size)
+{
+   uint64_t h = (uint64_t)size * UINT64_C(0x9e3779b97f4a7c15);
+   const uint32_t nq = size / 8U;
+   for (uint32_t i = 0U; i < nq; i++) {
+      h ^= words[i] + (uint64_t)(i + 1U) * UINT64_C(0x9e3779b97f4a7c15);
+      h *= UINT64_C(0xbf58476d1ce4e5b9);
+   }
+   return pvr_volcanic_mix64(h);
+}
+
+/* Return the replacement slot on a miss, preferring an invalid way before
+ * round-robin eviction. Exact size and bytes distinguish 16B gather/default
+ * samplers, 32B image/texel descriptors, and 48B combined TPU states.
+ */
+static inline bool
+pvr_volcanic_tex_state_cache_lookup(
+   struct pvr_volcanic_tex_state_cache_entry *entries,
+   uint32_t *next,
+   uint32_t gen,
+   const uint64_t *words,
+   uint32_t size,
+   struct pvr_volcanic_tex_state_cache_entry **slot)
+{
+   const uint64_t h = pvr_volcanic_tex_state_cache_hash(words, size);
+   const uint32_t bucket =
+      (uint32_t)h & (PVR_VOLCANIC_TEX_STATE_CACHE_BUCKETS - 1U);
+   const uint32_t base = bucket * PVR_VOLCANIC_TEX_STATE_CACHE_WAYS;
+   struct pvr_volcanic_tex_state_cache_entry *free_slot = NULL;
+   for (uint32_t w = 0U; w < PVR_VOLCANIC_TEX_STATE_CACHE_WAYS; w++) {
+      struct pvr_volcanic_tex_state_cache_entry *cand = &entries[base + w];
+      if (gen && cand->valid_gen == gen && cand->size == size &&
+          memcmp(cand->words, words, size) == 0) {
+         *slot = cand;
+         return true;
+      }
+      if (!free_slot && (!gen || cand->valid_gen != gen))
+         free_slot = cand;
+   }
+   if (free_slot) {
+      *slot = free_slot;
+   } else {
+      *slot = &entries[base + ((*next)++ &
+                               (PVR_VOLCANIC_TEX_STATE_CACHE_WAYS - 1U))];
+   }
+   return false;
+}
+
+/* Return the replacement slot on a miss, preferring an invalid way before
+ * round-robin eviction. Every byte of the descriptor (image, sampler,
+ * metadata, and gather state) participates in hashing and equality.
  */
 static inline bool pvr_volcanic_combined_cache_lookup(
    struct pvr_volcanic_combined_cache *cache,
@@ -1794,11 +1903,33 @@ static inline bool pvr_volcanic_combined_cache_lookup(
    const struct pvr_combined_image_sampler_descriptor *desc,
    struct pvr_volcanic_combined_cache_entry **slot)
 {
-   const uint64_t key = desc->image.words[1] ^ desc->sampler.words[0];
-   const uint64_t h = key * UINT64_C(0x9e3779b97f4a7c15);
-   *slot = &cache->entries[h >> (64U - PVR_VOLCANIC_COMBINED_CACHE_BITS)];
-   return gen && (*slot)->valid_gen == gen &&
-          memcmp(&(*slot)->desc, desc, sizeof(*desc)) == 0;
+   uint64_t words[sizeof(*desc) / sizeof(uint64_t)];
+   static_assert(sizeof(*desc) == sizeof(words),
+                 "combined descriptor must be a multiple of 8 bytes");
+   memcpy(words, desc, sizeof(words));
+   const uint64_t h = pvr_volcanic_tex_state_cache_hash(words, sizeof(words));
+   const uint32_t bucket =
+      (uint32_t)h & (PVR_VOLCANIC_COMBINED_CACHE_BUCKETS - 1U);
+   const uint32_t base = bucket * PVR_VOLCANIC_COMBINED_CACHE_WAYS;
+   struct pvr_volcanic_combined_cache_entry *free_slot = NULL;
+   for (uint32_t w = 0U; w < PVR_VOLCANIC_COMBINED_CACHE_WAYS; w++) {
+      struct pvr_volcanic_combined_cache_entry *cand =
+         &cache->entries[base + w];
+      if (gen && cand->valid_gen == gen &&
+          memcmp(&cand->desc, desc, sizeof(*desc)) == 0) {
+         *slot = cand;
+         return true;
+      }
+      if (!free_slot && (!gen || cand->valid_gen != gen))
+         free_slot = cand;
+   }
+   if (free_slot) {
+      *slot = free_slot;
+   } else {
+      *slot = &cache->entries[base + (cache->next++ &
+                                      (PVR_VOLCANIC_COMBINED_CACHE_WAYS - 1U))];
+   }
+   return false;
 }
 
 struct pvr_volcanic_stage_sh_cache {
@@ -1808,9 +1939,10 @@ struct pvr_volcanic_stage_sh_cache {
    uint64_t hash;
    uint32_t *words;
    uint32_t words_cap;
+   uint32_t data_dw;
+   uint64_t tmpl_static_gen;
    pvr_dev_addr_t code_off;
    pvr_dev_addr_t data_off;
-   uint32_t data_dw;
 };
 
 struct pvr_volcanic_dyn_sh_patch {
@@ -1846,6 +1978,14 @@ struct pvr_volcanic_stage_desc_template {
    uint8_t dyn_set_mask;
    bool xfb_active : 1;
    bool dyn_patches_sorted_valid : 1;
+   bool fast_mru_ok : 1;
+   bool pipe_has_xfb : 1;
+   uint64_t static_gen;
+   uint64_t scratch_addr;
+   uint64_t spill_addr;
+   uint64_t sg_shmem_addr;
+   uint32_t scratch_stride;
+   uint32_t spill_stride;
 };
 
 static_assert(PVR_MAX_DESCRIPTOR_SETS <= 8U,
@@ -1892,8 +2032,17 @@ struct pvr_volcanic_slot_bo {
 #define PVR_VOLCANIC_STAGE_TMPL_CACHE_WAYS 4U
 #define PVR_VOLCANIC_STAGE_TMPL_CACHE_SIZE 1024U
 #define PVR_VOLCANIC_STAGE_TMPL_CACHE_BUCKETS (PVR_VOLCANIC_STAGE_TMPL_CACHE_SIZE / PVR_VOLCANIC_STAGE_TMPL_CACHE_WAYS)
-#define PVR_VOLCANIC_VBO_PDS_CACHE_SIZE 128U
-#define PVR_VOLCANIC_VBO_PDS_CACHE_BUCKETS (PVR_VOLCANIC_VBO_PDS_CACHE_SIZE / 2U)
+#define PVR_VOLCANIC_VBO_PDS_CACHE_WAYS 4U
+#define PVR_VOLCANIC_VBO_PDS_CACHE_SIZE 512U
+#define PVR_VOLCANIC_VBO_PDS_CACHE_BUCKETS (PVR_VOLCANIC_VBO_PDS_CACHE_SIZE / PVR_VOLCANIC_VBO_PDS_CACHE_WAYS)
+#define PVR_VOLCANIC_PS_ENTRY_CACHE_WAYS 4U
+#define PVR_VOLCANIC_PS_ENTRY_CACHE_SIZE 256U
+#define PVR_VOLCANIC_PS_ENTRY_CACHE_BUCKETS (PVR_VOLCANIC_PS_ENTRY_CACHE_SIZE / PVR_VOLCANIC_PS_ENTRY_CACHE_WAYS)
+#define PVR_VOLCANIC_DRAW_DATA_CACHE_WAYS 2U
+#define PVR_VOLCANIC_DRAW_DATA_CACHE_SIZE 64U
+#define PVR_VOLCANIC_DRAW_DATA_CACHE_BUCKETS (PVR_VOLCANIC_DRAW_DATA_CACHE_SIZE / PVR_VOLCANIC_DRAW_DATA_CACHE_WAYS)
+#define PVR_VOLCANIC_NON_IDX_CACHE_SIZE 32U
+#define PVR_VOLCANIC_NON_IDX_CACHE_BUCKETS (PVR_VOLCANIC_NON_IDX_CACHE_SIZE / PVR_VOLCANIC_DRAW_DATA_CACHE_WAYS)
 #define PVR_VOLCANIC_RECORDED_BO_CACHE_SIZE 512U
 #define PVR_VOLCANIC_RECORDED_BO_CACHE_BUCKETS (PVR_VOLCANIC_RECORDED_BO_CACHE_SIZE / 2U)
 #define PVR_VOLCANIC_RECORDED_PIPE_CACHE_SIZE 512U
@@ -1924,6 +2073,88 @@ struct pvr_volcanic_vs_push_upload {
    uint32_t code_offset, data_offset;
 };
 
+#define PVR_VOLCANIC_CS_SH_TMPL_CACHE_WAYS 4U
+#define PVR_VOLCANIC_CS_SH_TMPL_CACHE_SIZE 256U
+#define PVR_VOLCANIC_CS_SH_TMPL_CACHE_BUCKETS \
+   (PVR_VOLCANIC_CS_SH_TMPL_CACHE_SIZE / PVR_VOLCANIC_CS_SH_TMPL_CACHE_WAYS)
+
+#define PVR_VOLCANIC_CS_SH_TMPL_HAS_STORAGE_IMAGE_WRITE BITFIELD_BIT(0)
+#define PVR_VOLCANIC_CS_SH_TMPL_WRITTEN_IMAGES_OVERFLOW BITFIELD_BIT(1)
+#define PVR_VOLCANIC_CS_SH_TMPL_USE_GFX_SETS            BITFIELD_BIT(2)
+
+struct pvr_volcanic_cs_sh_tmpl {
+   uint64_t sh_addr;
+   uint64_t gs_params_va;
+   uint64_t indirect_addr;
+   uint64_t wgid_spill_va;
+   uint64_t scratch_addr;
+   uint64_t spill_addr;
+   uint64_t written_image_addrs[8];
+   uint64_t written_image_ends[8];
+   const struct pvr_volcanic_pipeline *pipe;
+   uint32_t *sh_img;
+   const uint32_t *pds_data_ptr;
+   const struct pvr_descriptor_set *sets[PVR_MAX_DESCRIPTOR_SETS];
+   uint32_t set_gens[PVR_MAX_DESCRIPTOR_SETS];
+   uint32_t *extra;
+   uint32_t valid_gen;
+   uint32_t data_offset;
+   uint32_t sh_dwords;
+   uint32_t chunk_idx;
+   uint32_t doutd_chunk_limit;
+   uint32_t wgid_spill_stride;
+   uint32_t scratch_stride;
+   uint32_t spill_stride;
+   uint32_t num_wgs[3];
+   uint32_t extra_cap;
+   uint16_t push_consts_dw;
+   uint16_t dyn_offsets_count;
+   uint8_t used_mask;
+   uint8_t dyn_offset_set_mask;
+   uint8_t written_image_count;
+   uint8_t flags;
+};
+
+struct pvr_volcanic_ps_entry_cache_entry {
+   uint64_t ps_entry[2];
+   uint64_t va;
+   uint32_t valid_gen;
+   uint32_t pad;
+};
+
+struct pvr_volcanic_indexed_draw_cache_entry {
+   struct pvr_volcanic_dce_indexed_draw_data draw;
+   pvr_dev_addr_t addr;
+   uint32_t valid_gen;
+   uint32_t pad;
+};
+
+struct pvr_volcanic_non_indexed_draw_cache_entry {
+   struct pvr_volcanic_dce_non_indexed_draw_data draw;
+   pvr_dev_addr_t addr;
+   uint32_t valid_gen;
+   uint32_t pad;
+};
+
+struct pvr_volcanic_last_vbo_pds {
+   uint32_t valid_gen;
+   uint32_t bindings_gen;
+   const struct pvr_volcanic_pipeline *pipe;
+   int64_t raw_vtx_offset;
+   uint32_t raw_first_instance;
+   uint32_t instance;
+   uint32_t draw_id;
+   uint32_t max_safe_vtx_offset;
+   pvr_dev_addr_t code_addr;
+   pvr_dev_addr_t data_addr;
+   uint16_t data_size;
+   uint16_t temp_size;
+   bool has_draw_id;
+   bool has_safe_vtx_range;
+   bool ignore_first_instance;
+   uint8_t pad;
+};
+
 struct pvr_volcanic_cmd_draw_caches {
    struct pvr_volcanic_vs_push_upload vs_push;
    struct pvr_volcanic_vs_push_upload fs_push;
@@ -1940,6 +2171,7 @@ struct pvr_volcanic_cmd_draw_caches {
    struct pvr_volcanic_tex_state_cache_entry
       tex_state_cache[PVR_VOLCANIC_TEX_STATE_CACHE_SIZE];
    struct pvr_volcanic_combined_cache combined_cache;
+   uint32_t tex_state_cache_next;
    struct pvr_volcanic_stage_sh_cache
       fs_sh_cache[PVR_VOLCANIC_STAGE_SH_CACHE_SIZE];
    struct pvr_volcanic_stage_sh_cache
@@ -1954,12 +2186,30 @@ struct pvr_volcanic_cmd_draw_caches {
    struct pvr_volcanic_stage_desc_template *last_vs_desc_tmpl;
    uint32_t fs_desc_tmpl_next;
    uint32_t vs_desc_tmpl_next;
+   uint64_t sh_tmpl_static_gen_next;
    struct pvr_volcanic_bgnd_load_pds_cache_entry
       bgnd_load_pds_cache[PVR_VOLCANIC_BGND_LOAD_PDS_CACHE_SIZE];
    uint32_t bgnd_load_pds_cache_next;
    struct pvr_volcanic_vbo_pds_cache
       vbo_pds_cache[PVR_VOLCANIC_VBO_PDS_CACHE_SIZE];
    uint32_t vbo_pds_cache_next;
+   struct pvr_volcanic_last_vbo_pds last_vbo_pds;
+   struct pvr_volcanic_ps_entry_cache_entry
+      ps_entry_cache[PVR_VOLCANIC_PS_ENTRY_CACHE_SIZE];
+   uint32_t ps_entry_cache_next;
+   struct pvr_volcanic_indexed_draw_cache_entry
+      indexed_draw_cache[PVR_VOLCANIC_DRAW_DATA_CACHE_SIZE];
+   uint32_t indexed_draw_cache_next;
+   struct pvr_volcanic_dce_non_indexed_draw_data last_non_indexed_draw;
+   pvr_dev_addr_t last_non_indexed_draw_addr;
+   uint32_t last_non_indexed_draw_valid_gen;
+   uint32_t cs_sh_tmpl_next;
+   struct pvr_volcanic_cs_sh_tmpl
+      cs_sh_tmpl[PVR_VOLCANIC_CS_SH_TMPL_CACHE_SIZE];
+   struct pvr_volcanic_cs_sh_tmpl *last_cs_sh_tmpl;
+   struct pvr_volcanic_non_indexed_draw_cache_entry
+      non_indexed_draw_cache[PVR_VOLCANIC_NON_IDX_CACHE_SIZE];
+   uint32_t non_indexed_draw_cache_next;
 };
 
 #define PVR_VOLCANIC_MAX_DOUTD_BURSTS 32U
@@ -2002,6 +2252,8 @@ struct pvr_volcanic_eot_usc_cache *
 pvr_volcanic_eot_usc_cache_get(const struct pvr_device *device);
 void pvr_volcanic_eot_usc_cache_fini(struct pvr_device *device,
                                      bool unquiesced);
+
+#define PVR_VOLCANIC_EOT_L1_CACHE_SLOTS 4U
 
 struct pvr_volcanic_eot_cache {
    uint32_t state_words[3];
@@ -2094,7 +2346,8 @@ struct pvr_volcanic_cmd_buffer {
    /* Immutable shared-load PDS code for up to 32 DOUTD packets. */
    uint32_t shared_load_code_offsets[PVR_VOLCANIC_MAX_DOUTD_BURSTS];
    uint32_t gfx_load_code_offsets[PVR_VOLCANIC_MAX_DOUTD_BURSTS];
-   struct pvr_volcanic_eot_cache last_eot;
+   struct pvr_volcanic_eot_cache last_eot[PVR_VOLCANIC_EOT_L1_CACHE_SLOTS];
+   uint8_t last_eot_next;
    struct pvr_volcanic_eot_usc_cache *eot_cache;
    struct pvr_volcanic_dce_indexed_draw_data last_indexed_draw;
    pvr_dev_addr_t last_indexed_draw_addr;
@@ -2201,6 +2454,7 @@ struct pvr_volcanic_cmd_buffer {
     * but their cached uploads survive. Never restore the allocator with it.
     */
    uint32_t push_const_gen_next;
+   uint32_t vertex_bindings_gen_next;
    struct pvr_volcanic_cmd_draw_caches *caches;
    uint32_t reset_dirty_flags;
 
@@ -2210,6 +2464,7 @@ struct pvr_volcanic_cmd_buffer {
    struct util_dynarray fbcdc_shadows;
    uint32_t dirty_fbcdc_shadows;
    bool syncing_fbcdc_shadows;
+   bool in_internal_xfer;
    bool has_fbcdc_shadow_copies;
    /* Which images have moved to their shadow for this command buffer. */
    uint32_t fbcdc_home_gen;
@@ -2388,6 +2643,27 @@ bool pvr_volcanic_try_gpu_fbcdc_b2i(
    struct pvr_buffer *buf,
    struct pvr_image *img,
    const VkBufferImageCopy2 *region);
+void pvr_volcanic_prof_xfer(struct pvr_volcanic_cmd_buffer *cmd_buffer,
+                            uint32_t width,
+                            uint32_t height,
+                            uint64_t bytes);
+
+VkResult pvr_volcanic_emit_gpu_linear_copy(
+   struct pvr_volcanic_cmd_buffer *cmd_buffer,
+   uint64_t src_va,
+   uint64_t dst_va,
+   uint64_t size);
+
+VkResult pvr_volcanic_emit_gpu_fbcdc_raw_copy(
+   struct pvr_volcanic_cmd_buffer *cmd_buffer,
+   uint64_t src_va,
+   uint64_t dst_va,
+   uint32_t header_size,
+   uint32_t occ_tx,
+   uint32_t occ_ty,
+   uint32_t tw_tx,
+   uint32_t tw_ty);
+
 bool pvr_volcanic_try_gpu_fbcdc_i2i(
    struct pvr_volcanic_cmd_buffer *cmd_buffer,
    struct pvr_image *src_img,

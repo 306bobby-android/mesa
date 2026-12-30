@@ -65,9 +65,8 @@
 #endif
 #include <stdlib.h>
 
-/* Client CCB size for render contexts, as log2 bytes; 0 keeps the kernel
- * default. NMS issues ~290 kicks a frame and the default queue holds a few
- * dozen, so submit spends its time waiting for room.
+/* Client CCB size override for render contexts, as log2 bytes; 0 keeps
+ * PVR_SRV_RENDER_CONTEXT_INITIAL_CCB_SIZE_LOG2.
  */
 static uint32_t pvr_srv_render_ccb_log2(void)
 {
@@ -86,6 +85,14 @@ static uint32_t pvr_srv_render_ccb_log2(void)
 
 #define PVR_VOLCANIC_PM_PAGE_SIZE 4096U
 #define PVR_VOLCANIC_PM_FREELIST_STATE_SIZE 32U
+
+/* DDK 25.3+ pvrsrvkm defaults to a 64 KiB client CCB (log2 = 16), which
+ * triggers PVR_SRV_ERROR_RETRY backpressure bursts under rapid unfenced
+ * render submissions. Request 256 KiB (log2 = 18) for both GEOM and FRAG
+ * client CCBs; max_log2 = 0 uses init_log2 as the fixed ring size.
+ */
+#define PVR_SRV_RENDER_CONTEXT_INITIAL_CCB_SIZE_LOG2 18U
+#define PVR_SRV_RENDER_CONTEXT_MAX_CCB_SIZE_LOG2 0U
 #define PVR_VOLCANIC_PM_RENDERSTATE_SIZE 256U
 #define PVR_VOLCANIC_PM_RENDERSTATE_ALIGN 128U
 #define PVR_VOLCANIC_PM_ADDR_SPACES 3U
@@ -875,8 +882,11 @@ VkResult pvr_srv_winsys_render_ctx_create(
       }
       memcpy(frag_ctx_data + 0x08, &ipp_state_va, sizeof(ipp_state_va));
 
-      const uint32_t ccb_log2 = pvr_srv_render_ccb_log2();
-      const uint32_t ccb_max_log2 = ccb_log2 ? MIN2(ccb_log2 + 2U, 22U) : 0U;
+      const uint32_t ccb_override = pvr_srv_render_ccb_log2();
+      const uint32_t ccb_log2 =
+         ccb_override ? ccb_override : PVR_SRV_RENDER_CONTEXT_INITIAL_CCB_SIZE_LOG2;
+      const uint32_t ccb_max_log2 =
+         ccb_override ? MIN2(ccb_log2 + 2U, 22U) : PVR_SRV_RENDER_CONTEXT_MAX_CCB_SIZE_LOG2;
       result = pvr_srv_rgx_create_render_context_ddk25(
          ws->render_fd,
          srv_ws->abi,
@@ -894,9 +904,10 @@ VkResult pvr_srv_winsys_render_ctx_create(
          UINT_MAX,
          UINT_MAX,
          &srv_ctx->handle);
-      if (result != VK_SUCCESS && ccb_log2) {
+      if (result != VK_SUCCESS) {
          mesa_logw("render context: kernel refused CCB log2 %u, using default",
                    ccb_log2);
+         /* Fall back to kernel-default CCB sizing on older/stricter kernels. */
          result = pvr_srv_rgx_create_render_context_ddk25(
             ws->render_fd,
             srv_ws->abi,
@@ -914,8 +925,6 @@ VkResult pvr_srv_winsys_render_ctx_create(
             UINT_MAX,
             UINT_MAX,
             &srv_ctx->handle);
-      } else if (ccb_log2) {
-         mesa_logi("render context: CCB log2 %u (max %u)", ccb_log2, ccb_max_log2);
       }
       if (result != VK_SUCCESS)
          goto err_unmap_dce_vma;
@@ -1643,7 +1652,7 @@ static void pvr_volcanic_fill_cmd_3d_71(
    dst->zls_s_stride = parsed->sls_stride;
 }
 
-VkResult pvr_volcanic_srv_translate_render_cmds(
+static VkResult pvr_volcanic_srv_translate_render_cmds_ex(
    const struct pvr_device_info *dev_info,
    const struct pvr_volcanic_rt_meta *meta,
    const struct pvr_winsys_render_submit_info *submit_info,
@@ -1653,7 +1662,8 @@ VkResult pvr_volcanic_srv_translate_render_cmds(
    struct pvr_volcanic_fwif_cmd_ta *geom_cmd_out,
    union pvr_volcanic_fwif_cmd_3d *pr_cmd_out,
    union pvr_volcanic_fwif_cmd_3d *frag_cmd_out,
-   uint32_t *cmd_3d_size_out)
+   uint32_t *cmd_3d_size_out,
+   bool *frag_eq_pr_out)
 {
    struct pvr_volcanic_parsed_geom geom;
    struct pvr_volcanic_parsed_frag pr_parsed;
@@ -1787,6 +1797,9 @@ VkResult pvr_volcanic_srv_translate_render_cmds(
       pvr_volcanic_frag_flags(&submit_info->fragment) ==
          pvr_volcanic_frag_flags(&submit_info->fragment_pr);
 
+   if (frag_eq_pr_out)
+      *frag_eq_pr_out = frag_cmd_eq_pr;
+
    if (dev_info->ident.b == 70U) {
       pvr_volcanic_fill_cmd_3d_70(meta,
                                   &pr_view,
@@ -1797,7 +1810,8 @@ VkResult pvr_volcanic_srv_translate_render_cmds(
                                   &pr_cmd_out->v70);
       if (submit_info->has_fragment_job) {
          if (frag_cmd_eq_pr) {
-            memcpy(&frag_cmd_out->v70, &pr_cmd_out->v70, sizeof(pr_cmd_out->v70));
+            if (frag_cmd_out && !frag_eq_pr_out)
+               memcpy(&frag_cmd_out->v70, &pr_cmd_out->v70, sizeof(pr_cmd_out->v70));
          } else {
             pvr_volcanic_fill_cmd_3d_70(meta,
                                         &frag_view,
@@ -1819,7 +1833,8 @@ VkResult pvr_volcanic_srv_translate_render_cmds(
                                   &pr_cmd_out->v71);
       if (submit_info->has_fragment_job) {
          if (frag_cmd_eq_pr) {
-            memcpy(&frag_cmd_out->v71, &pr_cmd_out->v71, sizeof(pr_cmd_out->v71));
+            if (frag_cmd_out && !frag_eq_pr_out)
+               memcpy(&frag_cmd_out->v71, &pr_cmd_out->v71, sizeof(pr_cmd_out->v71));
          } else {
             pvr_volcanic_fill_cmd_3d_71(meta,
                                         &frag_view,
@@ -1834,6 +1849,31 @@ VkResult pvr_volcanic_srv_translate_render_cmds(
    }
 
    return VK_SUCCESS;
+}
+
+VkResult pvr_volcanic_srv_translate_render_cmds(
+   const struct pvr_device_info *dev_info,
+   const struct pvr_volcanic_rt_meta *meta,
+   const struct pvr_winsys_render_submit_info *submit_info,
+   uint64_t yuv_csc_va,
+   uint32_t pr_fence_ufo_fw_addr,
+   uint32_t pr_fence_value,
+   struct pvr_volcanic_fwif_cmd_ta *geom_cmd_out,
+   union pvr_volcanic_fwif_cmd_3d *pr_cmd_out,
+   union pvr_volcanic_fwif_cmd_3d *frag_cmd_out,
+   uint32_t *cmd_3d_size_out)
+{
+   return pvr_volcanic_srv_translate_render_cmds_ex(dev_info,
+                                                    meta,
+                                                    submit_info,
+                                                    yuv_csc_va,
+                                                    pr_fence_ufo_fw_addr,
+                                                    pr_fence_value,
+                                                    geom_cmd_out,
+                                                    pr_cmd_out,
+                                                    frag_cmd_out,
+                                                    cmd_3d_size_out,
+                                                    NULL);
 }
 
 VkResult pvr_volcanic_srv_winsys_render_submit(
@@ -1883,7 +1923,8 @@ VkResult pvr_volcanic_srv_winsys_render_submit(
             FWIF_GENERAL_HEAP_YUV_CSC_OFFSET_BYTES)
          : 0ULL;
 
-   result = pvr_volcanic_srv_translate_render_cmds(
+   bool frag_eq_pr = false;
+   result = pvr_volcanic_srv_translate_render_cmds_ex(
       dev_info,
       &volc_rt->meta,
       submit_info,
@@ -1893,12 +1934,13 @@ VkResult pvr_volcanic_srv_winsys_render_submit(
       &geom_cmd,
       &pr_cmd,
       &frag_cmd,
-      &cmd_3d_size);
+      &cmd_3d_size,
+      &frag_eq_pr);
    if (result != VK_SUCCESS)
       return result;
 
    if (submit_info->has_fragment_job) {
-      frag_cmd_ptr = (uint8_t *)&frag_cmd;
+      frag_cmd_ptr = frag_eq_pr ? (uint8_t *)&pr_cmd : (uint8_t *)&frag_cmd;
       frag_cmd_size = cmd_3d_size;
    }
 
