@@ -447,6 +447,17 @@ pvr_volcanic_stage_can_hash(const VkPipelineShaderStageCreateInfo *info)
 }
 
 static bool
+pvr_volcanic_robust_vertex_inputs(const struct pvr_device *device,
+                                  const VkGraphicsPipelineCreateInfo *info)
+{
+   struct vk_pipeline_robustness_state rs;
+   vk_pipeline_robustness_state_fill(&device->vk.robustness_state, &rs,
+                                     info->pNext, NULL);
+   return rs.vertex_inputs !=
+          VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_DISABLED_EXT;
+}
+
+static bool
 pvr_volcanic_pipeline_robust_buffer_access(const struct pvr_device *device,
                                            const void *pipeline_pNext,
                                            const void *stage_pNext)
@@ -8783,7 +8794,8 @@ pvr_volcanic_prepare_vertex_span(const struct pvr_device_info *dev_info,
    struct pvr_volcanic_vertex_span *span = &pipeline->graphics.vertex_span;
    const struct pvr_volcanic_vertex_pds_info *info = &pipeline->graphics.vertex_pds_info;
    span->bytes = 0;
-   if (pipeline->graphics.dynamic_stride || info->has_vertex_id ||
+   if (pipeline->graphics.robust_vertex_inputs ||
+       pipeline->graphics.dynamic_stride || info->has_vertex_id ||
        info->has_instance_id || info->has_base_vertex || info->has_base_instance ||
        info->has_draw_id)
       return;
@@ -10747,6 +10759,8 @@ static void pvr_volcanic_gpl_capture_vi(struct pvr_device *device,
    pipeline->graphics.primitive_restart =
       info->pInputAssemblyState && info->pInputAssemblyState->primitiveRestartEnable;
    pipeline->graphics.dynamic_stride = false;
+   pipeline->graphics.robust_vertex_inputs =
+      pvr_volcanic_robust_vertex_inputs(device, info);
    BITSET_ZERO(pipeline->graphics.vi_dynamic_states);
    if (info->pDynamicState && info->pDynamicState->pDynamicStates) {
       vk_get_dynamic_graphics_states(pipeline->graphics.vi_dynamic_states,
@@ -11106,6 +11120,7 @@ static VkResult pvr_volcanic_gpl_merge_library(
       dst->graphics.vertex_attrib_count = src->graphics.vertex_attrib_count;
       memcpy(dst->graphics.vertex_attribs, src->graphics.vertex_attribs,
              sizeof(dst->graphics.vertex_attribs));
+      dst->graphics.robust_vertex_inputs = src->graphics.robust_vertex_inputs;
       BITSET_OR(dst->graphics.vi_dynamic_states, dst->graphics.vi_dynamic_states,
                 src->graphics.vi_dynamic_states);
    }
@@ -14963,6 +14978,8 @@ VkResult PVR_PER_ARCH(CreateGraphicsPipelines)(
       pvr_volcanic_capture_viewports(pipeline, info->pViewportState,
                                      pipeline->graphics.dynamic_states);
 
+      pipeline->graphics.robust_vertex_inputs =
+         pvr_volcanic_robust_vertex_inputs(device, info);
       /* G4-B Slice 0: pure Vulkan API state capture; no hardware
        * encoding reads these yet. */
       if (info->pVertexInputState) {

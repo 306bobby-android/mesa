@@ -17152,7 +17152,6 @@ static void pvr_volcanic_emit_dce_draw_common(
                                          &vbo_prog))
          goto upload_vbo;
 
-      /* Gather attributes with a bound, valid vertex buffer. */
       struct pvr_volcanic_vbo_attr {
          uint32_t vi_start;
          uint32_t vi_dwords;
@@ -17162,6 +17161,8 @@ static void pvr_volcanic_emit_dce_draw_common(
          bool instanced;
          bool zero_fill;
          uint64_t base;
+         uint64_t last_index; /* Last index with the whole attribute in bounds. */
+         uint64_t base_index;
       };
       struct pvr_volcanic_vbo_attr attrs[PVR_VOLCANIC_MAX_VERTEX_ATTRIBS];
       uint32_t n_attrs = 0U;
@@ -17173,11 +17174,11 @@ static void pvr_volcanic_emit_dce_draw_common(
          const uint32_t b = pipe->graphics.vertex_attribs[a].binding;
          if (b >= PVR_VOLCANIC_MAX_VERTEX_BINDINGS)
             continue;
-         if (!(cmd_buffer->draw.vertex_bindings_mask & (1U << b)))
-            continue;
-         if (!cmd_buffer->draw.vertex_bindings[b].valid ||
-             cmd_buffer->draw.vertex_bindings[b].dev_addr.addr == 0ULL)
-            continue;
+         /* A null buffer reads as 0. Skipped, VI would keep stale data. */
+         const bool null_binding =
+            !(cmd_buffer->draw.vertex_bindings_mask & (1U << b)) ||
+            !cmd_buffer->draw.vertex_bindings[b].valid ||
+            cmd_buffer->draw.vertex_bindings[b].dev_addr.addr == 0ULL;
          uint32_t stride = cmd_buffer->draw.vertex_bindings[b].stride;
          bool is_inst = false;
          uint32_t divisor = 1;
@@ -17209,7 +17210,23 @@ static void pvr_volcanic_emit_dce_draw_common(
             &cmd_buffer->draw.vertex_bindings[b];
          const uint32_t offset = attrs[n_attrs].offset;
          attrs[n_attrs].zero_fill =
+            null_binding ||
             pvr_volcanic_vertex_base_oob(binding->size, offset, oob_index, stride);
+         attrs[n_attrs].last_index = 0;
+         attrs[n_attrs].base_index = ddmad_index;
+         if (pipe->graphics.robust_vertex_inputs && !attrs[n_attrs].zero_fill) {
+            const uint32_t bytes =
+               vk_format_get_blocksize(pipe->graphics.vertex_attribs[a].format);
+            const uint64_t avail = binding->size - offset;
+            if (avail < bytes) {
+               attrs[n_attrs].zero_fill = true;
+            } else if (stride) {
+               attrs[n_attrs].last_index = (avail - bytes) / stride;
+               attrs[n_attrs].zero_fill =
+                  (uint64_t)(is_inst && divisor != 1 ? oob_index : ddmad_index) >
+                  attrs[n_attrs].last_index;
+            }
+         }
          if (attrs[n_attrs].zero_fill) {
             /* No dynamic vertex or instance index can bring this fetch
              * back in bounds. Keep the DMA on the device's zero page.
@@ -17240,7 +17257,8 @@ static void pvr_volcanic_emit_dce_draw_common(
          uint32_t j = i + 1U;
          while (j < n_attrs) {
             if (attrs[j].binding != attrs[i].binding ||
-                attrs[j].zero_fill != attrs[i].zero_fill)
+                attrs[j].zero_fill != attrs[i].zero_fill ||
+                attrs[j].last_index != attrs[i].last_index)
                break;
             /* contiguous: byte offset continues exactly, vi continues. */
             const uint32_t prev_end_byte =
@@ -17255,8 +17273,14 @@ static void pvr_volcanic_emit_dce_draw_common(
             run_dwords += attrs[j].vi_dwords;
             j++;
          }
+         uint64_t limit = 0U;
+         if (pipe->graphics.robust_vertex_inputs && attrs[i].stride) {
+            limit = (attrs[i].last_index - attrs[i].base_index) * attrs[i].stride +
+                    run_dwords * 4U;
+         }
          dmas[dma_count++] = (struct pvr_volcanic_vertex_vbo_dma){
             .buffer_addr = PVR_DEV_ADDR(attrs[i].base),
+            .limit = limit,
             .stride = attrs[i].stride,
             .copy_dwords = run_dwords,
             .dst_vi_offset = attrs[i].vi_start,

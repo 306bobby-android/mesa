@@ -2115,6 +2115,33 @@ int main(void)
       assert(p3.code_size_dw == 4U && p3.temps_used == 2U);
       assert(p3.data[2 * 7 + 0] ==
              (0x80000000U | (8U << 13) | 2U)); /* final last=1 */
+      /* Same constants as the stock driver for a 36 byte RG32 buffer. */
+      const struct pvr_volcanic_vertex_vbo_dma robust = {
+         .buffer_addr = PVR_DEV_ADDR(UINT64_C(0x800035c000)),
+         .stride = 8U, .copy_dwords = 2U, .dst_vi_offset = 1U, .limit = 32U,
+      };
+      pvr_volcanic_emit_vertex_pds_vbo_multi(
+         NULL, &robust, 1U, &vs, 0, 0, &p3);
+      assert(p3.code_size_dw == 2U && p3.code[1] >> 24 == 0xfcU);
+      assert(p3.code[0] == 0x00500195U);
+      assert(p3.data[2] == 0x35c000U && p3.data[3] == 0x80U);
+      assert(p3.data[4] == 32U && p3.data[5] == 0U);
+      assert(p3.data[6] == 0x80002002U && p3.data[7] == 7U);
+
+      struct pvr_volcanic_vertex_vbo_dma robust16[16];
+      for (uint32_t i = 0U; i < 16U; i++) {
+         robust16[i] = robust;
+         robust16[i].dst_vi_offset = 1U + 2U * i;
+      }
+      pvr_volcanic_emit_vertex_pds_vbo_multi(
+         NULL, robust16, 16U, &vs, 0, 0, &p3);
+      for (uint32_t i = 0U; i < 16U; i++) {
+         const uint32_t q = (p3.code[i] & 0x7fU) - 0x12U;
+         assert(((p3.code[i] >> 7) & 0xffU) - 2U == q - 2U);
+         assert(p3.data[2U * q - 2U] == 32U);
+         assert(p3.data[2U * q + 1U] == q * 2U + 1U);
+      }
+
       struct pvr_volcanic_vertex_vbo_dma sixteen[16];
       for (unsigned i = 0; i < 16; i++) {
          sixteen[i] = one;

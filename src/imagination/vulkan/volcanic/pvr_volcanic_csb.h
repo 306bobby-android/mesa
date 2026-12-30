@@ -75,6 +75,7 @@ struct pvr_volcanic_vertex_vbo_dma {
    uint32_t copy_dwords;
    uint32_t dst_vi_offset;
    bool instanced;
+   uint64_t limit; /* If nonzero, fetches ending past buffer_addr + limit read 0. */
 };
 
 static inline uint64_t pvr_volcanic_instance_attribute_index(

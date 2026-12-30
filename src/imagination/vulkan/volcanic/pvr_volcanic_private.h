@@ -447,6 +447,7 @@ struct pvr_volcanic_pipeline {
          uint32_t vs_entry_offset;
          struct pvr_volcanic_vertex_pds_info vertex_pds_info;
          struct pvr_volcanic_vertex_span vertex_span;
+         bool robust_vertex_inputs;
 
          uint32_t fs_usc_temps;
          uint32_t fs_usc_coeffs;

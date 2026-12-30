@@ -963,14 +963,20 @@ void pvr_volcanic_emit_vertex_pds_vbo_multi(
 
    /* Packet 55 §2.6 layout: data[0]=0, strides at data[1..N], QWORDs from
     * q_base = DIV_ROUND_UP(1+N, 2). */
+   bool tested = false;
+   for (uint32_t i = 0U; i < n; i++)
+      tested |= dmas[i].limit != 0U;
+   /* A tested DDMAD needs the limit between its address and control QWORDs. */
+   const uint32_t q_step = tested ? 3U : 2U;
    const uint32_t q_base = DIV_ROUND_UP(1U + n, 2U);
    for (uint32_t i = 0U; i < n; i++)
       prog_out->data[1U + i] = dmas[i].stride;
 
    for (uint32_t i = 0U; i < n; i++) {
       assert(dmas[i].copy_dwords && dmas[i].copy_dwords <= 8);
-      const uint32_t q_addr = q_base + 2U * i;
-      const uint32_t q_ctrl = q_base + 2U * i + 1U;
+      const uint32_t q_addr = q_base + q_step * i;
+      const uint32_t q_ctrl = q_addr + q_step - 1U;
+      assert(q_ctrl + 0x12U <= 0x7fU);
       prog_out->data[2U * q_addr + 0U] =
          (uint32_t)(dmas[i].buffer_addr.addr & 0xffffffffU);
       prog_out->data[2U * q_addr + 1U] =
@@ -985,11 +991,17 @@ void pvr_volcanic_emit_vertex_pds_vbo_multi(
          ((dmas[i].dst_vi_offset & 0x1fffU) << 13) |
          (dmas[i].copy_dwords & 0xfffU);
       prog_out->data[2U * q_ctrl + 1U] = 0U;
+      if (dmas[i].limit) {
+         prog_out->data[2U * q_ctrl - 2U] = (uint32_t)dmas[i].limit;
+         prog_out->data[2U * q_ctrl - 1U] = dmas[i].limit >> 32;
+         /* Bit 0 enables the test, the rest is this QWORD's own index. */
+         prog_out->data[2U * q_ctrl + 1U] = (q_ctrl << 1) | 1U;
+      }
       prog_out->code[i] = pvr_volcanic_encode_ddmad(
          1U + i, dmas[i].instanced ? 1U : 0U, q_addr, q_ctrl);
    }
 
-   const uint32_t q_doutu = q_base + 2U * n;
+   const uint32_t q_doutu = q_base + q_step * n;
    prog_out->data[2U * q_doutu + 0U] = doutu_lo;
    prog_out->data[2U * q_doutu + 1U] = doutu_hi;
    unsigned dw = 2U * (q_doutu + 1U);
