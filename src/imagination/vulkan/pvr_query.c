@@ -31,6 +31,7 @@
 #include <poll.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <vulkan/vulkan.h>
@@ -51,6 +52,7 @@
 #include "util/macros.h"
 #include "util/os_file.h"
 #include "util/os_time.h"
+#include "util/simple_mtx.h"
 #include "util/u_atomic.h"
 #include "vk_log.h"
 #include "vk_object.h"
@@ -303,6 +305,117 @@ void pvr_DestroyQueryPool(VkDevice _device,
 #define NSEC_PER_SEC UINT64_C(1000000000)
 #define PVR_WAIT_TIMEOUT UINT64_C(5)
 
+/* Earlier timestamps on a queue depend only on work that already completed on
+ * the GPU by the time a later one resolves, so the host is at most catching up
+ * on signaling their fences.
+ */
+#define PVR_VOLCANIC_TS_ORDER_TIMEOUT_MS 10
+
+/* Timestamps a queue links before it looks for completed ones to unlink. */
+#define PVR_VOLCANIC_TS_MAX_DEPTH 64U
+
+/* Queues link timestamps that query pools of other threads resolve. */
+static simple_mtx_t volcanic_ts_link_mtx = SIMPLE_MTX_INITIALIZER;
+
+static void pvr_volcanic_ts_unref_locked(struct pvr_volcanic_ts *ts)
+{
+   while (ts && --ts->refs == 0U) {
+      struct pvr_volcanic_ts *prev = ts->prev;
+      close(ts->fd);
+      free(ts);
+      ts = prev;
+   }
+}
+
+void pvr_volcanic_ts_unref(struct pvr_volcanic_ts *ts)
+{
+   simple_mtx_lock(&volcanic_ts_link_mtx);
+   pvr_volcanic_ts_unref_locked(ts);
+   simple_mtx_unlock(&volcanic_ts_link_mtx);
+}
+
+static bool pvr_volcanic_ts_get_value_locked(struct pvr_volcanic_ts *ts,
+                                             uint64_t *value_out)
+{
+   uint64_t value = 0ULL;
+
+   for (struct pvr_volcanic_ts *it = ts; it; it = it->prev) {
+      if (it->time_ns == 0ULL) {
+         struct pollfd pfd = { .fd = it->fd, .events = POLLIN };
+         uint64_t time_ns = 0ULL;
+         int ret;
+
+         do {
+            ret = poll(&pfd, 1, PVR_VOLCANIC_TS_ORDER_TIMEOUT_MS);
+         } while (ret < 0 && errno == EINTR);
+
+         if (ret > 0 && pvr_sync_fd_get_signal_time(it->fd, &time_ns) < 0 &&
+             it == ts)
+            return false;
+
+         /* Without a signal time, use the time completion was observed. */
+         if (time_ns == 0ULL)
+            time_ns = (uint64_t)os_time_get_nano();
+         it->time_ns = MAX2(time_ns, it->floor_ns);
+      }
+      value = MAX2(value, it->time_ns);
+   }
+
+   ts->time_ns = value;
+   pvr_volcanic_ts_unref_locked(ts->prev);
+   ts->prev = NULL;
+
+   *value_out = value;
+   return true;
+}
+
+/* Get the value of a timestamp whose completion fence has signaled. Returns
+ * false if the GPU work failed.
+ */
+bool pvr_volcanic_ts_get_value(struct pvr_volcanic_ts *ts, uint64_t *value_out)
+{
+   simple_mtx_lock(&volcanic_ts_link_mtx);
+   const bool ok = pvr_volcanic_ts_get_value_locked(ts, value_out);
+   simple_mtx_unlock(&volcanic_ts_link_mtx);
+   return ok;
+}
+
+/* Takes ownership of the reference to prev only when returning non-NULL. */
+struct pvr_volcanic_ts *pvr_volcanic_ts_create(int sync_fd,
+                                               uint64_t floor_ns,
+                                               struct pvr_volcanic_ts *prev)
+{
+   struct pvr_volcanic_ts *ts = malloc(sizeof(*ts));
+   if (!ts)
+      return NULL;
+
+   *ts = (struct pvr_volcanic_ts){
+      .refs = 1U,
+      .fd = os_dupfd_cloexec(sync_fd),
+      .floor_ns = floor_ns,
+      .prev = prev,
+   };
+   if (ts->fd < 0) {
+      free(ts);
+      return NULL;
+   }
+
+   simple_mtx_lock(&volcanic_ts_link_mtx);
+   if (prev && prev->depth >= PVR_VOLCANIC_TS_MAX_DEPTH) {
+      for (struct pvr_volcanic_ts *it = prev; it; it = it->prev) {
+         uint64_t value;
+         if (it->time_ns != 0ULL || pvr_sync_fd_poll_ready(it->fd) != 0) {
+            (void)pvr_volcanic_ts_get_value_locked(it, &value);
+            break;
+         }
+      }
+   } else if (prev) {
+      ts->depth = prev->depth + 1U;
+   }
+   simple_mtx_unlock(&volcanic_ts_link_mtx);
+   return ts;
+}
+
 static bool pvr_query_pool_ensure_pending_fds_locked(struct pvr_device *device,
                                                      struct pvr_query_pool *pool,
                                                      bool need_ts)
@@ -319,16 +432,13 @@ static bool pvr_query_pool_ensure_pending_fds_locked(struct pvr_device *device,
       pool->volcanic_pending_fds = fds;
    }
    if (need_ts && !pool->volcanic_pending_ts) {
-      struct pvr_volcanic_pending_ts *ts =
-         vk_alloc(&device->vk.alloc,
-                  pool->query_count * sizeof(*ts),
-                  8U,
-                  VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
-      if (!ts)
+      pool->volcanic_pending_ts = vk_zalloc(&device->vk.alloc,
+                                            pool->query_count *
+                                               sizeof(*pool->volcanic_pending_ts),
+                                            8U,
+                                            VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
+      if (!pool->volcanic_pending_ts)
          return false;
-      for (uint32_t i = 0U; i < pool->query_count; i++)
-         ts[i] = (struct pvr_volcanic_pending_ts){ .order_fd = -1 };
-      pool->volcanic_pending_ts = ts;
    }
    return true;
 }
@@ -340,22 +450,18 @@ static void pvr_query_pool_clear_pending_locked(struct pvr_query_pool *pool,
       close(pool->volcanic_pending_fds[query_idx]);
       pool->volcanic_pending_fds[query_idx] = -1;
    }
-   if (pool->volcanic_pending_ts) {
-      struct pvr_volcanic_pending_ts *ts =
-         &pool->volcanic_pending_ts[query_idx];
-      if (ts->order_fd >= 0)
-         close(ts->order_fd);
-      *ts = (struct pvr_volcanic_pending_ts){ .order_fd = -1 };
+   if (pool->volcanic_pending_ts && pool->volcanic_pending_ts[query_idx]) {
+      pvr_volcanic_ts_unref(pool->volcanic_pending_ts[query_idx]);
+      pool->volcanic_pending_ts[query_idx] = NULL;
    }
 }
 
-/* Takes ownership of sync_fd and order_fd only when returning true. */
+/* Takes ownership of sync_fd only when returning true. */
 bool pvr_query_pool_defer_volcanic_ts(struct pvr_device *device,
                                       struct pvr_query_pool *pool,
                                       uint32_t query_idx,
                                       int sync_fd,
-                                      int order_fd,
-                                      uint64_t floor_ns)
+                                      struct pvr_volcanic_ts *ts)
 {
    if (!pool || query_idx >= pool->query_count ||
        !pool->volcanic_ts_mtx_init || sync_fd < 0)
@@ -369,10 +475,10 @@ bool pvr_query_pool_defer_volcanic_ts(struct pvr_device *device,
 
    pvr_query_pool_clear_pending_locked(pool, query_idx);
    pool->volcanic_pending_fds[query_idx] = sync_fd;
-   pool->volcanic_pending_ts[query_idx] = (struct pvr_volcanic_pending_ts){
-      .floor_ns = floor_ns,
-      .order_fd = order_fd,
-   };
+   pool->volcanic_pending_ts[query_idx] = ts;
+   simple_mtx_lock(&volcanic_ts_link_mtx);
+   ts->refs++;
+   simple_mtx_unlock(&volcanic_ts_link_mtx);
    mtx_unlock(&pool->volcanic_ts_mtx);
    return true;
 }
@@ -448,52 +554,6 @@ void pvr_query_pool_clear_volcanic_ts(struct pvr_query_pool *pool,
    for (uint32_t i = 0U; i < count; i++)
       pvr_query_pool_clear_pending_locked(pool, first_query + i);
    mtx_unlock(&pool->volcanic_ts_mtx);
-}
-
-/* Earlier timestamps on a queue depend only on work that already completed on
- * the GPU by the time a later one resolves, so the host is at most catching up
- * on signaling their fences.
- */
-#define PVR_VOLCANIC_TS_ORDER_TIMEOUT_MS 10
-
-/* Compute the value of a timestamp whose completion fence has signaled.
- * Returns false if the GPU work failed.
- */
-static bool
-pvr_volcanic_pending_ts_get_value(int sync_fd,
-                                  const struct pvr_volcanic_pending_ts *pending,
-                                  uint64_t *value_out)
-{
-   uint64_t value;
-
-   if (pvr_sync_fd_get_signal_time(sync_fd, &value) < 0)
-      return false;
-
-   /* Without a signal time, use the time completion was observed. */
-   if (value == 0ULL)
-      value = (uint64_t)os_time_get_nano();
-
-   /* Fences on different kernel timelines may be signaled out of order. Never
-    * let a timestamp precede one recorded before it on the same queue.
-    */
-   if (pending->order_fd >= 0) {
-      struct pollfd pfd = { .fd = pending->order_fd, .events = POLLIN };
-      uint64_t prior = 0ULL;
-      int ret;
-
-      do {
-         ret = poll(&pfd, 1, PVR_VOLCANIC_TS_ORDER_TIMEOUT_MS);
-      } while (ret < 0 && errno == EINTR);
-
-      if (ret == 0)
-         prior = (uint64_t)os_time_get_nano();
-      else if (ret > 0)
-         (void)pvr_sync_fd_get_signal_time(pending->order_fd, &prior);
-      value = MAX2(value, prior);
-   }
-
-   *value_out = MAX2(value, pending->floor_ns);
-   return true;
 }
 
 /* The application gets this error without the device being marked as lost, so
@@ -591,10 +651,11 @@ VkResult pvr_query_pool_resolve_volcanic_ts(struct pvr_device *device,
    if (ready) {
       if (pool->query_type == VK_QUERY_TYPE_TIMESTAMP) {
          if (pool->result_buffer && pool->availability_buffer &&
-             pool->volcanic_pending_ts) {
+             pool->volcanic_pending_ts &&
+             pool->volcanic_pending_ts[query_idx]) {
             uint64_t ts_ns;
-            if (!pvr_volcanic_pending_ts_get_value(
-                   fd, &pool->volcanic_pending_ts[query_idx], &ts_ns)) {
+            if (!pvr_volcanic_ts_get_value(
+                   pool->volcanic_pending_ts[query_idx], &ts_ns)) {
                pvr_query_pool_clear_pending_locked(pool, query_idx);
                mtx_unlock(&pool->volcanic_ts_mtx);
                return pvr_query_device_lost(device,

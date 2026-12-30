@@ -7495,45 +7495,31 @@ static VkResult pvr_volcanic_write_timestamp(struct pvr_device *device,
    if (ready < 0)
       goto err_fence;
 
-   if (queue->volcanic_ts_order_fd >= 0 &&
-       pvr_sync_fd_poll_ready(queue->volcanic_ts_order_fd) != 0) {
-      uint64_t prior_ns;
-      (void)pvr_sync_fd_get_signal_time(queue->volcanic_ts_order_fd, &prior_ns);
+   if (queue->volcanic_last_ts &&
+       pvr_sync_fd_poll_ready(queue->volcanic_last_ts->fd) != 0) {
+      uint64_t prior_ns = 0ULL;
+      (void)pvr_volcanic_ts_get_value(queue->volcanic_last_ts, &prior_ns);
       queue->volcanic_ts_floor_ns = MAX2(queue->volcanic_ts_floor_ns, prior_ns);
-      close(queue->volcanic_ts_order_fd);
-      queue->volcanic_ts_order_fd = -1;
+      pvr_volcanic_ts_unref(queue->volcanic_last_ts);
+      queue->volcanic_last_ts = NULL;
    }
 
    uint64_t now_ns = (uint64_t)os_time_get_nano();
 
-   if (sync_fd >= 0 && (ready == 0 || queue->volcanic_ts_order_fd >= 0)) {
+   if (sync_fd >= 0 && (ready == 0 || queue->volcanic_last_ts)) {
       const uint64_t floor_ns =
          MAX2(queue->volcanic_ts_floor_ns,
               kick_floor_ns != 0ULL ? kick_floor_ns : now_ns);
-      const int next_fd = os_dupfd_cloexec(sync_fd);
-      const int order_fd = queue->volcanic_ts_order_fd >= 0
-                              ? os_dupfd_cloexec(queue->volcanic_ts_order_fd)
-                              : -1;
+      struct pvr_volcanic_ts *ts =
+         pvr_volcanic_ts_create(sync_fd, floor_ns, queue->volcanic_last_ts);
 
-      if (pvr_query_pool_defer_volcanic_ts(
-             device, pool, query, sync_fd, order_fd, floor_ns)) {
+      if (ts) {
+         queue->volcanic_last_ts = ts;
          queue->volcanic_ts_floor_ns = floor_ns;
-         if (next_fd >= 0) {
-            if (sync_accumulate("pvr-ts",
-                                &queue->volcanic_ts_order_fd,
-                                next_fd) != 0) {
-               close(queue->volcanic_ts_order_fd);
-               queue->volcanic_ts_order_fd = os_dupfd_cloexec(next_fd);
-            }
-            close(next_fd);
-         }
-         return VK_SUCCESS;
+         if (pvr_query_pool_defer_volcanic_ts(device, pool, query, sync_fd, ts))
+            return VK_SUCCESS;
       }
 
-      if (next_fd >= 0)
-         close(next_fd);
-      if (order_fd >= 0)
-         close(order_fd);
       result = pvr_volcanic_wait_prior_gpu_for_query(device, queue);
       if (result != VK_SUCCESS) {
          close(sync_fd);
@@ -8972,7 +8958,7 @@ static VkResult pvr_volcanic_queue_init(
    const enum pvr_winsys_ctx_priority ws_priority =
       pvr_volcanic_winsys_priority(global_priority);
 
-   *queue = (struct pvr_queue){ .volcanic_ts_order_fd = -1 };
+   *queue = (struct pvr_queue){ 0 };
    list_inithead(&queue->volcanic_inflight_bo_batches);
    list_inithead(&queue->volcanic_tess_ovf_guards);
    simple_mtx_init(&queue->volcanic_inflight_mtx, mtx_plain);
@@ -9059,10 +9045,8 @@ static void pvr_volcanic_queue_finish(struct pvr_queue *queue)
    __atomic_fetch_add(&pvr_volcanic_queue_lifecycle_gen, 1ULL, __ATOMIC_RELEASE);
    __atomic_fetch_add(&pvr_volcanic_retire_gen, 1ULL, __ATOMIC_RELEASE);
    (void)pvr_volcanic_queue_resolve_tess_guards(queue, true);
-   if (queue->volcanic_ts_order_fd >= 0) {
-      close(queue->volcanic_ts_order_fd);
-      queue->volcanic_ts_order_fd = -1;
-   }
+   pvr_volcanic_ts_unref(queue->volcanic_last_ts);
+   queue->volcanic_last_ts = NULL;
    pvr_kick_prof_destroy(queue->kick_prof);
    queue->kick_prof = NULL;
    pvr_volcanic_busy_ckpt_invalidate_owner(queue, UINT64_MAX);

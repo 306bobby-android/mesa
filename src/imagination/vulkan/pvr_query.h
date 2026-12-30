@@ -21,14 +21,22 @@
 
 struct pvr_device;
 
-/* A timestamp whose GPU work has not completed. The value is read from the
- * completion fence in pvr_query_pool::volcanic_pending_fds once it signals.
+/* A timestamp whose value is read from its completion fence once it signals.
+ *
+ * Fences on different kernel timelines may be signaled out of order, but a
+ * timestamp must not precede one recorded before it on the same queue. A merged
+ * fence cannot be used for that, because merging keeps only the newest fence of
+ * each timeline and its time may be the earlier one.
  */
-struct pvr_volcanic_pending_ts {
+struct pvr_volcanic_ts {
+   uint32_t refs;
+   uint32_t depth;
+   int fd;
    /* Earliest time this timestamp may report. */
    uint64_t floor_ns;
-   /* Fences of earlier timestamps on the same queue, or -1. */
-   int order_fd;
+   /* Zero until the fence signals. */
+   uint64_t time_ns;
+   struct pvr_volcanic_ts *prev;
 };
 
 struct pvr_query_pool {
@@ -52,7 +60,7 @@ struct pvr_query_pool {
    mtx_t volcanic_ts_mtx;
    bool volcanic_ts_mtx_init;
    int *volcanic_pending_fds;
-   struct pvr_volcanic_pending_ts *volcanic_pending_ts;
+   struct pvr_volcanic_ts **volcanic_pending_ts;
    uint32_t volcanic_gpu_copy_pending;
 };
 
@@ -119,8 +127,13 @@ bool pvr_query_pool_defer_volcanic_ts(struct pvr_device *device,
                                       struct pvr_query_pool *pool,
                                       uint32_t query_idx,
                                       int sync_fd,
-                                      int order_fd,
-                                      uint64_t floor_ns);
+                                      struct pvr_volcanic_ts *ts);
+
+struct pvr_volcanic_ts *pvr_volcanic_ts_create(int sync_fd,
+                                               uint64_t floor_ns,
+                                               struct pvr_volcanic_ts *prev);
+bool pvr_volcanic_ts_get_value(struct pvr_volcanic_ts *ts, uint64_t *value_out);
+void pvr_volcanic_ts_unref(struct pvr_volcanic_ts *ts);
 
 bool pvr_query_pool_defer_volcanic_occlusion(struct pvr_device *device,
                                              struct pvr_query_pool *pool,

@@ -88,7 +88,8 @@ struct pvr_queue {
     * one, and the merged fences of those still pending, or -1.
     */
    uint64_t volcanic_ts_floor_ns;
-   int volcanic_ts_order_fd;
+   /* Latest timestamp whose fence had not signaled. */
+   struct pvr_volcanic_ts *volcanic_last_ts;
    VkResult (*volcanic_resolve_tess_guards)(struct pvr_queue *queue, bool wait);
    /* NULL unless the opt-in kick profiler is enabled. */
    struct pvr_kick_prof *kick_prof;
