@@ -13375,6 +13375,15 @@ static bool vemit_pco_instr(struct vemit_ctx *vc, pco_instr *instr)
       }
       unsigned src_count = is_unpack ? pco_ref_get_chans(instr->src[0]) : count;
       unsigned dst_count = is_unpack ? count : 1U;
+      /* The signed 8-bit unpacks can't write over their source. */
+      if ((conv_fmt == 70 || conv_fmt == 78) &&
+          vreg_overlap(src, src_count, mov_dst, dst_count)) {
+         struct pco_volcanic_reg tmp;
+         if (src_count != 1U || !vemit_alloc_scratch_temp(vc, &tmp) ||
+             !vemit_reg_copy(vc, cc, tmp, src, false, false, false))
+            return false;
+         src = tmp;
+      }
       if (!vemit_mov_convert_ex(vc, cc, mov_dst, src, conv_fmt, count,
                                 src_count, dst_count))
          return false;
