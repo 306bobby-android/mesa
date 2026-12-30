@@ -341,6 +341,15 @@ struct pvr_volcanic_gfx_aux_cache_header {
    uint32_t sub_pipe_blob_size[PVR_VOLCANIC_GFX_AUX_PIPE_COUNT];
 };
 
+static uint32_t pvr_volcanic_advanced_blend_key(const nir_lower_blend_rt *rt)
+{
+   if (!rt->advanced_blend)
+      return 0U;
+
+   return 1U | (rt->src_premultiplied ? 2U : 0U) | (rt->dst_premultiplied ? 4U : 0U) |
+          (uint32_t)rt->overlap << 4 | (uint32_t)rt->blend_mode << 8;
+}
+
 /* robustImageAccess2 results are also valid for robustImageAccess. */
 static bool pvr_volcanic_robust_images(const struct vk_device *device)
 {
@@ -2565,7 +2574,7 @@ pvr_volcanic_hash_graphics_pipeline(struct pvr_device *device,
          if (loc_idx >= PVR_VOLCANIC_MAX_COLOR_ATTACHMENTS)
             continue;
          const nir_lower_blend_rt *rt = &fs_data->fs.blend_opts.rt[loc_idx];
-         uint32_t rt_words[9] = {
+         uint32_t rt_words[10] = {
             (uint32_t)fs_data->fs.output_formats[FRAG_RESULT_DATA0 + loc_idx],
             (uint32_t)rt->format,
             (uint32_t)rt->rgb.func,
@@ -2575,6 +2584,7 @@ pvr_volcanic_hash_graphics_pipeline(struct pvr_device *device,
             (uint32_t)rt->alpha.src_factor,
             (uint32_t)rt->alpha.dst_factor,
             (uint32_t)rt->colormask,
+            pvr_volcanic_advanced_blend_key(rt),
          };
          _mesa_blake3_update(&ctx, rt_words, sizeof(rt_words));
       }
@@ -4809,7 +4819,19 @@ static void pvr_volcanic_init_fragment_data(
          const uint32_t eff_mask = att->colorWriteMask & fmt_mask;
          data->fs.blend_opts.rt[loc_idx].colormask =
             (eff_mask == fmt_mask) ? 0xfU : eff_mask;
-         if (!data->fs.blend_opts.logicop_enable && att->blendEnable == VK_TRUE) {
+         if (!data->fs.blend_opts.logicop_enable && att->blendEnable == VK_TRUE &&
+             att->colorBlendOp >= VK_BLEND_OP_ZERO_EXT) {
+            const VkPipelineColorBlendAdvancedStateCreateInfoEXT *adv =
+               vk_find_struct_const(info->pColorBlendState->pNext,
+                                    PIPELINE_COLOR_BLEND_ADVANCED_STATE_CREATE_INFO_EXT);
+            nir_lower_blend_rt *rt = &data->fs.blend_opts.rt[loc_idx];
+            rt->advanced_blend = true;
+            rt->blend_mode = vk_advanced_blend_op_to_pipe(att->colorBlendOp);
+            rt->src_premultiplied = !adv || adv->srcPremultiplied;
+            rt->dst_premultiplied = !adv || adv->dstPremultiplied;
+            rt->overlap = vk_blend_overlap_to_pipe(
+               adv ? adv->blendOverlap : VK_BLEND_OVERLAP_UNCORRELATED_EXT);
+         } else if (!data->fs.blend_opts.logicop_enable && att->blendEnable == VK_TRUE) {
             if (has_rgb) {
                data->fs.blend_opts.rt[loc_idx].rgb.func =
                   vk_blend_op_to_pipe(att->colorBlendOp);
@@ -13173,7 +13195,7 @@ static VkResult pvr_volcanic_gpl_get_fs_epilogue(
             loc_idx < PVR_VOLCANIC_MAX_COLOR_ATTACHMENTS
                ? &pipeline->graphics.fout_blend_opts.rt[loc_idx]
                : &pipeline->graphics.fout_blend_opts.rt[u];
-         uint32_t rtw[9] = {
+         uint32_t rtw[10] = {
             (uint32_t)vk_format_to_pipe_format(pipeline->graphics.color_formats[u]),
             (uint32_t)rt->format,
             (uint32_t)rt->rgb.func,
@@ -13183,6 +13205,7 @@ static VkResult pvr_volcanic_gpl_get_fs_epilogue(
             (uint32_t)rt->alpha.src_factor,
             (uint32_t)rt->alpha.dst_factor,
             (uint32_t)rt->colormask,
+            pvr_volcanic_advanced_blend_key(rt),
          };
          _mesa_blake3_update(&bctx, rtw, sizeof(rtw));
       }

@@ -218,6 +218,7 @@ static void pvr_physical_device_get_supported_extensions(
       .ANDROID_native_buffer = true,
 #endif
       .EXT_4444_formats = is_volcanic,
+      .EXT_blend_operation_advanced = is_volcanic,
       .EXT_border_color_swizzle = true,
       .EXT_buffer_device_address = is_volcanic,
       .EXT_calibrated_timestamps = is_volcanic,
@@ -399,6 +400,9 @@ static void pvr_physical_device_get_supported_features(
       .shaderOutputViewportIndex = false,
       .shaderOutputLayer = is_volcanic,
       .subgroupBroadcastDynamicId = true,
+
+      /* VK_EXT_blend_operation_advanced, blending runs in the fragment shader */
+      .advancedBlendCoherentOperations = is_volcanic,
 
       /* VK_EXT_device_address_binding_report */
       .reportAddressBinding = is_volcanic,
@@ -1076,6 +1080,14 @@ static bool pvr_physical_device_get_properties(
       .maxDescriptorSetInlineUniformBlocks = 4U,
       .maxDescriptorSetUpdateAfterBindInlineUniformBlocks = 4U,
       .maxInlineUniformTotalSize = 4U * 256U,
+
+      /* VK_EXT_blend_operation_advanced */
+      .advancedBlendMaxColorAttachments = is_volcanic ? 4U : 0U,
+      .advancedBlendIndependentBlend = is_volcanic,
+      .advancedBlendNonPremultipliedSrcColor = is_volcanic,
+      .advancedBlendNonPremultipliedDstColor = is_volcanic,
+      .advancedBlendCorrelatedOverlap = is_volcanic,
+      .advancedBlendAllOperations = is_volcanic,
 
       /* VK_EXT_map_memory_placed */
       .minPlacedMemoryMapAlignment = pdevice->ws->page_size,
