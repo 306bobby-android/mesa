@@ -84,7 +84,8 @@ static const struct pvr_format pvr_volcanic_format_table[] = {
    FORMAT(R8G8_SSCALED,        S8S8,         V___), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
    FORMAT(R8G8_UINT,           U8U8,         VTRI), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
    FORMAT(R8G8_SINT,           S8S8,         VTRI), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
-   FORMAT(R8G8B8_UINT,         U8U8U8,       VTR_), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
+   /* The TPU only samples 24-bit texels correctly from strided 2D images. */
+   FORMAT(R8G8B8_UINT,         U8U8U8,       V___), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
    FORMAT(R8G8B8A8_UNORM,      U8U8U8U8,     VTRI), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
    FORMAT(R8G8B8A8_SNORM,      S8S8S8S8,     VTRI), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
    FORMAT(R8G8B8A8_UINT,       U8U8U8U8,     VTRI), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
