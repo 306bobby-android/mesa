@@ -298,6 +298,11 @@ struct pvr_volcanic_ppp_stencil_info {
    uint8_t write_mask;
 };
 
+/* The background object runs in user pass 0. Draws in the same pass race its
+ * sample rate load and lose output words.
+ */
+#define PVR_VOLCANIC_DRAW_UPASS 1U
+
 struct pvr_volcanic_ppp_single_vp_info {
    bool dce_scissor_active;
    uint32_t upass;

@@ -16469,7 +16469,8 @@ static void pvr_volcanic_emit_dce_draw_common(
          .vis_test = cmd_buffer->draw.occlusion_pool && !rasterizer_discard,
          .vis_reg = cmd_buffer->draw.occlusion_query & PVR_VOLCANIC_VISREG_MASK,
          .dce_scissor_active = !sc_inactive,
-         .upass = (bisect_ppp_upass_ff || bisect_ppp_mode_words) ? 0xFFU : 0U,
+         .upass = (bisect_ppp_upass_ff || bisect_ppp_mode_words) ?
+                     0xFFU : PVR_VOLCANIC_DRAW_UPASS,
          .two_sided = two_sided,
          .db_enable = bisect_true_no_scissor ? false : depth_bias_enable,
          .sc_enable = !sc_inactive,
@@ -24779,7 +24780,7 @@ static void clear_view(struct pvr_volcanic_cmd_buffer *cmd_buffer,
 
    const struct pvr_volcanic_ppp_state_info ppp_info = {
       .dce_scissor_active = true,
-      .upass = 0U,
+      .upass = PVR_VOLCANIC_DRAW_UPASS,
       .two_sided = false,
       .db_enable = false,
       .sc_enable = true,
