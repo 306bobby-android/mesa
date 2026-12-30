@@ -891,7 +891,7 @@ static bool lower_global_atomic_intrinsic(nir_builder *b,
 
    b->cursor = nir_before_instr(&intrin->instr);
 
-   nir_def *comps[6] = { nir_channel(b, addr, 0), nir_channel(b, addr, 1) };
+   nir_def *comps[8] = { nir_channel(b, addr, 0), nir_channel(b, addr, 1) };
    unsigned n = 2;
    if (is64) {
       nir_def *d = nir_unpack_64_2x32(b, val);
@@ -914,7 +914,13 @@ static bool lower_global_atomic_intrinsic(nir_builder *b,
                 &new_intrin->def,
                 is64 ? 2 : intrin->def.num_components,
                 32);
-   new_intrin->src[0] = nir_src_for_ssa(nir_vec(b, comps, n));
+   /* There is no vec6. */
+   nir_def *addr_data = nir_vec(b, comps, MIN2(n, 4));
+   if (n == 6) {
+      comps[6] = comps[7] = nir_undef(b, 1, 32);
+      addr_data = nir_vec(b, comps, 8);
+   }
+   new_intrin->src[0] = nir_src_for_ssa(addr_data);
    nir_intrinsic_set_access(new_intrin, nir_intrinsic_access(intrin));
    assert(nir_intrinsic_has_atomic_op(intrin));
    nir_intrinsic_set_atomic_op(new_intrin, nir_intrinsic_atomic_op(intrin));

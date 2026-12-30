@@ -2476,10 +2476,13 @@ lower_image(nir_builder *b, nir_intrinsic_instr *intr, void *cb_data)
          if (is64) {
             nir_def *c = nir_unpack_64_2x32(b, compare);
             nir_def *d = nir_unpack_64_2x32(b, dma_data);
-            nir_def *comps[6] = { addr_lo, addr_hi,
+            nir_def *undef = nir_undef(b, 1, 32);
+            /* There is no vec6. */
+            nir_def *comps[8] = { addr_lo, addr_hi,
                                   nir_channel(b, c, 0), nir_channel(b, c, 1),
-                                  nir_channel(b, d, 0), nir_channel(b, d, 1) };
-            addr_data = nir_vec(b, comps, 6);
+                                  nir_channel(b, d, 0), nir_channel(b, d, 1),
+                                  undef, undef };
+            addr_data = nir_vec(b, comps, 8);
          } else {
             addr_data = nir_vec4(b, addr_lo, addr_hi, compare, dma_data);
          }
@@ -2726,6 +2729,81 @@ lower_image(nir_builder *b, nir_intrinsic_instr *intr, void *cb_data)
 
    nir_instr_remove(&intr->instr);
    return true;
+}
+
+static bool lower_image64(nir_builder *b, nir_instr *instr, UNUSED void *cb_data)
+{
+   nir_def *def;
+
+   if (instr->type == nir_instr_type_tex) {
+      nir_tex_instr *tex = nir_instr_as_tex(instr);
+      if (tex->def.bit_size != 64)
+         return false;
+
+      def = &tex->def;
+      def->bit_size = 32;
+      tex->dest_type = nir_alu_type_get_base_type(tex->dest_type) | 32;
+
+      if (tex->op == nir_texop_tg4) {
+         b->cursor = nir_after_instr(instr);
+         nir_tex_instr *hi = nir_instr_as_tex(nir_instr_clone(b->shader, instr));
+         hi->component = 1;
+         nir_builder_instr_insert(b, &hi->instr);
+         nir_def *res = nir_pack_64_2x32_split(b, def, &hi->def);
+         nir_def_rewrite_uses_after(def, res);
+         return true;
+      }
+   } else if (instr->type == nir_instr_type_intrinsic) {
+      nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
+      const bool store = intr->intrinsic == nir_intrinsic_image_deref_store;
+      if (!store && intr->intrinsic != nir_intrinsic_image_deref_load)
+         return false;
+      if ((store ? intr->src[3].ssa : &intr->def)->bit_size != 64)
+         return false;
+
+      const nir_alu_type base = nir_alu_type_get_base_type(
+         store ? nir_intrinsic_src_type(intr) : nir_intrinsic_dest_type(intr));
+      nir_intrinsic_set_format(intr, base == nir_type_int ? PIPE_FORMAT_R32G32_SINT
+                                                          : PIPE_FORMAT_R32G32_UINT);
+
+      if (store) {
+         b->cursor = nir_before_instr(instr);
+         nir_def *val = nir_channel(b, intr->src[3].ssa, 0);
+         nir_def *zero = nir_imm_int(b, 0);
+         nir_src_rewrite(&intr->src[3],
+                         nir_vec4(b, nir_unpack_64_2x32_split_x(b, val),
+                                  nir_unpack_64_2x32_split_y(b, val), zero, zero));
+         nir_intrinsic_set_src_type(intr, base | 32);
+         return true;
+      }
+
+      def = &intr->def;
+      def->bit_size = 32;
+      nir_intrinsic_set_dest_type(intr, base | 32);
+   } else {
+      return false;
+   }
+
+   const unsigned comps = def->num_components;
+   if (instr->type == nir_instr_type_intrinsic)
+      nir_instr_as_intrinsic(instr)->num_components = 4;
+   def->num_components = 4;
+
+   b->cursor = nir_after_instr(instr);
+   nir_def *zero = nir_imm_int64(b, 0);
+   nir_def *res = nir_vec4(b,
+                           nir_pack_64_2x32_split(b, nir_channel(b, def, 0),
+                                                  nir_channel(b, def, 1)),
+                           zero, zero, nir_imm_int64(b, 1));
+   nir_def_rewrite_uses_after(def, nir_trim_vector(b, res, comps));
+   return true;
+}
+
+/* The TPU has no 64-bit channels: R64 images are two 32-bit ones. */
+bool pco_nir_lower_volcanic_image64(nir_shader *shader)
+{
+   return nir_shader_instructions_pass(shader, lower_image64,
+                                       nir_metadata_control_flow, NULL);
 }
 
 bool pco_nir_lower_images(nir_shader *shader, pco_data *data, pco_ctx *ctx)

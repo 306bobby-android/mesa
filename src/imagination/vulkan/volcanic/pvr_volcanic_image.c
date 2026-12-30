@@ -168,7 +168,14 @@ static void pvr_volcanic_compose_tex_swizzle(VkFormat vk_format,
       vk_component_mapping_to_pipe_swizzle(*mapping, input_swizzle);
 
    enum pipe_format pipe_format = vk_format_to_pipe_format(vk_format);
-   if (util_format_is_depth_or_stencil(pipe_format)) {
+   if (vk_format == VK_FORMAT_R64_UINT || vk_format == VK_FORMAT_R64_SINT) {
+      /* The shader reads both halves of R before any swizzle applies. */
+      const uint8_t halves[4] = {
+         PIPE_SWIZZLE_X, PIPE_SWIZZLE_Y, PIPE_SWIZZLE_0, PIPE_SWIZZLE_1,
+      };
+      memcpy(input_swizzle, halves, sizeof(halves));
+      pipe_format = PIPE_FORMAT_R32G32_UINT;
+   } else if (util_format_is_depth_or_stencil(pipe_format)) {
       switch (pipe_format) {
       case PIPE_FORMAT_S8_UINT:
          pipe_format = PIPE_FORMAT_R8_UINT;

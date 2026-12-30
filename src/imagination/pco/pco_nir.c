@@ -2060,7 +2060,8 @@ void pco_nir_opt(pco_ctx *ctx, nir_shader *nir, pco_data *data, bool algebraic)
       pco_diag_set_substep(13U);
       NIR_PASS(progress, nir, nir_opt_cse);
       pco_diag_set_substep(14U);
-      NIR_PASS(progress, nir, nir_opt_if, nir_opt_if_optimize_phi_true_false);
+      NIR_PASS(progress, nir, nir_opt_if,
+               nir_opt_if_optimize_phi_true_false | nir_opt_if_avoid_64bit_phis);
       nir_opt_peephole_select_options peep_opts = {
          .limit = nir->info.stage == MESA_SHADER_FRAGMENT && ctx->dev_info &&
                         ctx->dev_info->ident.arch == PVR_DEVICE_ARCH_VOLCANIC
@@ -4536,6 +4537,7 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
    }
 
    if (is_volcanic) {
+      NIR_PASS(_, nir, pco_nir_lower_volcanic_image64);
       NIR_PASS(_,
                nir,
                nir_lower_non_uniform_access,
@@ -4558,6 +4560,8 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
          guards |= pco_nir_lower_volcanic_robust_images;
       if (guards)
          NIR_PASS(_, nir, pco_nir_lower_null_descriptors, guards);
+      if (guards)
+         NIR_PASS(_, nir, nir_lower_64bit_phis);
 
       /* Fold the zero byte displacement from load_vulkan_descriptor before
        * distinguishing constant and indexed inline loads.

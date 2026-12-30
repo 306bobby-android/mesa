@@ -1833,7 +1833,11 @@ static VkResult exec_clear(const struct pvr_volcanic_transfer_op *op,
        : util_format_is_pure_sint(fmt) ? !pack->pack_rgba_sint
                                        : !pack->pack_rgba_float)
       return VK_ERROR_FORMAT_NOT_SUPPORTED;
-   util_format_pack_rgba(fmt, pixel_bytes, &op->clear_color, 1);
+   /* 64-bit clears pass R as two words, the pack function takes one. */
+   if (fmt == PIPE_FORMAT_R64_UINT || fmt == PIPE_FORMAT_R64_SINT)
+      memcpy(pixel_bytes, op->clear_color.uint32, 8);
+   else
+      util_format_pack_rgba(fmt, pixel_bytes, &op->clear_color, 1);
 
    return fill_image_range(dst, range, range->aspectMask, pixel_bytes, modified_out);
 }
