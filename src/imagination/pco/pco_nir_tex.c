@@ -2791,10 +2791,14 @@ static bool lower_image64(nir_builder *b, nir_instr *instr, UNUSED void *cb_data
 
    b->cursor = nir_after_instr(instr);
    nir_def *zero = nir_imm_int64(b, 0);
+   /* Alpha is 1 unless the descriptor is null. */
+   nir_def *alpha = instr->type == nir_instr_type_intrinsic
+                       ? nir_u2u64(b, nir_channel(b, def, 3))
+                       : nir_imm_int64(b, 1);
    nir_def *res = nir_vec4(b,
                            nir_pack_64_2x32_split(b, nir_channel(b, def, 0),
                                                   nir_channel(b, def, 1)),
-                           zero, zero, nir_imm_int64(b, 1));
+                           zero, zero, alpha);
    nir_def_rewrite_uses_after(def, nir_trim_vector(b, res, comps));
    return true;
 }
