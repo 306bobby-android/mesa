@@ -1808,6 +1808,46 @@ static pco_instr *trans_atomic_shared(trans_ctx *tctx,
    return instr;
 }
 
+/* Reads one shared register of a dynamically indexed buffer descriptor. */
+static pco_ref trans_buffer_dynidx(trans_ctx *tctx,
+                                   uint32_t packed_desc,
+                                   pco_ref reg,
+                                   pco_ref elem,
+                                   unsigned stride)
+{
+   pco_ref value = pco_ref_new_ssa32(tctx->func);
+
+   if (tctx->pco_ctx->dev_info->ident.arch != PVR_DEVICE_ARCH_VOLCANIC) {
+      pco_ref stride_ref = pco_ref_new_ssa32(tctx->func);
+      pco_movi32(&tctx->b, stride_ref, pco_ref_imm32(stride));
+      pco_dynidx(&tctx->b, value, pco_ref_null(), reg, pco_ref_null(), elem,
+                 stride_ref);
+      return value;
+   }
+
+   /* Volcanic can't index shared registers. Only dynamic buffers get here, as
+    * other indexed descriptors are read from memory, so the arrays are small.
+    */
+   unsigned set, binding;
+   pco_unpack_desc(packed_desc, &set, &binding);
+   const pco_range *range =
+      &tctx->shader->data.common.desc_sets[set].bindings[binding].range;
+
+   pco_mov(&tctx->b, value, reg);
+   for (unsigned i = 1; i < range->count / stride; i++) {
+      pco_ref index = pco_ref_new_ssa32(tctx->func);
+      pco_ref match = pco_ref_new_ssa(tctx->func, 1, 1);
+      pco_ref next = pco_ref_new_ssa32(tctx->func);
+      pco_movi32(&tctx->b, index, pco_ref_imm32(i));
+      pco_bcmp(&tctx->b, match, elem, index,
+               .tst_op_main = PCO_TST_OP_MAIN_EQUAL,
+               .tst_type_main = PCO_TST_TYPE_MAIN_U32);
+      pco_bcsel(&tctx->b, next, match, pco_ref_offset(reg, i * stride), value);
+      value = next;
+   }
+   return value;
+}
+
 static void trans_buffer_addr(trans_ctx *tctx,
                               uint32_t packed_desc,
                               unsigned sh_index,
@@ -1819,24 +1859,10 @@ static void trans_buffer_addr(trans_ctx *tctx,
    pco_ref base_addr[2];
    pco_ref_hwreg_addr_comps(sh_index, PCO_REG_CLASS_SHARED, base_addr);
 
-   pco_ref dynidx_stride = pco_ref_null();
    if (!pco_ref_is_null(dynidx_elem)) {
-      pco_ref dynidx_addr_comps[2];
-      pco_ref_new_ssa_addr_comps(tctx->func, dynidx_addr_comps);
-
-      dynidx_stride = pco_ref_new_ssa32(tctx->func);
-      pco_movi32(&tctx->b, dynidx_stride, pco_ref_imm32(stride));
-
-      pco_dynidx(&tctx->b,
-                 dynidx_addr_comps[0],
-                 dynidx_addr_comps[1],
-                 base_addr[0],
-                 base_addr[1],
-                 dynidx_elem,
-                 dynidx_stride);
-
-      base_addr[0] = dynidx_addr_comps[0];
-      base_addr[1] = dynidx_addr_comps[1];
+      for (unsigned u = 0; u < ARRAY_SIZE(base_addr); u++)
+         base_addr[u] = trans_buffer_dynidx(tctx, packed_desc, base_addr[u],
+                                            dynidx_elem, stride);
    }
 
    pco_ref_new_ssa_addr_comps(tctx->func, addr_comps);
@@ -1861,18 +1887,9 @@ static void trans_buffer_addr(trans_ctx *tctx,
    pco_ref dyn_off_reg = pco_ref_hwreg(sh_index, PCO_REG_CLASS_SHARED);
    dyn_off_reg = pco_ref_offset(dyn_off_reg, 3);
 
-   if (!pco_ref_is_null(dynidx_elem)) {
-      pco_ref dynidx_dyn_off_reg = pco_ref_new_ssa32(tctx->func);
-      pco_dynidx(&tctx->b,
-                 dynidx_dyn_off_reg,
-                 pco_ref_null(),
-                 dyn_off_reg,
-                 pco_ref_null(),
-                 dynidx_elem,
-                 dynidx_stride);
-
-      dyn_off_reg = dynidx_dyn_off_reg;
-   }
+   if (!pco_ref_is_null(dynidx_elem))
+      dyn_off_reg = trans_buffer_dynidx(tctx, packed_desc, dyn_off_reg,
+                                        dynidx_elem, stride);
 
    pco_add64_32(&tctx->b,
                 with_offset[0],
@@ -2357,7 +2374,6 @@ static pco_instr *trans_get_buffer_size(trans_ctx *tctx,
    uint32_t packed_desc;
    unsigned elem;
    pco_ref dynidx_elem = pco_ref_null();
-   pco_ref dynidx_stride;
    if (is_dynidx) {
       /* Extract the descriptor, which should still always be const. */
       nir_scalar scalar = nir_scalar_resolved(intr->src[0].ssa, 0);
@@ -2404,21 +2420,8 @@ static pco_instr *trans_get_buffer_size(trans_ctx *tctx,
    pco_ref size_reg = pco_ref_hwreg(sh_index, PCO_REG_CLASS_SHARED);
    size_reg = pco_ref_offset(size_reg, 2);
 
-   if (is_dynidx) {
-      dynidx_stride = pco_ref_new_ssa32(tctx->func);
-      pco_movi32(&tctx->b, dynidx_stride, pco_ref_imm32(stride));
-
-      pco_ref dynidx_size_reg = pco_ref_new_ssa32(tctx->func);
-      pco_dynidx(&tctx->b,
-                 dynidx_size_reg,
-                 pco_ref_null(),
-                 size_reg,
-                 pco_ref_null(),
-                 dynidx_elem,
-                 dynidx_stride);
-
-      size_reg = dynidx_size_reg;
-   }
+   if (is_dynidx)
+      size_reg = trans_buffer_dynidx(tctx, packed_desc, size_reg, dynidx_elem, stride);
 
    return pco_mov(&tctx->b, dest, size_reg);
 }
@@ -3567,7 +3570,6 @@ static pco_instr *trans_is_null_desc(trans_ctx *tctx,
    uint32_t packed_desc;
    unsigned elem;
    pco_ref dynidx_elem = pco_ref_null();
-   pco_ref dynidx_stride;
    if (is_dynidx) {
       /* Extract the descriptor, which should still always be const. */
       nir_scalar scalar = nir_scalar_resolved(intr->src[0].ssa, 0);
@@ -3644,11 +3646,6 @@ static pco_instr *trans_is_null_desc(trans_ctx *tctx,
 
    unsigned num_dwords = is_img_smp ? ROGUE_NUM_TEXSTATE_DWORDS : stride;
 
-   if (is_dynidx) {
-      dynidx_stride = pco_ref_new_ssa32(tctx->func);
-      pco_movi32(&tctx->b, dynidx_stride, pco_ref_imm32(stride));
-   }
-
    pco_ref all_dwords_zero;
    for (unsigned u = 0; u < num_dwords; ++u) {
       pco_ref dword_is_zero =
@@ -3656,16 +3653,8 @@ static pco_instr *trans_is_null_desc(trans_ctx *tctx,
 
       pco_ref dword_reg = pco_ref_hwreg(sh_index + u, PCO_REG_CLASS_SHARED);
       if (is_dynidx) {
-         pco_ref dynidx_dword_reg = pco_ref_new_ssa32(tctx->func);
-         pco_dynidx(&tctx->b,
-                    dynidx_dword_reg,
-                    pco_ref_null(),
-                    dword_reg,
-                    pco_ref_null(),
-                    dynidx_elem,
-                    dynidx_stride);
-
-         dword_reg = dynidx_dword_reg;
+         dword_reg = trans_buffer_dynidx(tctx, packed_desc, dword_reg,
+                                         dynidx_elem, stride);
       }
 
       pco_tstz(&tctx->b,
