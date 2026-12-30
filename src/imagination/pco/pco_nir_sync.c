@@ -389,8 +389,9 @@ static void invalidate_images(nir_builder *b)
                .memory_modes = nir_var_image);
 }
 
-/* Coherent image accesses, as arrays of nir_intrinsic_instr pointers. */
+/* Image accesses, as arrays of nir_intrinsic_instr pointers. */
 struct image_accesses {
+   bool any_coherency;
    struct util_dynarray loads;
    struct util_dynarray stores;
 };
@@ -398,22 +399,22 @@ struct image_accesses {
 /* Unlike in gather_coherent_modes(), atomics count as stores here: a later load
  * can still hit an old texel in the texture cache.
  */
-static bool gather_coherent_image_accesses(nir_builder *b,
-                                           nir_intrinsic_instr *intr,
-                                           void *cb_data)
+static bool gather_image_accesses(nir_builder *b,
+                                  nir_intrinsic_instr *intr,
+                                  void *cb_data)
 {
    struct image_accesses *accesses = cb_data;
 
    switch (intr->intrinsic) {
    case nir_intrinsic_image_deref_load:
-      if (is_coherent(b->shader, intr, true))
+      if (accesses->any_coherency || is_coherent(b->shader, intr, true))
          util_dynarray_append(&accesses->loads, intr);
       break;
 
    case nir_intrinsic_image_deref_store:
    case nir_intrinsic_image_deref_atomic:
    case nir_intrinsic_image_deref_atomic_swap:
-      if (is_coherent(b->shader, intr, true))
+      if (accesses->any_coherency || is_coherent(b->shader, intr, true))
          util_dynarray_append(&accesses->stores, intr);
       break;
 
@@ -463,7 +464,7 @@ static bool is_image_rendezvous(const nir_intrinsic_instr *intr)
 }
 
 /**
- * \brief Gathers the coherent image accesses on one side of a barrier.
+ * \brief Gathers the image accesses on one side of a barrier.
  *
  * The forward search stops at the next workgroup rendezvous on image memory. All
  * invocations run that one too, so it can flush on behalf of this barrier.
@@ -494,7 +495,7 @@ static void gather_from_barrier(nir_builder *b,
       while (instr && !stop) {
          if (instr->type == nir_instr_type_intrinsic) {
             nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
-            gather_coherent_image_accesses(b, intr, accesses);
+            gather_image_accesses(b, intr, accesses);
             stop = !backwards && is_image_rendezvous(intr);
          }
          instr = backwards ? nir_instr_prev(instr) : nir_instr_next(instr);
@@ -536,6 +537,75 @@ static void image_accesses_fini(struct image_accesses *accesses)
    util_dynarray_fini(&accesses->stores);
 }
 
+static const nir_variable *image_variable(const nir_intrinsic_instr *intr)
+{
+   return nir_deref_instr_get_variable(nir_src_as_deref(intr->src[0]));
+}
+
+static bool make_coherent(nir_intrinsic_instr *intr)
+{
+   const enum gl_access_qualifier access = nir_intrinsic_access(intr);
+   nir_intrinsic_set_access(intr, access | ACCESS_COHERENT);
+   return !(access & ACCESS_COHERENT);
+}
+
+static bool make_barrier_images_coherent(nir_builder *b,
+                                         nir_intrinsic_instr *intr,
+                                         UNUSED void *cb_data)
+{
+   if (!is_image_rendezvous(intr))
+      return false;
+
+   struct image_accesses before = {
+      .any_coherency = true,
+      .loads = UTIL_DYNARRAY_INIT,
+      .stores = UTIL_DYNARRAY_INIT,
+   };
+   struct image_accesses after = before;
+   gather_from_barrier(b, intr, true, &before);
+   gather_from_barrier(b, intr, false, &after);
+
+   bool progress = false;
+   util_dynarray_foreach (&before.stores, nir_intrinsic_instr *, store) {
+      util_dynarray_foreach (&after.loads, nir_intrinsic_instr *, load) {
+         /* Flushing for images that only might alias slows down single-pass
+          * downsamplers.
+          */
+         if (image_variable(*store) &&
+             image_variable(*store) == image_variable(*load) &&
+             may_access_same_image(*store, *load)) {
+            progress |= make_coherent(*store);
+            progress |= make_coherent(*load);
+         }
+      }
+   }
+
+   image_accesses_fini(&before);
+   image_accesses_fini(&after);
+   return progress;
+}
+
+/**
+ * \brief Treats images as coherent if a workgroup stores to them, waits on
+ * image memory, and loads from them.
+ *
+ * Vulkan only requires this for images declared coherent, but shaders forget
+ * the qualifier and rely on memoryBarrierImage() and barrier() alone.
+ *
+ * This must run after nir_opt_combine_barriers has merged those two, and before
+ * pco_nir_widen_image_barriers.
+ *
+ * \param[in,out] shader NIR shader.
+ * \return True if the pass made progress.
+ */
+bool pco_nir_make_images_coherent(nir_shader *shader)
+{
+   return nir_shader_intrinsics_pass(shader,
+                                     make_barrier_images_coherent,
+                                     nir_metadata_all,
+                                     NULL);
+}
+
 static bool widen_image_barrier(nir_builder *b,
                                 nir_intrinsic_instr *intr,
                                 void *cb_data)
@@ -547,8 +617,14 @@ static bool widen_image_barrier(nir_builder *b,
        !(nir_intrinsic_memory_modes(intr) & nir_var_image))
       return false;
 
-   struct image_accesses before = { UTIL_DYNARRAY_INIT, UTIL_DYNARRAY_INIT };
-   struct image_accesses after = { UTIL_DYNARRAY_INIT, UTIL_DYNARRAY_INIT };
+   struct image_accesses before = {
+      .loads = UTIL_DYNARRAY_INIT,
+      .stores = UTIL_DYNARRAY_INIT,
+   };
+   struct image_accesses after = {
+      .loads = UTIL_DYNARRAY_INIT,
+      .stores = UTIL_DYNARRAY_INIT,
+   };
    gather_from_barrier(b, intr, true, &before);
    gather_from_barrier(b, intr, false, &after);
 
@@ -594,9 +670,12 @@ static bool widen_image_barrier(nir_builder *b,
  */
 bool pco_nir_widen_image_barriers(nir_shader *shader)
 {
-   struct image_accesses all = { UTIL_DYNARRAY_INIT, UTIL_DYNARRAY_INIT };
+   struct image_accesses all = {
+      .loads = UTIL_DYNARRAY_INIT,
+      .stores = UTIL_DYNARRAY_INIT,
+   };
    nir_shader_intrinsics_pass(shader,
-                              gather_coherent_image_accesses,
+                              gather_image_accesses,
                               nir_metadata_all,
                               &all);
 

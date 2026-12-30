@@ -1902,6 +1902,8 @@ bool pco_nir_lower_atomics(nir_shader *shader,
 #define PCO_VOLCANIC_CS_ATOMIC_SCRATCH_BYTES 544U
 bool pco_nir_lower_shared_atomics_to_cs(nir_shader *shader,
                                         unsigned max_instances);
+bool pco_nir_make_images_coherent(nir_shader *shader);
+
 bool pco_nir_opt_barrier_modes(nir_shader *shader);
 bool pco_nir_opt_dead_quads(nir_shader *shader);
 bool pco_nir_widen_image_barriers(nir_shader *shader);

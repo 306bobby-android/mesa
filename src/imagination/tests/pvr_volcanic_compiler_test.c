@@ -12343,6 +12343,10 @@ static void test_volcanic_device_barriers(pco_ctx *ctx)
       /* Texels are cached even within a workgroup. */
       { true, true, SCOPE_NONE, SCOPE_WORKGROUP, "S3232A3232tS" },
       { true, true, SCOPE_WORKGROUP, SCOPE_WORKGROUP, "SBA3B232tS" },
+      /* A rendezvous on image memory makes up for a missing qualifier. */
+      { true, false, SCOPE_WORKGROUP, SCOPE_DEVICE, "S3B2A3B2tS" },
+      { true, false, SCOPE_WORKGROUP, SCOPE_WORKGROUP, "SBA3B232tS" },
+      { true, false, SCOPE_WORKGROUP, SCOPE_WORKGROUP, "ABTS", .reader = true },
    };
 
    for (unsigned i = 0; i < ARRAY_SIZE(cases); ++i) {
