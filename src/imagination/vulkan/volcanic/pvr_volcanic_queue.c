@@ -7578,7 +7578,7 @@ static VkResult pvr_volcanic_execute_query_ops(
       switch (op->kind) {
       case PVR_VOLCANIC_QUERY_OP_BEGIN_XFB: {
          VK_FROM_HANDLE(pvr_query_pool, pool, op->query_pool);
-         if (xfb_query && pool && op->query_stream < PVR_VOLCANIC_XFB_MAX_STREAMS &&
+         if (xfb_query && pool && op->query_stream < PVR_VOLCANIC_XFB_QUERY_SLOTS &&
              op->first_query < pool->query_count) {
             xfb_query->streams[op->query_stream] = (struct pvr_volcanic_xfb_query_slot){
                .pool = pool,
@@ -7590,7 +7590,7 @@ static VkResult pvr_volcanic_execute_query_ops(
       }
       case PVR_VOLCANIC_QUERY_OP_END_XFB: {
          VK_FROM_HANDLE(pvr_query_pool, pool, op->query_pool);
-         if (xfb_query && pool && op->query_stream < PVR_VOLCANIC_XFB_MAX_STREAMS &&
+         if (xfb_query && pool && op->query_stream < PVR_VOLCANIC_XFB_QUERY_SLOTS &&
              (xfb_query->active_mask & BITFIELD_BIT(op->query_stream))) {
             VkResult result = pvr_volcanic_wait_prior_gpu_for_query(device, queue);
             if (result != VK_SUCCESS)
@@ -7599,7 +7599,7 @@ static VkResult pvr_volcanic_execute_query_ops(
                &xfb_query->streams[op->query_stream];
             pvr_query_pool_write_xfb_result(slot->pool,
                                             slot->query,
-                                            slot->prims_written,
+                                            slot->prims_written + op->prims,
                                             slot->prims_needed);
             xfb_query->active_mask &= ~BITFIELD_BIT(op->query_stream);
             xfb_query->streams[op->query_stream].pool = NULL;

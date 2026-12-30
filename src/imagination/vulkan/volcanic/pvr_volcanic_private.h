@@ -1146,12 +1146,18 @@ struct pvr_volcanic_query_op {
    uint32_t first_query;
    uint32_t query_count;
    uint32_t query_stream;
+   /* Primitives already counted while recording. */
+   uint64_t prims;
    VkBuffer dst_buffer;
    VkDeviceSize dst_offset;
    VkDeviceSize stride;
    VkQueryResultFlags flags;
    bool gpu_copy_pending;
 };
+
+/* A primitives generated query can be active together with a query of stream 0. */
+#define PVR_VOLCANIC_PGQ_SLOT PVR_VOLCANIC_XFB_MAX_STREAMS
+#define PVR_VOLCANIC_XFB_QUERY_SLOTS (PVR_VOLCANIC_XFB_MAX_STREAMS + 1U)
 
 struct pvr_volcanic_xfb_query_slot {
    struct pvr_query_pool *pool;
@@ -1161,7 +1167,7 @@ struct pvr_volcanic_xfb_query_slot {
 };
 
 struct pvr_volcanic_xfb_query_state {
-   struct pvr_volcanic_xfb_query_slot streams[PVR_VOLCANIC_XFB_MAX_STREAMS];
+   struct pvr_volcanic_xfb_query_slot streams[PVR_VOLCANIC_XFB_QUERY_SLOTS];
    uint32_t active_mask;
 };
 
@@ -2320,6 +2326,9 @@ struct pvr_volcanic_cmd_buffer {
       uint32_t shared[PVR_VOLCANIC_XFB_SH_COUNT];
    } xfb;
    struct pvr_volcanic_xfb_query_state xfb_query;
+   /* Draws counted while recording, for the active primitives generated query. */
+   uint64_t pgq_prims;
+   uint32_t pgq_views;
    struct util_dynarray xfb_counter_writes;
    struct util_dynarray xfb_query_writes;
 

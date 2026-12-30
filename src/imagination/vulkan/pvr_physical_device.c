@@ -257,6 +257,7 @@ static void pvr_physical_device_get_supported_extensions(
       .EXT_pipeline_creation_feedback = is_volcanic,
       .EXT_pipeline_robustness = is_volcanic,
       .EXT_primitive_topology_list_restart = true,
+      .EXT_primitives_generated_query = is_volcanic,
       .EXT_private_data = true,
       .EXT_provoking_vertex = true,
       .EXT_queue_family_foreign = true,
@@ -403,6 +404,10 @@ static void pvr_physical_device_get_supported_features(
 
       /* VK_EXT_blend_operation_advanced, blending runs in the fragment shader */
       .advancedBlendCoherentOperations = is_volcanic,
+
+      /* VK_EXT_primitives_generated_query */
+      .primitivesGeneratedQuery = is_volcanic,
+      .primitivesGeneratedQueryWithRasterizerDiscard = is_volcanic,
 
       /* VK_EXT_device_address_binding_report */
       .reportAddressBinding = is_volcanic,

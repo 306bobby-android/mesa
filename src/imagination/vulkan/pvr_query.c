@@ -60,6 +60,7 @@ static uint32_t pvr_reports_per_query(const struct pvr_query_pool *pool)
    switch (pool->query_type) {
    case VK_QUERY_TYPE_OCCLUSION:
    case VK_QUERY_TYPE_TIMESTAMP:
+   case VK_QUERY_TYPE_PRIMITIVES_GENERATED_EXT:
       return 1u;
 
    case VK_QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM_EXT:
@@ -164,6 +165,7 @@ static VkResult pvr_query_pool_setup(struct pvr_device *device,
       return pvr_occlusion_query_pool_setup(device, pool);
 
    case VK_QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM_EXT:
+   case VK_QUERY_TYPE_PRIMITIVES_GENERATED_EXT:
       return pvr_xfb_query_pool_setup(device, pool);
 
    case VK_QUERY_TYPE_TIMESTAMP:
@@ -197,6 +199,7 @@ static inline void pvr_query_pool_cleanup(const struct pvr_query_pool *pool)
       break;
 
    case VK_QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM_EXT:
+   case VK_QUERY_TYPE_PRIMITIVES_GENERATED_EXT:
       pvr_xfb_query_pool_cleanup(pool);
       break;
 
@@ -806,6 +809,7 @@ VkResult pvr_query_get_results(struct pvr_device *device,
       break;
 
    case VK_QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM_EXT:
+   case VK_QUERY_TYPE_PRIMITIVES_GENERATED_EXT:
       pvr_xfb_query_pool_get_results(device, pool, query_idx, values_out);
       *value_count_out = pool->query_report_count;
       break;
@@ -953,7 +957,8 @@ void pvr_ResetQueryPool(VkDevice _device,
       for (uint32_t i = 0; i < device->pdevice->dev_runtime_info.core_count; i++)
          memset(results + pool->result_stride * i, 0,
                 queryCount * pool->result_elem_stride);
-   } else if (pool->query_type == VK_QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM_EXT) {
+   } else if (pool->query_type == VK_QUERY_TYPE_TRANSFORM_FEEDBACK_STREAM_EXT ||
+              pool->query_type == VK_QUERY_TYPE_PRIMITIVES_GENERATED_EXT) {
       uint8_t *results = pvr_bo_suballoc_get_map_addr(pool->result_buffer);
       memset(results + (size_t)firstQuery * pool->result_elem_stride,
              0,
