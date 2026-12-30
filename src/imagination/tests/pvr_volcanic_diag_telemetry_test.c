@@ -24,6 +24,13 @@ static int fake_sync_file_info(int fd, unsigned long request, void *arg);
 
 #include "../vulkan/volcanic/pvr_volcanic_diag_telemetry.c"
 
+/* Lives in pvr_volcanic_cmd_buffer.c, which this test does not link. */
+bool
+pvr_volcanic_tess_lazy_guard(void)
+{
+   return false;
+}
+
 #define CHECK(cond) \
    do { \
       if (!(cond)) { \
@@ -376,8 +383,10 @@ test_kick_prof_intervals(void)
    /* The log is complete, and starts a new window. */
    char text[4096];
    read_log(prof, text, sizeof(text));
+   /* The fragment engine sat idle 113..153, behind the compute kick. */
    CHECK(strstr(text, " kicks=9 untimed=2 pending=0"
-                      " busy_ms=62.000 resets=0(untracked)\n"));
+                      " busy_ms=62.000 frag_idle_ms host=0.0 geom=0.0 comp=40.0"
+                      " resets=0(untracked)\n"));
    CHECK(strstr(text, " comp.main n=3 total_ms=44.000 "));
    CHECK(strstr(text, " max_ms=40.000\n"));
    CHECK(strstr(text, " top1 comp.main ms=40.000 submit=1 pass=3 job=3"
@@ -771,6 +780,12 @@ main(void)
                               memory_order_relaxed) == 0U);
    CHECK(atomic_load_explicit(&g_diag.spec_rej_last,
                               memory_order_relaxed) == 0U);
+   CHECK(atomic_load_explicit(&g_diag.spec_tess_guards,
+                              memory_order_relaxed) == 0U);
+   for (uint32_t i = 0U; i < PVR_DIAG_CI_BITS; i++)
+      CHECK(atomic_load_explicit(&g_diag.ci_cpu[i], memory_order_relaxed) == 0U);
+   for (uint32_t i = 0U; i < PVR_DIAG_GEO_WAIT_BITS; i++)
+      CHECK(atomic_load_explicit(&g_diag.geo_wait[i], memory_order_relaxed) == 0U);
    CHECK(atomic_load_explicit(&g_diag.b2i_rej_mask,
                               memory_order_relaxed) == 0U);
    CHECK(atomic_load_explicit(&g_diag.b2i_rej_last,
@@ -999,7 +1014,7 @@ main(void)
             "\"xfer_rsn\":{\"cb\":1,\"ci\":2,\"b2i\":3,"
             "\"i2b\":1,\"cc\":1,\"cds\":1,\"fb\":1,\"ub\":1,"
             "\"blt\":1,\"fbcdc_src\":1,\"fbcdc_dst\":2,"
-            "\"b2i_rej_mask\":%" PRIu32 ",\"b2i_rej_last\":%" PRIu32 "}}",
+            "\"b2i_rej_mask\":%" PRIu32 ",\"b2i_rej_last\":%" PRIu32 "},\"spec_tess\":{",
             b2i_or, b2i_b);
    CHECK(strstr(line, expected_xfer_rsn) != NULL);
    CHECK(strstr(line, "\"wait_ms\":{\"app\":1,\"xfer\":11,\"qry\":3,"
@@ -1065,8 +1080,25 @@ main(void)
                          memory_order_relaxed);
    atomic_store_explicit(&g_diag.b2i_rej_last, UINT64_MAX,
                          memory_order_relaxed);
+   atomic_store_explicit(&g_diag.spec_tess_guards, UINT64_MAX,
+                         memory_order_relaxed);
+   atomic_store_explicit(&g_diag.spec_tess_ovf, UINT64_MAX,
+                         memory_order_relaxed);
+   atomic_store_explicit(&g_diag.spec_tess_replays, UINT64_MAX,
+                         memory_order_relaxed);
+   atomic_store_explicit(&g_diag.spec_tess_drops, UINT64_MAX,
+                         memory_order_relaxed);
+   atomic_store_explicit(&g_diag.spec_tess_max_vpp_x16, UINT64_MAX,
+                         memory_order_relaxed);
+   atomic_store_explicit(&g_diag.spec_tess_max_ipp_x16, UINT64_MAX,
+                         memory_order_relaxed);
+   for (uint32_t i = 0U; i < PVR_DIAG_CI_BITS; i++)
+      atomic_store_explicit(&g_diag.ci_cpu[i], UINT64_MAX, memory_order_relaxed);
+   for (uint32_t i = 0U; i < PVR_DIAG_GEO_WAIT_BITS; i++)
+      atomic_store_explicit(&g_diag.geo_wait[i], UINT64_MAX, memory_order_relaxed);
    g_diag.seq = UINT64_MAX - 1U;
    n = pvr_diag_format_sample(line, sizeof(line), UINT64_MAX);
+   CHECK(line[n - 1] == '}' && line[n - 2] == ']');
    CHECK(n > 0 && n < PVR_DIAG_LINE_MAX);
    printf("worst_case_json_len=%d max=%d\n", n, PVR_DIAG_LINE_MAX);
 
@@ -1116,6 +1148,12 @@ main(void)
                               memory_order_relaxed) == 0U);
    CHECK(atomic_load_explicit(&g_diag.spec_rej_last,
                               memory_order_relaxed) == 0U);
+   CHECK(atomic_load_explicit(&g_diag.spec_tess_guards,
+                              memory_order_relaxed) == 0U);
+   for (uint32_t i = 0U; i < PVR_DIAG_CI_BITS; i++)
+      CHECK(atomic_load_explicit(&g_diag.ci_cpu[i], memory_order_relaxed) == 0U);
+   for (uint32_t i = 0U; i < PVR_DIAG_GEO_WAIT_BITS; i++)
+      CHECK(atomic_load_explicit(&g_diag.geo_wait[i], memory_order_relaxed) == 0U);
    CHECK(atomic_load_explicit(&g_diag.b2i_rej_mask,
                               memory_order_relaxed) == 0U);
    CHECK(atomic_load_explicit(&g_diag.b2i_rej_last,

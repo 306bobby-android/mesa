@@ -890,7 +890,7 @@ if with_imagination_vk and with_tools.contains('drm-shim')
       inc_include,
       inc_src,
     ],
-    dependencies : [dep_dl],
+    dependencies : [dep_dl, dep_m],
     c_args : [imagination_c_args, no_override_init_args],
   )
 

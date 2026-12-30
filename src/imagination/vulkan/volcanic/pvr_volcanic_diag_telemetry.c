@@ -9,7 +9,7 @@
  *   1. Android system property "debug.freepvr.telemetry" == "1" (primary)
  *   2. Environment variable "FREEPVR_DIAG_TELEMETRY" == "1" (fallback)
  *
- * Emits compact (<= 3 KB) schema v1 single-line JSON at ~1 Hz over Android
+ * Emits compact (< 4 KB) schema v1 single-line JSON at ~1 Hz over Android
  * liblog under the "FreePVRStats" tag. Holds no driver locks and makes no
  * Vulkan calls from the reporter thread.
  *
@@ -55,7 +55,8 @@ bool pvr_volcanic_tess_lazy_guard(void);
 #define PVR_DIAG_INTERVAL_NS    1000000000ULL
 #define PVR_DIAG_SLOW_OP_MS       100ULL
 #define PVR_DIAG_COMPILE_STALL_MS 2000ULL
-#define PVR_DIAG_LINE_MAX         3072
+/* liblog truncates entries past 4068 bytes. */
+#define PVR_DIAG_LINE_MAX         4000
 
 struct pvr_diag_inflight_slot {
    _Atomic uint8_t state;
@@ -326,6 +327,16 @@ static void pvr_diag_reset_counters(void)
                          memory_order_relaxed);
    atomic_store_explicit(&g_diag.b2i_rej_last, 0U,
                          memory_order_relaxed);
+   atomic_store_explicit(&g_diag.spec_tess_guards, 0U, memory_order_relaxed);
+   atomic_store_explicit(&g_diag.spec_tess_ovf, 0U, memory_order_relaxed);
+   atomic_store_explicit(&g_diag.spec_tess_replays, 0U, memory_order_relaxed);
+   atomic_store_explicit(&g_diag.spec_tess_drops, 0U, memory_order_relaxed);
+   atomic_store_explicit(&g_diag.spec_tess_max_vpp_x16, 0U, memory_order_relaxed);
+   atomic_store_explicit(&g_diag.spec_tess_max_ipp_x16, 0U, memory_order_relaxed);
+   for (uint32_t i = 0U; i < PVR_DIAG_CI_BITS; i++)
+      atomic_store_explicit(&g_diag.ci_cpu[i], 0U, memory_order_relaxed);
+   for (uint32_t i = 0U; i < PVR_DIAG_GEO_WAIT_BITS; i++)
+      atomic_store_explicit(&g_diag.geo_wait[i], 0U, memory_order_relaxed);
 
    atomic_store_explicit(&g_diag.compile_depth, 0U, memory_order_relaxed);
    atomic_store_explicit(&g_diag.compile_stage, 0U, memory_order_relaxed);
@@ -507,7 +518,7 @@ static int pvr_diag_format_sample(char *line, size_t line_size, uint64_t now_ns)
       compile_stall_json[0] = '\0';
    }
 
-   char spec_tess_json[768];
+   char spec_tess_json[1024];
    snprintf(spec_tess_json, sizeof(spec_tess_json),
             ",\"spec_tess\":{\"guards\":%" PRIu64 ",\"ovf\":%" PRIu64
             ",\"replays\":%" PRIu64 ",\"drops\":%" PRIu64

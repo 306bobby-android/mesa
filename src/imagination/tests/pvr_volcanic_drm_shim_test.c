@@ -19826,14 +19826,19 @@ static void check_gpu_bptc_image_copy(PFN_vkGetDeviceProcAddr p_vkGetDeviceProcA
       { NPOT_SRC, NPOT_SRC, { SUB(0, 0, 1), { 0 }, SUB(1, 0, 1), { 0 },
                               { 64, 32, 1 } }, 2, 4 },
 
+      /* Extent in source texels, with one block per texel. This source is
+       * linear, so it is addressed by pitch.
+       */
+      { RGBA32_SRC, BC7_RAW, { SUB(0, 0, 1), { 0 }, SUB(0, 0, 1), { 0 },
+                               { 16, 16, 1 } }, 2, 0 },
+      { RGBA32_SRC, BC7_RAW, { SUB(0, 0, 1), { 3, 5, 0 }, SUB(0, 0, 1),
+                               { 32, 4, 0 }, { 7, 2, 1 } }, 2, 0 },
+
       /* Partial extent inside the image, and past the end of the source. */
       { BC7_SRC, BC7_RAW, { SUB(0, 0, 1), { 0 }, SUB(0, 0, 1), { 0 },
                             { 62, 62, 1 } }, 0 },
       { BC7_SRC, NPOT_DST, { SUB(0, 0, 1), { 0 }, SUB(0, 0, 1), { 0 },
                              { 68, 52, 1 } }, 0 },
-      /* Extent in source texels, with one block per texel. */
-      { RGBA32_SRC, BC7_RAW, { SUB(0, 0, 1), { 0 }, SUB(0, 0, 1), { 0 },
-                               { 16, 16, 1 } }, 0 },
       /* Overlapping ranges in one image. */
       { BC7_RAW, BC7_RAW, { SUB(0, 0, 1), { 0 }, SUB(0, 0, 1), { 32, 0, 0 },
                             { 32, 64, 1 } }, 0 },
@@ -19913,21 +19918,30 @@ static void check_gpu_bptc_image_copy(PFN_vkGetDeviceProcAddr p_vkGetDeviceProcA
                                ds->baseArrayLayer * dp->layer_size;
       const bool subblock = (cases[i].flags & 2) != 0;
       const bool arrays = ss->layerCount > 1;
+      const uint32_t sb = cases[i].src == RGBA32_SRC ? 1U : 4U;
+      const bool twiddled = (cases[i].flags & 4) != 0;
+      const uint32_t src_pitch =
+         twiddled ? 0 : sp->mip_levels[ss->mipLevel].pitch;
+      const uint32_t sx = (uint32_t)r->srcOffset.x / sb;
+      const uint32_t sy = (uint32_t)r->srcOffset.y / sb;
       assert((pc.src_va[0] | (uint64_t)pc.src_va[1] << 32) ==
-             src->dev_addr.addr + src_off);
+             src->dev_addr.addr + src_off +
+                (twiddled ? 0 : (uint64_t)sy * src_pitch + sx * 16ULL));
       assert((pc.dst_va[0] | (uint64_t)pc.dst_va[1] << 32) ==
              dst->bptc_shadow_bo->vma->dev_addr.addr + dst_off);
-      assert(pc.src_row_pitch == 0);
+      assert(pc.src_row_pitch == src_pitch);
       assert(pc.src_layer_pitch == (arrays ? sp->layer_size : 0));
       assert(pc.dst_layer_pitch == (arrays ? dp->layer_size : 0));
-      assert(pc.blocks_w == DIV_ROUND_UP(r->extent.width, 4));
-      assert(pc.blocks_h == DIV_ROUND_UP(r->extent.height, 4));
-      assert(pc.src_bx0 == (uint32_t)r->srcOffset.x / 4);
-      assert(pc.src_by0 == (uint32_t)r->srcOffset.y / 4);
+      assert(pc.blocks_w == DIV_ROUND_UP(r->extent.width, sb));
+      assert(pc.blocks_h == DIV_ROUND_UP(r->extent.height, sb));
+      assert(pc.src_bx0 == (twiddled ? sx : 0));
+      assert(pc.src_by0 == (twiddled ? sy : 0));
       assert(pc.dst_bx0 == (uint32_t)r->dstOffset.x / 4);
       assert(pc.dst_by0 == (uint32_t)r->dstOffset.y / 4);
-      assert(pc.src_tw_bw == util_next_power_of_two(DIV_ROUND_UP(se.width, 4)));
-      assert(pc.src_tw_bh == util_next_power_of_two(DIV_ROUND_UP(se.height, 4)));
+      assert(pc.src_tw_bw ==
+             (twiddled ? util_next_power_of_two(DIV_ROUND_UP(se.width, sb)) : 0));
+      assert(pc.src_tw_bh ==
+             (twiddled ? util_next_power_of_two(DIV_ROUND_UP(se.height, sb)) : 0));
       assert(pc.tw_bw == util_next_power_of_two(de.width) / (subblock ? 1 : 4));
       assert(pc.tw_bh == util_next_power_of_two(de.height) / (subblock ? 1 : 4));
       assert(pc.flags == cases[i].flags);
@@ -19937,7 +19951,7 @@ static void check_gpu_bptc_image_copy(PFN_vkGetDeviceProcAddr p_vkGetDeviceProcA
       p_vkDestroyImage(device, img[i], NULL);
       p_vkFreeMemory(device, mem[i], NULL);
    }
-   printf("PASS: GPU copies to BC6H/BC7 images (12 GPU cases, 11 CPU fallbacks)\n");
+   printf("PASS: GPU copies to BC6H/BC7 images (14 GPU cases, 10 CPU fallbacks)\n");
 }
 
 static int run_gpu_bptc_decode_child(void)
