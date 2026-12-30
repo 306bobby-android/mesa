@@ -4126,6 +4126,42 @@ static bool volcanic_guard_global_write(nir_builder *b,
    return true;
 }
 
+/* A fragment that writes any on-chip output replaces all of them. Store the
+ * fully masked ones the shader leaves out, for nir_lower_blend to reload.
+ */
+static bool volcanic_store_masked_outputs(nir_shader *nir, const pco_fs_data *fs)
+{
+   const uint64_t colors = BITFIELD64_RANGE(FRAG_RESULT_DATA0, 8);
+   if (!(nir->info.outputs_written & colors))
+      return false;
+
+   nir_function_impl *impl = nir_shader_get_entrypoint(nir);
+   nir_builder b = nir_builder_at(nir_after_impl(impl));
+   bool progress = false;
+   for (unsigned rt = 0; rt < ARRAY_SIZE(fs->blend_opts.rt); ++rt) {
+      const unsigned loc = FRAG_RESULT_DATA0 + rt;
+      const enum pipe_format format = fs->output_formats[loc];
+      if (format == PIPE_FORMAT_NONE || fs->blend_opts.rt[rt].colormask ||
+          (nir->info.outputs_written & BITFIELD64_BIT(loc)))
+         continue;
+
+      const enum glsl_base_type type =
+         util_format_is_pure_sint(format)   ? GLSL_TYPE_INT
+         : util_format_is_pure_uint(format) ? GLSL_TYPE_UINT
+                                            : GLSL_TYPE_FLOAT;
+      nir_variable *var = nir_variable_create(nir, nir_var_shader_out,
+                                              glsl_vector_type(type, 4), NULL);
+      var->data.location = loc;
+      nir_store_output(&b, nir_imm_zero(&b, 4, 32), nir_imm_int(&b, 0),
+         .write_mask = 0xf,
+         .src_type = nir_get_nir_type_for_glsl_base_type(type),
+         .io_semantics = { .location = loc, .num_slots = 1 });
+      nir->info.outputs_written |= BITFIELD64_BIT(loc);
+      progress = true;
+   }
+   return nir_progress(progress, impl, nir_metadata_control_flow);
+}
+
 static void volcanic_blend_precision(nir_lower_blend_options *opts)
 {
    for (unsigned i = 0; i < ARRAY_SIZE(opts->rt); ++i) {
@@ -4717,8 +4753,10 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
              (lower_alpha && data->fs.uses.alpha_to_one))
             NIR_PASS(_, nir, pco_nir_lower_alpha_to_one);
 
-         if (is_volcanic)
+         if (is_volcanic) {
             volcanic_blend_precision(&data->fs.blend_opts);
+            NIR_PASS(_, nir, volcanic_store_masked_outputs, &data->fs);
+         }
 
          NIR_PASS(_, nir, nir_lower_blend, &data->fs.blend_opts);
          if (is_volcanic && nir->info.fs.uses_fbfetch_output)

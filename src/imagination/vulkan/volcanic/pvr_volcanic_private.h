@@ -319,6 +319,8 @@ struct pvr_volcanic_pipeline {
          uint32_t color_attachment_count;
          VkFormat color_formats[8];
          uint8_t color_attachment_locations[PVR_VOLCANIC_MAX_COLOR_ATTACHMENTS];
+         /* Attachments without a location, which draws must not change. */
+         uint8_t preserved_attachments;
 
          VkSampleMask sample_mask;
          uint16_t rasterization_samples;

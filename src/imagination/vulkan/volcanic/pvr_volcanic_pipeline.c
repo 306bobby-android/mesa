@@ -64,7 +64,7 @@
 #define PVR_VOLCANIC_GPL_PROLOG_CACHE_MAGIC    0x50564750U /* "PVGP" */
 #define PVR_VOLCANIC_GPL_EPILOG_CACHE_MAGIC    0x50564745U /* "PVGE" */
 #define PVR_VOLCANIC_GPL_DEPTH_LTO_CACHE_MAGIC 0x50564744U /* "PVGD" */
-#define PVR_VOLCANIC_CACHE_VERSION             54U
+#define PVR_VOLCANIC_CACHE_VERSION             55U
 
 /* Only the low 8 bits count, and the rest would spill into other PPP fields. */
 static VkStencilOpState pvr_volcanic_stencil_state(const VkStencilOpState *in)
@@ -4760,7 +4760,8 @@ static void pvr_volcanic_init_fragment_data(
          }
       }
    }
-   pipeline->graphics.is_translucent = translucent;
+   pipeline->graphics.is_translucent =
+      translucent || pipeline->graphics.preserved_attachments;
    bool cb_dyn_unsafe = false;
    if (info && info->pDynamicState && info->pDynamicState->pDynamicStates) {
       for (unsigned i = 0U; i < info->pDynamicState->dynamicStateCount; i++) {
@@ -4790,7 +4791,8 @@ static void pvr_volcanic_init_fragment_data(
               PVR_VOLCANIC_MAX_COLOR_ATTACHMENTS);
       for (uint32_t u = 0U; u < cb_count; u++) {
          const VkFormat fmt = pipeline->graphics.color_formats[u];
-         if (fmt == VK_FORMAT_UNDEFINED)
+         if (fmt == VK_FORMAT_UNDEFINED ||
+             (pipeline->graphics.preserved_attachments & BITFIELD_BIT(u)))
             continue;
          const uint32_t fmt_mask = pvr_volcanic_format_color_write_mask(fmt);
          const VkPipelineColorBlendAttachmentState *att =
@@ -4818,6 +4820,10 @@ static void pvr_volcanic_init_fragment_data(
       data->fs.blend_opts.rt[loc_idx].rgb = replace;
       data->fs.blend_opts.rt[loc_idx].alpha = replace;
       data->fs.blend_opts.rt[loc_idx].colormask = 0xfU;
+      if (pipeline->graphics.preserved_attachments & BITFIELD_BIT(a)) {
+         data->fs.blend_opts.rt[loc_idx].colormask = 0U;
+         continue;
+      }
 
       if (info && info->pColorBlendState &&
           a < info->pColorBlendState->attachmentCount &&
@@ -10951,6 +10957,7 @@ static void pvr_volcanic_init_color_attachments(
    const VkGraphicsPipelineCreateInfo *info)
 {
    pipeline->graphics.color_attachment_count = 0U;
+   pipeline->graphics.preserved_attachments = 0U;
    memset(pipeline->graphics.color_formats, 0,
           sizeof(pipeline->graphics.color_formats));
    memset(pipeline->graphics.color_attachment_locations,
@@ -11005,6 +11012,22 @@ static void pvr_volcanic_init_color_attachments(
                ? (uint8_t)loc
                : MESA_VK_ATTACHMENT_UNUSED;
       }
+   }
+
+   /* A fragment replaces all on-chip outputs of the pixel. Give the unmapped
+    * attachments a free location, to write them back with an empty color mask.
+    */
+   uint32_t free_locs = BITFIELD_MASK(PVR_VOLCANIC_MAX_COLOR_ATTACHMENTS);
+   for (uint32_t a = 0U; a < pipeline->graphics.color_attachment_count; a++) {
+      if (pipeline->graphics.color_attachment_locations[a] < PVR_VOLCANIC_MAX_COLOR_ATTACHMENTS)
+         free_locs &= ~BITFIELD_BIT(pipeline->graphics.color_attachment_locations[a]);
+   }
+   for (uint32_t a = 0U; a < pipeline->graphics.color_attachment_count; a++) {
+      if (pipeline->graphics.color_attachment_locations[a] < PVR_VOLCANIC_MAX_COLOR_ATTACHMENTS ||
+          pipeline->graphics.color_formats[a] == VK_FORMAT_UNDEFINED)
+         continue;
+      pipeline->graphics.color_attachment_locations[a] = u_bit_scan(&free_locs);
+      pipeline->graphics.preserved_attachments |= BITFIELD_BIT(a);
    }
 }
 
@@ -11383,6 +11406,7 @@ static VkResult pvr_volcanic_gpl_merge_library(
       memcpy(dst->graphics.color_attachment_locations,
              src->graphics.color_attachment_locations,
              sizeof(dst->graphics.color_attachment_locations));
+      dst->graphics.preserved_attachments = src->graphics.preserved_attachments;
       dst->graphics.sample_mask = src->graphics.sample_mask;
       dst->graphics.rasterization_samples = src->graphics.rasterization_samples;
       dst->graphics.alpha_to_coverage = src->graphics.alpha_to_coverage;
