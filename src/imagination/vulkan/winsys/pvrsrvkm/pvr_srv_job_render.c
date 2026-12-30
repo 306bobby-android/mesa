@@ -399,10 +399,10 @@ void pvr_volcanic_srv_init_rt_meta(
    meta_out->isp_merge_scale_x = create_info->isp_merge_scale_x;
    meta_out->isp_merge_scale_y = create_info->isp_merge_scale_y;
    meta_out->vheap_table_dev_addr = create_info->vheap_table_dev_addr;
-   meta_out->rtc_dev_addr = create_info->rtc_dev_addr;
    for (uint32_t i = 0U; i < PVR_VOLCANIC_FWIF_NUM_RTDATAS; i++) {
       meta_out->rgn_header_dev_addrs[i] =
          create_info->rt_datas[i].rgn_header_dev_addr;
+      meta_out->rtc_dev_addrs[i] = create_info->rt_datas[i].rtc_dev_addr;
    }
 }
 
@@ -1755,7 +1755,7 @@ static VkResult pvr_volcanic_srv_translate_render_cmds_ex(
    geom_cmd_out->dce_resident_desc1 = PVR_VOLCANIC_CMDTA_DCE_DESC1_DEFAULT;
    if (meta->max_rts > 1U) {
       geom_cmd_out->vheap_table_dev_addr = meta->vheap_table_dev_addr.addr;
-      geom_cmd_out->rtc_dev_addr = meta->rtc_dev_addr.addr;
+      geom_cmd_out->rtc_dev_addr = meta->rtc_dev_addrs[rt_idx].addr;
       const uint32_t rgn_pages = (uint32_t)DIV_ROUND_UP(
          (uint64_t)meta->rgn_header_size * 64ULL,
          PVR_VOLCANIC_PM_PAGE_SIZE);

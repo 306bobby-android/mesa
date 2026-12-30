@@ -1137,8 +1137,10 @@ static void run_submit_scenario(uint32_t ddk_major,
       .isp_merge_scale_x = 0x3f000000U,
       .isp_merge_scale_y = 0x3f000000U,
       .rt_datas = {
-         { .rgn_header_dev_addr = PVR_DEV_ADDR(0x10500000ULL) },
-         { .rgn_header_dev_addr = PVR_DEV_ADDR(0x10600000ULL) },
+         { .rgn_header_dev_addr = PVR_DEV_ADDR(0x10500000ULL),
+           .rtc_dev_addr = PVR_DEV_ADDR(0x10400000ULL) },
+         { .rgn_header_dev_addr = PVR_DEV_ADDR(0x10600000ULL),
+           .rtc_dev_addr = PVR_DEV_ADDR(0x10401000ULL) },
       },
    };
    assert(pvr_volcanic_srv_render_target_dataset_create(&srv_ws.base,
@@ -1619,15 +1621,17 @@ static void test_async_rt_slot_alternation(void)
       .width = 128U,
       .height = 64U,
       .samples = 1U,
-      .layers = 1U,
+      .layers = 2U,
       .rgn_header_size = 256U,
       .tpc_stride = 256U,
       .tpc_dev_addr = PVR_DEV_ADDR(0x10200000ULL),
       .vheap_table_dev_addr = PVR_DEV_ADDR(0x10300000ULL),
       .rtc_dev_addr = PVR_DEV_ADDR(0x10400000ULL),
       .rt_datas = {
-         { .rgn_header_dev_addr = PVR_DEV_ADDR(0x10500000ULL) },
-         { .rgn_header_dev_addr = PVR_DEV_ADDR(0x10600000ULL) },
+         { .rgn_header_dev_addr = PVR_DEV_ADDR(0x10500000ULL),
+           .rtc_dev_addr = PVR_DEV_ADDR(0x10400000ULL) },
+         { .rgn_header_dev_addr = PVR_DEV_ADDR(0x10600000ULL),
+           .rtc_dev_addr = PVR_DEV_ADDR(0x10401000ULL) },
       },
    };
    assert(pvr_volcanic_srv_render_target_dataset_create(&srv_ws.base, &rt_ci,
@@ -1717,6 +1721,8 @@ static void test_async_rt_slot_alternation(void)
       assert(g_spy.last_kick_frag_update_val == exp_base + 2U);
 
       assert(g_spy.last_kick_cmd_geom.rgn_header_dev_addr == exp_rgn);
+      assert(g_spy.last_kick_cmd_geom.rtc_dev_addr ==
+             (slot == 0U ? 0x10400000ULL : 0x10401000ULL));
       assert(g_spy.last_kick_cmd_geom.pr_fence_ufo_fw_addr ==
              srv_ws.sync_prim_ctx.block_fw_addr + slot_sync_offset[slot]);
       assert(g_spy.last_kick_cmd_geom.pr_fence_value == exp_base);

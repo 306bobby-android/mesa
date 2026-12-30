@@ -196,6 +196,7 @@ struct pvr_winsys_rt_dataset_create_info {
       pvr_dev_addr_t pm_mlist_dev_addr;
       pvr_dev_addr_t macrotile_array_dev_addr;
       pvr_dev_addr_t rgn_header_dev_addr;
+      pvr_dev_addr_t rtc_dev_addr; /* Volcanic pvrsrvkm only. */
    } rt_datas[ROGUE_NUM_RTDATAS];
    uint64_t rgn_header_size;
 };

@@ -231,7 +231,7 @@ struct pvr_volcanic_rt_meta {
    uint32_t isp_merge_scale_y;
    pvr_dev_addr_t rgn_header_dev_addrs[PVR_VOLCANIC_FWIF_NUM_RTDATAS];
    pvr_dev_addr_t vheap_table_dev_addr;
-   pvr_dev_addr_t rtc_dev_addr;
+   pvr_dev_addr_t rtc_dev_addrs[PVR_VOLCANIC_FWIF_NUM_RTDATAS];
 };
 
 union pvr_volcanic_fwif_cmd_3d {

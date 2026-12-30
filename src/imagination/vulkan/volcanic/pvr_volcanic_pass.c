@@ -445,12 +445,15 @@ VkResult pvr_volcanic_render_target_dataset_create(
    const uint32_t aligned_tiles_x = ALIGN_POT(num_tiles_x, 4U) * sx;
    const uint32_t aligned_tiles_y = ALIGN_POT(num_tiles_y, 4U) * sy;
 
-   /* 1. VHeap table (layers == 1 skips aux sRTC/sRAA). */
+   /* 1. VHeap table (layers == 1 skips aux sRTC/sRAA). Geometry jobs of both
+    * RT datas can overlap, and with one RTC their layers get mixed up.
+    */
+   const uint32_t num_rt_datas = ARRAY_SIZE(rt->rt_datas);
    const uint64_t vheap_size = PVR_VOLCANIC_VHEAP_TABLE_SIZE;
    const uint64_t rtc_size = (layers > 1U) ? 4096U : 0U;
    result = pvr_bo_alloc(device,
                          device->heaps.general_heap,
-                         vheap_size + rtc_size,
+                         vheap_size + rtc_size * num_rt_datas,
                          PVR_VOLCANIC_RT_ALIGN,
                          PVR_BO_ALLOC_FLAG_GPU_UNCACHED,
                          &rt->vheap_rtc_bo);
@@ -506,7 +509,6 @@ VkResult pvr_volcanic_render_target_dataset_create(
     *    is GPU-uncached and PM/FW protected with no CPU map; the kernel writes
     *    +0x08 (mlist VA & ~0xf) for each slice.
     */
-   const uint32_t num_rt_datas = ARRAY_SIZE(rt->rt_datas);
    const uint64_t pm_rs_total_size =
       (uint64_t)PVR_VOLCANIC_PM_RENDER_STATE_SLICE_SIZE * num_rt_datas;
    result = pvr_bo_alloc(device,
@@ -612,6 +614,9 @@ VkResult pvr_volcanic_render_target_dataset_create(
       ws_info.rt_datas[i].macrotile_array_dev_addr = rt->rt_datas[i].mta_dev_addr;
       ws_info.rt_datas[i].rgn_header_dev_addr =
          rt->rt_datas[i].rgn_headers_dev_addr;
+      ws_info.rt_datas[i].rtc_dev_addr =
+         rtc_size ? PVR_DEV_ADDR_OFFSET(rt->rtc_dev_addr, i * rtc_size)
+                  : PVR_DEV_ADDR_INVALID;
    }
    /* 4-byte region headers -> size in dwords: (aligned_tiles / 4)^2
     * (256x256 -> 4 dwords/mtile).
