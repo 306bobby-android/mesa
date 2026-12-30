@@ -29,6 +29,7 @@
 #include "pvr_volcanic_draw_attr.h"
 #include "pvr_volcanic_shader_layout.h"
 #include "pvr_winsys.h"
+#include "util/os_time.h"
 #include "util/u_atomic.h"
 #include "vk_alloc.h"
 #include "vk_cmd_enqueue_entrypoints.h"
@@ -1035,6 +1036,14 @@ static void pvr_volcanic_finish_pipeline_cache(struct pvr_device *device)
       vk_pipeline_cache_destroy(mem->cache, NULL);
 }
 
+/* Timestamp queries report sync file signal times, which are CLOCK_MONOTONIC. */
+static VkResult pvr_volcanic_device_get_timestamp(UNUSED struct vk_device *device,
+                                                  uint64_t *timestamp)
+{
+   *timestamp = (uint64_t)os_time_get_nano();
+   return VK_SUCCESS;
+}
+
 VkResult PVR_PER_ARCH(create_device)(struct pvr_physical_device *pdevice,
                                      const VkDeviceCreateInfo *pCreateInfo,
                                      const VkAllocationCallbacks *pAllocator,
@@ -1108,6 +1117,7 @@ VkResult PVR_PER_ARCH(create_device)(struct pvr_physical_device *pdevice,
    device->ws = ws;
    ws->vk_device = &device->vk;
    device->vk.check_status = pvr_volcanic_device_check_status;
+   device->vk.get_timestamp = pvr_volcanic_device_get_timestamp;
    simple_mtx_init(&device->volcanic.cs_sh_load_pds_mtx, mtx_plain);
    simple_mtx_init(&device->volcanic.gpu_xfer_mtx, mtx_plain);
    device->volcanic.cdm_bisect = pvr_volcanic_get_cdm_bisect_mode();

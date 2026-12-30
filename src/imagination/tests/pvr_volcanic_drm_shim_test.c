@@ -10838,6 +10838,20 @@ static int run_shim_test_cache(enum fence_mode mode,
    assert(has_xfb && has_push_desc && has_cache_ctrl && has_feedback &&
           has_desc_indexing && has_maint6 && has_dyn_local_read && has_bda &&
           has_cwe);
+   static const char *const fork_exts[] = {
+      VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME,
+      VK_KHR_DEPTH_CLAMP_ZERO_ONE_EXTENSION_NAME,
+      VK_KHR_SHADER_ATOMIC_INT64_EXTENSION_NAME,
+      VK_EXT_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME,
+      VK_EXT_CALIBRATED_TIMESTAMPS_EXTENSION_NAME,
+      VK_EXT_IMAGE_ROBUSTNESS_EXTENSION_NAME,
+   };
+   for (unsigned e = 0; e < ARRAY_SIZE(fork_exts); e++) {
+      bool found = false;
+      for (unsigned i = 0; i < extension_count; i++)
+         found |= !strcmp(extensions[i].extensionName, fork_exts[e]);
+      assert(found);
+   }
    free(extensions);
 
    /* Create real Volcanic VkDevice. */
@@ -17977,6 +17991,7 @@ static int run_xfb_queries_test(void)
    };
    const char *enabled_extensions[] = {
       VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME,
+      VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME,
    };
    const VkPhysicalDeviceTransformFeedbackFeaturesEXT xfb_features = {
       .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT,
@@ -17996,6 +18011,21 @@ static int run_xfb_queries_test(void)
 
    LOAD_DEV(vkDestroyDevice);
    LOAD_DEV(vkGetDeviceQueue);
+   {
+      LOAD_DEV(vkGetCalibratedTimestampsKHR);
+      const VkCalibratedTimestampInfoKHR infos[] = {
+         { .sType = VK_STRUCTURE_TYPE_CALIBRATED_TIMESTAMP_INFO_KHR,
+           .timeDomain = VK_TIME_DOMAIN_CLOCK_MONOTONIC_KHR },
+         { .sType = VK_STRUCTURE_TYPE_CALIBRATED_TIMESTAMP_INFO_KHR,
+           .timeDomain = VK_TIME_DOMAIN_DEVICE_KHR },
+         { .sType = VK_STRUCTURE_TYPE_CALIBRATED_TIMESTAMP_INFO_KHR,
+           .timeDomain = VK_TIME_DOMAIN_CLOCK_MONOTONIC_KHR },
+      };
+      uint64_t ts[3], deviation;
+      assert(p_vkGetCalibratedTimestampsKHR(device, 3, infos, ts, &deviation) ==
+             VK_SUCCESS);
+      assert(ts[0] <= ts[1] && ts[1] <= ts[2]);
+   }
    LOAD_DEV(vkCreateQueryPool);
    LOAD_DEV(vkDestroyQueryPool);
    LOAD_DEV(vkResetQueryPool);

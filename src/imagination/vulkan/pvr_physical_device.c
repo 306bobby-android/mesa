@@ -134,10 +134,12 @@ static void pvr_physical_device_get_supported_extensions(
       .KHR_8bit_storage = is_volcanic,
       .KHR_bind_memory2 = true,
       .KHR_buffer_device_address = is_volcanic,
+      .KHR_calibrated_timestamps = is_volcanic,
       .KHR_cooperative_matrix = is_volcanic,
       .KHR_copy_commands2 = true,
       .KHR_create_renderpass2 = true,
       .KHR_dedicated_allocation = true,
+      .KHR_depth_clamp_zero_one = true,
       .KHR_depth_stencil_resolve = true,
       .KHR_descriptor_update_template = true,
       .KHR_device_group = true,
@@ -182,6 +184,7 @@ static void pvr_physical_device_get_supported_extensions(
       .KHR_sampler_mirror_clamp_to_edge = true,
       .KHR_sampler_ycbcr_conversion = true,
       .KHR_separate_depth_stencil_layouts = true,
+      .KHR_shader_atomic_int64 = is_volcanic,
       .KHR_shader_draw_parameters = true,
       .KHR_shader_expect_assume = true,
       .KHR_shader_float_controls = true,
@@ -215,6 +218,8 @@ static void pvr_physical_device_get_supported_extensions(
 #endif
       .EXT_4444_formats = is_volcanic,
       .EXT_border_color_swizzle = true,
+      .EXT_buffer_device_address = is_volcanic,
+      .EXT_calibrated_timestamps = is_volcanic,
       .EXT_color_write_enable = true,
       .EXT_custom_border_color = true,
       .EXT_debug_marker = true,
@@ -234,6 +239,7 @@ static void pvr_physical_device_get_supported_extensions(
       .EXT_host_query_reset = true,
       .EXT_image_2d_view_of_3d = true,
       .EXT_image_drm_format_modifier = true,
+      .EXT_image_robustness = is_volcanic,
       .EXT_image_sliced_view_of_3d = true,
       .EXT_index_type_uint8 = true,
       .EXT_inline_uniform_block = true,
@@ -453,6 +459,10 @@ static void pvr_physical_device_get_supported_features(
       /* Vulkan 1.1 / VK_KHR_robustness2 */
       .robustBufferAccess2 = is_volcanic,
       .robustImageAccess2 = is_volcanic,
+
+      /* Vulkan 1.3 / VK_EXT_image_robustness */
+      .robustImageAccess = is_volcanic,
+
       .nullDescriptor = true,
 
       /* Vulkan 1.2 / VK_KHR_uniform_buffer_standard_layout */

@@ -341,6 +341,13 @@ struct pvr_volcanic_gfx_aux_cache_header {
    uint32_t sub_pipe_blob_size[PVR_VOLCANIC_GFX_AUX_PIPE_COUNT];
 };
 
+/* robustImageAccess2 results are also valid for robustImageAccess. */
+static bool pvr_volcanic_robust_images(const struct vk_device *device)
+{
+   return device->enabled_features.robustImageAccess ||
+          device->enabled_features.robustImageAccess2;
+}
+
 static void
 pvr_volcanic_hash_pipeline_layout(struct mesa_blake3 *ctx,
                                   const struct vk_pipeline_layout *layout)
@@ -351,8 +358,7 @@ pvr_volcanic_hash_pipeline_layout(struct mesa_blake3 *ctx,
       return;
 
    const bool null_descriptor = layout->base.device->enabled_features.nullDescriptor;
-   const bool robust_image_access2 =
-      layout->base.device->enabled_features.robustImageAccess2;
+   const bool robust_image_access2 = pvr_volcanic_robust_images(layout->base.device);
    const bool robust_gfx_ssbos =
       container_of(layout->base.device, struct pvr_device, vk)->volcanic.robust_gfx_ssbos;
    _mesa_blake3_update(ctx, &null_descriptor, sizeof(null_descriptor));
@@ -3246,8 +3252,7 @@ static void pvr_volcanic_init_descriptors_for_stages(
       return;
 
    data->common.null_descriptor = layout->base.device->enabled_features.nullDescriptor;
-   data->common.robust_image_access2 =
-      layout->base.device->enabled_features.robustImageAccess2;
+   data->common.robust_image_access2 = pvr_volcanic_robust_images(layout->base.device);
    /* Pre-passes for tessellation and geometry shaders are compute shaders, but
     * use the descriptors of graphics stages.
     */

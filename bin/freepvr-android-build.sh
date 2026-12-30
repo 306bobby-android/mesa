@@ -11,6 +11,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 API_LEVEL=35
+# Newest Android release whose KHR extensions Mesa may expose, not a minimum.
+PLATFORM_SDK_VERSION=37
 BUILD_DIR="$REPO_ROOT/build-freepvr-android-arm64"
 OUT_DIR=""
 ADPKG_OUT=""
@@ -985,7 +987,7 @@ MESON_SETUP_ARGS=(
    -Dlibdir=lib
    -Dbuildtype=release
    -Dplatforms=android
-   -Dplatform-sdk-version="$API_LEVEL"
+   -Dplatform-sdk-version="$PLATFORM_SDK_VERSION"
    -Dandroid-stub=true
    -Dandroid-libbacktrace=disabled
    -Degl=disabled
