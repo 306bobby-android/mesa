@@ -15115,6 +15115,7 @@ static bool pvr_volcanic_build_stage_sh_pds(
              !pipe->graphics.fs_blend_consts_count &&
              !pipe->graphics.fs_point_sampler.count &&
              !pipe->graphics.fs_ia_sampler.count &&
+             !pipe->graphics.fs_tile_buffers_count &&
              !meta_count &&
              !pipe->graphics.fs_front_face_op_count)
           : (!pipe->graphics.vs_point_sampler.count && !meta_count));
