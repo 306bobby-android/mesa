@@ -64,7 +64,7 @@
 #define PVR_VOLCANIC_GPL_PROLOG_CACHE_MAGIC    0x50564750U /* "PVGP" */
 #define PVR_VOLCANIC_GPL_EPILOG_CACHE_MAGIC    0x50564745U /* "PVGE" */
 #define PVR_VOLCANIC_GPL_DEPTH_LTO_CACHE_MAGIC 0x50564744U /* "PVGD" */
-#define PVR_VOLCANIC_CACHE_VERSION             53U
+#define PVR_VOLCANIC_CACHE_VERSION             54U
 
 /* Only the low 8 bits count, and the rest would spill into other PPP fields. */
 static VkStencilOpState pvr_volcanic_stencil_state(const VkStencilOpState *in)
@@ -11894,13 +11894,21 @@ static VkResult pvr_volcanic_gpl_compile_vs_lib(
       if (var->data.location < VERT_ATTRIB_GENERIC0 ||
           var->data.location >= VERT_ATTRIB_GENERIC0 + PVR_VOLCANIC_MAX_VERTEX_ATTRIBS)
          continue;
-      const unsigned vk_loc = var->data.location - VERT_ATTRIB_GENERIC0;
+      const unsigned first = var->data.location - VERT_ATTRIB_GENERIC0;
+      const struct glsl_type *column = glsl_without_array(var->type);
+      if (glsl_type_is_matrix(column))
+         column = glsl_get_column_type(column);
       const unsigned end_comp =
-         MIN2(var->data.location_frac + glsl_get_components(var->type), 4U);
-      in_used[vk_loc] = true;
-      in_comps[vk_loc] = MAX2(in_comps[vk_loc], (uint8_t)end_comp);
-      in_types[vk_loc] = pvr_volcanic_gpl_nir_base_type(
-         nir_get_nir_type_for_glsl_type(var->type));
+         MIN2(var->data.location_frac + glsl_get_components(column), 4U);
+      /* Matrices and arrays take one location per column or element. */
+      const unsigned end = MIN2(first + glsl_count_attribute_slots(var->type, false),
+                                PVR_VOLCANIC_MAX_VERTEX_ATTRIBS);
+      for (unsigned vk_loc = first; vk_loc < end; vk_loc++) {
+         in_used[vk_loc] = true;
+         in_comps[vk_loc] = MAX2(in_comps[vk_loc], (uint8_t)end_comp);
+         in_types[vk_loc] = pvr_volcanic_gpl_nir_base_type(
+            nir_get_nir_type_for_glsl_type(column));
+      }
    }
    pvr_volcanic_apply_gpl_vs_attrib_formats(&vs_data, in_types, in_comps, in_used);
 
@@ -12439,15 +12447,17 @@ static VkResult pvr_volcanic_gpl_compile_fs_lib(
    uint8_t dual_src_comps = 0U;
    uint8_t dual_src_type = 0U;
    nir_foreach_shader_out_variable (var, fs_nir) {
-      if (var->data.location < FRAG_RESULT_DATA0 ||
-          var->data.location >= FRAG_RESULT_DATA0 + PVR_VOLCANIC_MAX_COLOR_ATTACHMENTS)
+      const bool dual_src = var->data.location == FRAG_RESULT_DUAL_SRC_BLEND;
+      if (!dual_src &&
+          (var->data.location < FRAG_RESULT_DATA0 ||
+           var->data.location >= FRAG_RESULT_DATA0 + PVR_VOLCANIC_MAX_COLOR_ATTACHMENTS))
          continue;
-      const unsigned rt = var->data.location - FRAG_RESULT_DATA0;
+      const unsigned rt = dual_src ? 0U : var->data.location - FRAG_RESULT_DATA0;
       const uint8_t comps = (uint8_t)CLAMP(
          var->data.location_frac + glsl_get_components(var->type), 1U, 4U);
       const uint8_t btype = pvr_volcanic_gpl_nir_base_type(
          nir_get_nir_type_for_glsl_type(var->type));
-      if (rt == 0U && var->data.index == 1U) {
+      if (dual_src || (rt == 0U && var->data.index == 1U)) {
          has_dual_src = true;
          dual_src_comps = MAX2(dual_src_comps, comps);
          dual_src_type = btype;
@@ -13367,17 +13377,12 @@ static VkResult pvr_volcanic_gpl_get_fs_epilogue(
 
       nir_variable *ovar = nir_variable_create(
          b.shader, nir_var_shader_out, glsl_vector_type(gtype, 4), NULL);
-      ovar->data.location = FRAG_RESULT_DATA0;
-      ovar->data.index = 1U;
+      ovar->data.location = FRAG_RESULT_DUAL_SRC_BLEND;
       nir_store_output(
          &b, color, nir_imm_int(&b, 0),
          .write_mask = 0xfU,
          .src_type = ntype,
-         .io_semantics = {
-            .location = FRAG_RESULT_DATA0,
-            .num_slots = 1,
-            .dual_source_blend_index = 1U,
-         });
+         .io_semantics = { .location = FRAG_RESULT_DUAL_SRC_BLEND, .num_slots = 1 });
    }
 
    pco_preprocess_nir(ctx, b.shader, &epilog_data);
