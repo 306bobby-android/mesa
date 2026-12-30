@@ -1429,6 +1429,8 @@ pvr_volcanic_build_gs_shaders(struct pvr_device *device,
    }
    NIR_PASS(_, vs_nir, nir_lower_returns);
    NIR_PASS(_, vs_nir, nir_lower_system_values);
+   NIR_PASS(_, vs_nir, nir_lower_io_vars_to_temporaries,
+            nir_shader_get_entrypoint(vs_nir), nir_var_shader_out);
    NIR_PASS(_, vs_nir, nir_lower_global_vars_to_local);
    NIR_PASS(_, vs_nir, nir_split_var_copies);
    NIR_PASS(_, vs_nir, nir_lower_var_copies);
