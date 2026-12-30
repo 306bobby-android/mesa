@@ -3129,7 +3129,7 @@ bool pvr_volcanic_try_gpu_blit_2d(struct pvr_volcanic_cmd_buffer *cmd_buffer,
       return true;
 
    const VkFormat src_fmt = resolve ? resolve_format : src->vk.format;
-   const VkFormat dst_fmt = resolve ? resolve_format : dst->vk.format;
+   const VkFormat dst_fmt = resolve && !ds ? resolve_format : dst->vk.format;
    VkPipeline pipe = pvr_volcanic_get_gpu_blit_pipeline(device, dst_fmt,
                                                        src->vk.samples, aspect, mode);
    if (pipe == VK_NULL_HANDLE)

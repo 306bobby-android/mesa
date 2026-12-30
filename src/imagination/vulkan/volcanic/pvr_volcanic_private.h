@@ -2413,6 +2413,8 @@ struct pvr_volcanic_cmd_buffer {
    const struct pvr_image_view *resolve_views[PVR_VOLCANIC_RESOLVE_STENCIL + 1U];
    uint32_t resolve_mask;
    VkResolveModeFlagBits resolve_modes[PVR_VOLCANIC_RESOLVE_STENCIL + 1U];
+   /* Depth/stencil resolve target aspects to clear instead. */
+   VkImageAspectFlags resolve_clear_aspects;
    const struct pvr_image_view *ds_view;
 
    const struct pvr_descriptor_set *compute_desc_sets[PVR_MAX_DESCRIPTOR_SETS];

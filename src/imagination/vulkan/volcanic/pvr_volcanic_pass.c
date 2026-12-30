@@ -775,11 +775,14 @@ VkResult PVR_PER_ARCH(CreateRenderPass2)(
              sp->depth_stencil_attachment != VK_ATTACHMENT_UNUSED) {
             const VkFormat format = pass->attachments[sp->depth_stencil_attachment].format;
             sp->ds_resolve_attachment = resolve->pDepthStencilResolveAttachment->attachment;
+            const VkFormat dst_format = pass->attachments[sp->ds_resolve_attachment].format;
             sp->depth_mode = resolve->depthResolveMode;
             sp->stencil_mode = resolve->stencilResolveMode;
-            if (vk_format_has_depth(format) && sp->depth_mode != VK_RESOLVE_MODE_NONE)
+            if (vk_format_has_depth(format) && vk_format_has_depth(dst_format) &&
+                sp->depth_mode != VK_RESOLVE_MODE_NONE)
                sp->ds_resolve_aspects |= VK_IMAGE_ASPECT_DEPTH_BIT;
-            if (vk_format_has_stencil(format) && sp->stencil_mode != VK_RESOLVE_MODE_NONE)
+            if (vk_format_has_stencil(format) && vk_format_has_stencil(dst_format) &&
+                sp->stencil_mode != VK_RESOLVE_MODE_NONE)
                sp->ds_resolve_aspects |= VK_IMAGE_ASPECT_STENCIL_BIT;
             if (sp->ds_resolve_aspects)
                pass->attachments[sp->ds_resolve_attachment].last_subpass = s;

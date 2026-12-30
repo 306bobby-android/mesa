@@ -18103,6 +18103,7 @@ static void begin_subpass_view(struct pvr_volcanic_cmd_buffer *cmd,
       pvr_volcanic_sub_cmd_force_geom_wait_frag(sub);
    sub->clear_value_count = sp->color_attachment_count;
    cmd->resolve_mask = 0;
+   cmd->resolve_clear_aspects = 0;
    /* Find first subpass after the merged chain starting at cmd->subpass_idx. */
    uint32_t next_unmerged = cmd->subpass_idx + 1U;
    while (next_unmerged < pass->subpass_count &&
@@ -18188,6 +18189,16 @@ static void begin_subpass_view(struct pvr_volcanic_cmd_buffer *cmd,
       if (sp->ds_resolve_aspects) {
          struct pvr_volcanic_attachment_state *dst =
             &cmd->attachments[sp->ds_resolve_attachment];
+         const struct pvr_volcanic_render_pass_attachment *dst_att =
+            &pass->attachments[sp->ds_resolve_attachment];
+         if (!(dst->used_views & view)) {
+            if (dst_att->load_op == VK_ATTACHMENT_LOAD_OP_CLEAR)
+               cmd->resolve_clear_aspects |= VK_IMAGE_ASPECT_DEPTH_BIT;
+            if (dst_att->stencil_load_op == VK_ATTACHMENT_LOAD_OP_CLEAR)
+               cmd->resolve_clear_aspects |= VK_IMAGE_ASPECT_STENCIL_BIT;
+            cmd->resolve_clear_aspects &=
+               vk_format_aspects(dst_att->format) & ~sp->ds_resolve_aspects;
+         }
          dst->used_views |= view;
          sub->has_resolve_attachment = true;
          if (resolve_depth) {
@@ -18871,6 +18882,36 @@ void PVR_PER_ARCH(CmdBeginRenderPass2)(
    }
 }
 
+/* Aspects with resolve mode NONE still get the target's load op. */
+static void clear_unresolved_aspects(struct pvr_volcanic_cmd_buffer *cmd,
+                                     const struct pvr_volcanic_attachment_state *dst,
+                                     VkImageAspectFlags aspects,
+                                     VkRect2D area, uint32_t layers, uint32_t views)
+{
+   const struct pvr_volcanic_draw_state saved_draw = cmd->draw;
+   const VkRenderingAttachmentInfo att = {
+      .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+      .imageView = vk_image_view_to_handle((struct vk_image_view *)&dst->view->vk),
+      .imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+      .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+      .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+      .clearValue = dst->clear,
+   };
+   const VkRenderingInfo info = {
+      .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
+      .renderArea = area,
+      .layerCount = layers,
+      .viewMask = views,
+      .pDepthAttachment = aspects & VK_IMAGE_ASPECT_DEPTH_BIT ? &att : NULL,
+      .pStencilAttachment = aspects & VK_IMAGE_ASPECT_STENCIL_BIT ? &att : NULL,
+   };
+
+   cmd->draw.framebuffer = NULL;
+   PVR_PER_ARCH(CmdBeginRendering)(pvr_volcanic_cmd_buffer_to_handle(cmd), &info);
+   pvr_volcanic_cmd_end_rendering_now(cmd);
+   cmd->draw = saved_draw;
+}
+
 static void end_render_with_resolves(struct pvr_volcanic_cmd_buffer *cmd)
 {
    if (pvr_volcanic_cmd_buffer_end_sub_cmd(cmd) != VK_SUCCESS ||
@@ -18890,7 +18931,17 @@ static void end_render_with_resolves(struct pvr_volcanic_cmd_buffer *cmd)
                              ? cmd->dyn_view_mask
                              : cmd->render_pass->subpasses[cmd->subpass_idx].view_mask;
    const uint32_t mask = cmd->resolve_mask;
+   const VkImageAspectFlags clear_aspects = cmd->resolve_clear_aspects;
    cmd->resolve_mask = 0;
+   cmd->resolve_clear_aspects = 0;
+   if (clear_aspects) {
+      const unsigned dst =
+         cmd->render_pass->subpasses[cmd->subpass_idx].ds_resolve_attachment;
+      clear_unresolved_aspects(cmd, &cmd->attachments[dst], clear_aspects,
+                               area, layer_count, views);
+      if (cmd->status != VK_SUCCESS)
+         return;
+   }
    u_foreach_bit(i, mask) {
       const struct pvr_image_view *src = sources[i];
       const struct pvr_image_view *dst = cmd->resolve_views[i];
