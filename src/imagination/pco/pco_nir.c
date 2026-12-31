@@ -828,6 +828,13 @@ static bool should_vectorize_mem_cb(unsigned align_mul,
    if (!nir_num_components_valid(num_components))
       return false;
 
+   /* Dword accesses that overlap by a halfword would merge into a vector of
+    * halfwords, but the accesses are already lowered to supported sizes.
+    */
+   if (bit_size < 32 && nir_intrinsic_infos[low->intrinsic].has_dest &&
+       bit_size < MIN2(low->def.bit_size, high->def.bit_size))
+      return false;
+
    if (low->intrinsic == nir_intrinsic_load_ubo) {
       const pco_common_data *common = data;
       unsigned desc_set;
