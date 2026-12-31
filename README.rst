@@ -1,57 +1,76 @@
-`Mesa <https://mesa3d.org>`_ - The 3D Graphics Library
+FreePVR
 ======================================================
 
 
-Source
-------
+Upstream Source
+---------------
 
-This repository lives at https://gitlab.freedesktop.org/mesa/mesa.
-Other repositories are likely forks, and code found there is not supported.
+This project is a fork of `Mesa <https://mesa3d.org>`_ - The 3D Graphics Library
+Their repository lives at https://gitlab.freedesktop.org/mesa/mesa.
 
 
 Build & install
 ---------------
 
-You can find more information in our documentation (`docs/install.rst
-<https://docs.mesa3d.org/install.html>`_), but the recommended way is to use
-Meson (`docs/meson.rst <https://docs.mesa3d.org/meson.html>`_):
+FreePVR is built on Linux for Android ARM64. We only test it on the Pixel 10 Pro,
+so other PowerVR devices may or may not work.
+
+You will need:
+
+- The Android SDK, with build-tools 35 or newer
+- An Android NDK with API 35 support
+- Meson 1.7.0 or newer, and Ninja
+- The usual Mesa build dependencies, plus LLVM/Clang 18, the LLVM to
+  SPIR-V translator and the SPIR-V tools
+
+On Ubuntu 24.04, this should cover everything but Meson (theirs is too old, grab
+it from pip) and the Android bits:
 
 .. code-block:: sh
 
-  $ meson setup build
-  $ ninja -C build/
-  $ sudo ninja -C build/ install
+  $ sudo apt install bison flex glslang-tools git file binutils zip unzip \
+      build-essential ninja-build pkg-config libclang-18-dev \
+      libclang-common-18-dev libclang-cpp18-dev llvm-18-dev \
+      libllvmspirvlib-18-dev libdrm-dev libelf-dev libzstd-dev zlib1g-dev \
+      python3-mako python3-packaging python3-yaml python3-venv \
+      spirv-headers spirv-tools
+
+Then point it at your SDK/NDK and build:
+
+.. code-block:: sh
+
+  $ export ANDROID_SDK_ROOT=~/Android/Sdk
+  $ export ANDROID_NDK_ROOT=~/Android/Sdk/ndk/<version>
+  $ bin/freepvr-android-build.sh --build-precomp
+
+Everything lands in ``build-freepvr-android-arm64/dist``:
+
+- ``*.adpkg.zip`` - for apps that can load custom drivers through adrenotools,
+  such as GameNative. Import it in the app, no root needed
+- ``*-termux-*.tar.gz`` - for Termux. Extract it and point ``VK_ICD_FILENAMES``
+  at the included ``freepvr_icd.aarch64.json``
+- ``libvulkan_powervr_mesa.so`` - just the driver
+
+Run the script with ``--help`` for more options. For anything else, check out
+Mesa's documentation (`docs/install.rst <https://docs.mesa3d.org/install.html>`_).
+
 
 Support
 -------
 
-Many Mesa devs hang on IRC; if you're not sure which channel is
-appropriate, you should ask your question on `OFTC's #dri-devel
-<irc://irc.oftc.net/dri-devel>`_, someone will redirect you if
-necessary.
-Remember that not everyone is in the same timezone as you, so it might
-take a while before someone qualified sees your question.
-To figure out who you're talking to, or which nick to ping for your
-question, check out `Who's Who on IRC
-<https://dri.freedesktop.org/wiki/WhosWho/>`_.
-
-The next best option is to ask your question in an email to the
-mailing lists: `mesa-dev\@lists.freedesktop.org
-<https://lists.freedesktop.org/mailman/listinfo/mesa-dev>`_
+This software and code is provided WITHOUT WARRANTY OR SUPPORT GUARANTEES. We 
+do allow the reporting of bugs, as listed below. However, we make no guarantees
+this project will accomplish your goal in a bug-free manner
 
 
 Bug reports
 -----------
 
-If you think something isn't working properly, please file a bug report
-(`docs/bugs.rst <https://docs.mesa3d.org/bugs.html>`_).
+If you think something isn't working properly, please file a bug report using
+the GitHub Issues tab
 
 
 Contributing
 ------------
 
-Contributions are welcome, and step-by-step instructions can be found in our
-documentation (`docs/submittingpatches.rst
-<https://docs.mesa3d.org/submittingpatches.html>`_).
-
-Note that Mesa uses gitlab for patches submission, review and discussions.
+Contributions are welcome, just submit a PR here on GitHub!
