@@ -361,7 +361,8 @@ void pvr_volcanic_resolve_image(struct pvr_volcanic_cmd_buffer *cmd,
       .srcOffsets = { r->srcOffset, { r->srcOffset.x + r->extent.width,
                                      r->srcOffset.y + r->extent.height, 1 } },
       .dstOffsets = { r->dstOffset, { r->dstOffset.x + r->extent.width,
-                                     r->dstOffset.y + r->extent.height, 1 } },
+                                     r->dstOffset.y + r->extent.height,
+                                     r->dstOffset.z + 1 } },
    };
    if (!pvr_volcanic_try_gpu_blit_2d(cmd, src, dst, &blit, VK_FILTER_NEAREST, format, mode) &&
        cmd->status == VK_SUCCESS)
@@ -3058,6 +3059,8 @@ bool pvr_volcanic_try_gpu_blit_2d(struct pvr_volcanic_cmd_buffer *cmd_buffer,
    const bool stencil = aspect == VK_IMAGE_ASPECT_STENCIL_BIT;
    const bool ds = depth || stencil;
 
+   /* Only resolves write slices here: source layers go to consecutive ones. */
+   const bool volume = resolve && dst && dst->vk.image_type == VK_IMAGE_TYPE_3D;
    const bool depth_blit = !resolve && depth &&
                            (src->vk.format == VK_FORMAT_D32_SFLOAT ||
                             src->vk.format == VK_FORMAT_D16_UNORM ||
@@ -3067,7 +3070,7 @@ bool pvr_volcanic_try_gpu_blit_2d(struct pvr_volcanic_cmd_buffer *cmd_buffer,
        src->dev_addr.addr == PVR_DEV_ADDR_INVALID.addr ||
        dst->dev_addr.addr == PVR_DEV_ADDR_INVALID.addr ||
        src->vk.image_type != VK_IMAGE_TYPE_2D ||
-       dst->vk.image_type != VK_IMAGE_TYPE_2D ||
+       (dst->vk.image_type != VK_IMAGE_TYPE_2D && !volume) ||
        (src->vk.samples > VK_SAMPLE_COUNT_1_BIT) != resolve ||
        dst->vk.samples != VK_SAMPLE_COUNT_1_BIT ||
        r->dstSubresource.aspectMask != aspect ||
@@ -3084,15 +3087,18 @@ bool pvr_volcanic_try_gpu_blit_2d(struct pvr_volcanic_cmd_buffer *cmd_buffer,
       return false;
 
    if (r->srcOffsets[0].z != 0 || r->srcOffsets[1].z != 1 ||
-       r->dstOffsets[0].z != 0 || r->dstOffsets[1].z != 1)
+       (!volume && (r->dstOffsets[0].z != 0 || r->dstOffsets[1].z != 1)))
       return false;
 
    const uint32_t src_layers = bounded_count(
       r->srcSubresource.baseArrayLayer, r->srcSubresource.layerCount,
       src->vk.array_layers);
+   const uint32_t dst_base =
+      volume ? (uint32_t)r->dstOffsets[0].z : r->dstSubresource.baseArrayLayer;
    const uint32_t dst_layers = bounded_count(
-      r->dstSubresource.baseArrayLayer, r->dstSubresource.layerCount,
-      dst->vk.array_layers);
+      dst_base, volume ? src_layers : r->dstSubresource.layerCount,
+      volume ? u_minify(dst->vk.extent.depth, r->dstSubresource.mipLevel)
+             : dst->vk.array_layers);
    const uint32_t layers = MIN2(src_layers, dst_layers);
    if (layers == 0U || r->srcSubresource.mipLevel >= src->vk.mip_levels ||
        r->dstSubresource.mipLevel >= dst->vk.mip_levels)
@@ -3217,7 +3223,7 @@ bool pvr_volcanic_try_gpu_blit_2d(struct pvr_volcanic_cmd_buffer *cmd_buffer,
             .aspectMask = aspect,
             .baseMipLevel = r->dstSubresource.mipLevel,
             .levelCount = 1U,
-            .baseArrayLayer = r->dstSubresource.baseArrayLayer + l,
+            .baseArrayLayer = dst_base + l,
             .layerCount = 1U,
          },
       };

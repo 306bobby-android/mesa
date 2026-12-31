@@ -18998,14 +18998,18 @@ static void end_render_with_resolves(struct pvr_volcanic_cmd_buffer *cmd)
                                             : cmd->resolve_modes[i];
       u_foreach_bit(layer, views ? views : 1U) {
          const uint32_t layers = views ? 1 : layer_count;
+         const uint32_t dst_layer = dst->vk.base_array_layer + layer;
+         const bool volume = dst->vk.image->image_type == VK_IMAGE_TYPE_3D;
          const VkImageResolve2 region = {
             .sType = VK_STRUCTURE_TYPE_IMAGE_RESOLVE_2,
             .srcSubresource = { aspect, src->vk.base_mip_level,
                                 src->vk.base_array_layer + layer, layers },
             .dstSubresource = { aspect, dst->vk.base_mip_level,
-                                dst->vk.base_array_layer + layer, layers },
+                                volume ? 0U : dst_layer,
+                                volume ? 1U : layers },
             .srcOffset = { area.offset.x, area.offset.y, 0 },
-            .dstOffset = { area.offset.x, area.offset.y, 0 },
+            .dstOffset = { area.offset.x, area.offset.y,
+                           volume ? dst_layer : 0U },
             .extent = { area.extent.width, area.extent.height, 1 },
          };
          pvr_volcanic_resolve_image(cmd, vk_image_to_handle(src->vk.image),
