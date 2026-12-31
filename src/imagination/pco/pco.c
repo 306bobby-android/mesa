@@ -481,6 +481,7 @@ struct pvr_stats pco_get_pvr_stats(pco_shader *shader)
             igrp_count++;
             switch (instr->op) {
             case PCO_OP_LOGICAL:
+            case PCO_OP_LOGICAL_LSL:
             case PCO_OP_SHIFT:
             case PCO_OP_UBFE:
             case PCO_OP_IBFE:

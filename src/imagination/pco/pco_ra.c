@@ -1597,6 +1597,8 @@ static bool volcanic_op_keeps_d0_open(enum pco_op op)
    case PCO_OP_PACKED_FMUL:
    case PCO_OP_PACKED_FMAD:
    case PCO_OP_LOGICAL:
+   case PCO_OP_LOGICAL_LSL:
+   case PCO_OP_MULH_SHR:
    case PCO_OP_SHIFT:
    case PCO_OP_CBS:
    case PCO_OP_FTB:

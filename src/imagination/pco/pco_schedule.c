@@ -938,6 +938,8 @@ static bool in_sample_window(const pco_instr *instr, bool allow_vreg_stage)
    case PCO_OP_PACKED_FMUL:
    case PCO_OP_PACKED_FMAD:
    case PCO_OP_LOGICAL:
+   case PCO_OP_LOGICAL_LSL:
+   case PCO_OP_MULH_SHR:
    case PCO_OP_SHIFT:
    case PCO_OP_CBS:
    case PCO_OP_FTB:
@@ -1479,6 +1481,7 @@ static bool volcanic_instr_preserves_p0(const pco_instr *instr)
    case PCO_OP_MOV:
    case PCO_OP_MOVI32:
    case PCO_OP_LOGICAL:
+   case PCO_OP_LOGICAL_LSL:
    case PCO_OP_SHIFT:
    case PCO_OP_FRCP:
    case PCO_OP_FRSQ:
@@ -1810,6 +1813,8 @@ static int volcanic_pure_alu_pipe(const pco_instr *in)
       return pco_ref_is_null(in->src[2]) ? VALU_PIPE_INT : -1;
    case PCO_OP_SHIFT:
       return VALU_PIPE_INT;
+   case PCO_OP_LOGICAL_LSL:
+      return VALU_PIPE_BIT;
    case PCO_OP_LOGICAL:
       return (pco_ref_is_null(in->src[0]) && pco_ref_is_null(in->src[2])) ? VALU_PIPE_BIT : -1;
    case PCO_OP_UNPCK:
@@ -2443,6 +2448,7 @@ static bool is_pure_addr_arith_op(const pco_instr *in)
    case PCO_OP_IMUL32:
    case PCO_OP_SHIFT:
    case PCO_OP_LOGICAL:
+   case PCO_OP_LOGICAL_LSL:
       return true;
    default:
       return false;

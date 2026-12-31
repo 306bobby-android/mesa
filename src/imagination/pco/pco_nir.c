@@ -139,7 +139,7 @@ void pco_setup_nir_options(
       out_nir_options->lower_bitfield_reverse = true;
       out_nir_options->lower_bit_count = true;
       out_nir_options->lower_ufind_msb = true;
-      out_nir_options->lower_mul_high = true;
+      out_nir_options->lower_mul_high = false;
       out_nir_options->lower_mul_high16 = true;
       out_nir_options->lower_fceil = true;
       out_nir_options->lower_fminmax_signed_zero = false; /* pco_nir_lower_alu */

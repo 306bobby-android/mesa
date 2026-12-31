@@ -475,6 +475,10 @@ O_REV = hw_op('rev', OM_ALU, 1, 1)
 O_SHUFFLE = hw_op('shuffle', OM_ALU, 1, 2)
 O_LOGICAL = hw_op('logical', OM_ALU + [OM_LOGIOP], 1, 4)
 O_SHIFT = hw_op('shift', OM_ALU + [OM_SHIFTOP], 1, 3)
+# {a, b, n}: a op (b << n)
+O_LOGICAL_LSL = hw_op('logical.lsl', OM_ALU + [OM_LOGIOP], 1, 3)
+# {a, b, n}: high half of a * b, shifted right by n
+O_MULH_SHR = hw_op('mulh.shr', OM_ALU + [OM_S], 1, 3)
 O_ALIGN_DOWN = hw_op('align.down', OM_ALU_RPT1, 1, 2)
 O_SEXT_BYTE = hw_op('sext.byte', OM_ALU_RPT1, 1, 2)
 

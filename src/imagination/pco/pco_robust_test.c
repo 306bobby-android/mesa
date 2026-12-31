@@ -529,6 +529,53 @@ static void test_volcanic_temp_arrays(pco_ctx *ctx)
    assert(count_temp_arrays(ctx, 8, true) == 0);
 }
 
+/* x ^ (x << 13) and x % 10 have short forms. */
+static void test_volcanic_merged_int_ops(pco_ctx *ctx, bool negated)
+{
+   nir_builder b = nir_builder_init_simple_shader(
+      MESA_SHADER_COMPUTE, pco_ctx_nir_options(ctx), "merged_int_ops");
+   b.shader->info.internal = false;
+   b.shader->info.workgroup_size[0] = 64;
+   b.shader->info.workgroup_size[1] = b.shader->info.workgroup_size[2] = 1;
+
+   nir_def *lid = nir_load_local_invocation_index(&b);
+   nir_def *x = nir_ixor(&b, lid, nir_ushr_imm(&b, lid, 3));
+   x = nir_ixor(&b, x, nir_ishl_imm(&b, x, 13));
+   if (negated) {
+      nir_def *product = nir_imul_imm(&b, nir_udiv_imm(&b, x, 10), 10);
+      x = nir_iadd(&b, x, nir_ineg(&b, product));
+   } else {
+      x = nir_umod_imm(&b, x, 10);
+   }
+   nir_store_global_2x32(&b, x,
+                         nir_vec2(&b, nir_ishl_imm(&b, lid, 2), nir_imm_int(&b, 0)),
+                         .write_mask = 0x1, .align_mul = 4);
+
+   pco_data data = { 0 };
+   pco_preprocess_nir(ctx, b.shader, &data);
+   pco_lower_nir(ctx, b.shader, &data);
+   pco_postprocess_nir(ctx, b.shader, &data);
+   data.cs.workgroup_size[0] = 64;
+   data.cs.workgroup_size[1] = data.cs.workgroup_size[2] = 1;
+   pco_shader *sh = pco_trans_nir(ctx, b.shader, &data, b.shader);
+   assert(sh);
+   pco_process_ir(ctx, sh);
+
+   unsigned xors = 0, highs = 0, subs = 0;
+   pco_foreach_func_in_shader (func, sh) {
+      pco_foreach_instr_in_func (instr, func) {
+         xors += instr->op == PCO_OP_LOGICAL_LSL;
+         highs += instr->op == PCO_OP_MULH_SHR;
+         subs += instr->op == PCO_OP_IMADD32 && instr->src[0].neg;
+      }
+   }
+   assert(xors == 1 && highs == 1 && subs == 1);
+
+   pco_encode_ir(ctx, sh);
+   assert(pco_shader_encode_status(sh) == PCO_ENCODE_STATUS_OK);
+   ralloc_free(b.shader);
+}
+
 /* Samples from the same image share what they need from its descriptor. */
 static void test_volcanic_shared_image_desc(pco_ctx *ctx, bool null_descriptor)
 {
@@ -1078,6 +1125,8 @@ void test_volcanic_robust_ubo(pco_ctx *ctx)
    test_volcanic_texel_and_null_guards(ctx, false);
    test_volcanic_variable_pointers(ctx);
    test_volcanic_temp_arrays(ctx);
+   test_volcanic_merged_int_ops(ctx, false);
+   test_volcanic_merged_int_ops(ctx, true);
    test_volcanic_shared_image_desc(ctx, false);
    test_volcanic_shared_image_desc(ctx, true);
    test_volcanic_batch_image_desc(ctx, false);

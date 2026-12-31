@@ -397,6 +397,8 @@ static bool volcanic_alu_accepts_imm(const pco_instr *alu, unsigned src,
       return src < 3;
    case PCO_OP_LOGICAL:
       return src == 1 || src == 3;
+   case PCO_OP_MULH_SHR:
+      return src < 2;
    case PCO_OP_FADD:
    case PCO_OP_FMUL:
       return src < 2;
@@ -1102,6 +1104,8 @@ static bool volcanic_op_allows_direct_vreg_dest(enum pco_op op)
    case PCO_OP_MIN:
    case PCO_OP_MAX:
    case PCO_OP_LOGICAL:
+   case PCO_OP_LOGICAL_LSL:
+   case PCO_OP_MULH_SHR:
    case PCO_OP_SHIFT:
    case PCO_OP_PCK:
    case PCO_OP_UNPCK:
@@ -1903,6 +1907,244 @@ bool pco_volcanic_opt_reuse_consts(pco_shader *shader)
    return progress;
 }
 
+static bool is_plain_scalar_alu(const pco_instr *instr)
+{
+   return pco_instr_has_default_exec(instr) && instr->num_dests == 1U &&
+          (pco_ref_is_ssa(instr->dest[0]) || pco_ref_is_vreg(instr->dest[0])) &&
+          pco_ref_is_scalar(instr->dest[0]) &&
+          (!pco_instr_has_rpt(instr) || pco_instr_get_rpt(instr) == 1U) &&
+          !(pco_instr_has_olchk(instr) && pco_instr_get_olchk(instr)) &&
+          !(pco_instr_has_end(instr) && pco_instr_get_end(instr)) &&
+          !(pco_instr_has_atom(instr) && pco_instr_get_atom(instr));
+}
+
+/* Shifts only look at the low 5 bits of the amount, so more constants fit. */
+static bool find_shift_amount(pco_instr *const *defs, pco_ref ref, pco_ref *amount)
+{
+   if (pco_ref_has_mods_set(ref))
+      return false;
+
+   uint32_t imm;
+   if (pco_ref_is_ssa(ref) && defs[ref.val] && defs[ref.val]->op == PCO_OP_MOVI32) {
+      imm = pco_ref_get_imm(defs[ref.val]->src[0]);
+   } else if (pco_ref_is_imm(ref)) {
+      imm = pco_ref_get_imm(ref);
+   } else if (pco_ref_is_reg(ref) &&
+              pco_ref_get_reg_class(ref) == PCO_REG_CLASS_VOLCANIC_CONST) {
+      *amount = ref;
+      return true;
+   } else {
+      return false;
+   }
+
+   int sc = imm < 32U ? pco_volcanic_sc_lookup(imm) : -1;
+   for (unsigned i = 0; imm < 32U && sc < 0 && i < PCO_VOLCANIC_SC_COUNT; ++i) {
+      if ((pco_volcanic_sc_table[i] & 0x1fU) == imm)
+         sc = i;
+   }
+   if (sc < 0)
+      return false;
+   *amount = pco_ref_hwreg(sc, PCO_REG_CLASS_VOLCANIC_CONST);
+   return true;
+}
+
+/* The constant or shared register that ref is a copy of, or ref itself. */
+static pco_ref skip_uniform_copy(pco_instr *const *defs, struct pco_const_pool_tracker *pool,
+                                 pco_ref ref)
+{
+   const pco_instr *def = pco_ref_is_ssa(ref) ? defs[ref.val] : NULL;
+   if (def && def->op == PCO_OP_MOVI32 && !pco_ref_has_mods_set(ref) &&
+       pco_const_pool_track_imm(pool, pco_ref_get_imm(def->src[0]), true))
+      return def->src[0];
+   if (!def || (def->op != PCO_OP_MBYP && def->op != PCO_OP_MOV) ||
+       !is_plain_scalar_alu(def) || !pco_ref_is_reg(def->src[0]) ||
+       pco_ref_get_reg_class(def->src[0]) != PCO_REG_CLASS_SHARED ||
+       pco_ref_has_mods_set(def->src[0]) || pco_ref_has_mods_set(ref))
+      return ref;
+   return def->src[0];
+}
+
+/* Whether ref has the same value at both instructions. */
+static bool is_unchanged(pco_ref ref, pco_instr *from, pco_instr *to)
+{
+   if (pco_ref_is_ssa(ref) || pco_ref_is_imm(ref))
+      return true;
+   if (!pco_ref_is_reg(ref))
+      return false;
+   if (pco_ref_get_reg_class(ref) == PCO_REG_CLASS_SHARED ||
+       pco_ref_get_reg_class(ref) == PCO_REG_CLASS_VOLCANIC_CONST)
+      return true;
+   if (!pco_ref_is_vreg(ref) || from->parent_block != to->parent_block)
+      return false;
+
+   for (pco_instr *instr = pco_next_instr(from); instr && instr != to;
+        instr = pco_next_instr(instr)) {
+      pco_foreach_instr_dest (pdest, instr) {
+         if (pco_ref_is_vreg(*pdest) && pdest->val == ref.val)
+            return false;
+      }
+   }
+   return true;
+}
+
+/**
+ * \brief Merges shifts and subtractions with the operations next to them, and
+ *        takes shift amounts from constant registers.
+ *
+ * \param[in,out] shader PCO shader.
+ * \return True if the pass made progress.
+ */
+bool pco_volcanic_opt_int(pco_shader *shader)
+{
+   bool progress = false;
+   struct pco_const_pool_tracker pool;
+   pco_const_pool_tracker_init(&pool, shader);
+
+   pco_foreach_func_in_shader (func, shader) {
+      pco_instr **defs = rzalloc_array(NULL, pco_instr *, func->next_ssa);
+      unsigned *uses = rzalloc_array(defs, unsigned, func->next_ssa);
+
+      pco_foreach_instr_in_func (instr, func) {
+         pco_foreach_instr_dest_ssa (pdest, instr) {
+            defs[pdest->val] = instr;
+         }
+         pco_foreach_instr_src_ssa (psrc, instr) {
+            uses[psrc->val]++;
+         }
+         pco_foreach_phi_src_in_instr (phi_src, instr) {
+            if (pco_ref_is_ssa(phi_src->ref))
+               uses[phi_src->ref.val] += 2U;
+         }
+      }
+      pco_foreach_vreg_ssa_if_in_func (pif, func) {
+         if (pco_ref_is_ssa(pif->cond))
+            uses[pif->cond.val] += 2U;
+      }
+
+      pco_foreach_instr_in_func_safe (instr, func) {
+         pco_ref amount;
+
+         if (instr->op == PCO_OP_SHIFT) {
+            const enum pco_shiftop op = pco_instr_get_shiftop(instr);
+            if (!is_plain_scalar_alu(instr) || op == PCO_SHIFTOP_ROL ||
+                !find_shift_amount(defs, instr->src[1], &amount))
+               continue;
+            if (memcmp(&instr->src[1], &amount, sizeof(amount))) {
+               instr->src[1] = amount;
+               progress = true;
+            }
+
+            pco_instr *mul = pco_ref_is_ssa(instr->src[0]) ? defs[instr->src[0].val] : NULL;
+            if (!mul || mul->op != PCO_OP_IMADD64 || uses[instr->src[0].val] != 1U ||
+                pco_ref_has_mods_set(instr->src[0]) || !pco_instr_has_default_exec(mul) ||
+                !pco_ref_is_null(mul->dest[0]) ||
+                !is_unchanged(mul->src[0], mul, instr) ||
+                !is_unchanged(mul->src[1], mul, instr) ||
+                pco_ref_has_mods_set(mul->src[0]) || pco_ref_has_mods_set(mul->src[1]) ||
+                !pco_refs_are_equal(mul->src[2], pco_zero, true) ||
+                !pco_refs_are_equal(mul->src[3], pco_zero, true) ||
+                !pco_ref_is_null(mul->src[4]) ||
+                op != (pco_instr_get_s(mul) ? PCO_SHIFTOP_ASR_TWB : PCO_SHIFTOP_SHR))
+               continue;
+
+            pco_builder b = pco_builder_create(func, pco_cursor_before_instr(instr));
+            pco_instr *merged = pco_mulh_shr(&b, instr->dest[0],
+                                             skip_uniform_copy(defs, &pool, mul->src[0]),
+                                             skip_uniform_copy(defs, &pool, mul->src[1]),
+                                             amount, .s = pco_instr_get_s(mul));
+            if (pco_ref_is_ssa(instr->dest[0]))
+               defs[instr->dest[0].val] = merged;
+            for (unsigned s = 0; s < 2; ++s) {
+               if (pco_ref_is_ssa(merged->src[s]))
+                  uses[merged->src[s].val]++;
+            }
+            pco_instr_delete(instr);
+            progress = true;
+            continue;
+         }
+
+         /* a - b * c. A mere negation is left for the instruction that uses it. */
+         if (instr->op == PCO_OP_IADD32 && is_plain_scalar_alu(instr) &&
+             pco_ref_is_null(instr->src[2]) &&
+             !pco_refs_are_equal(instr->src[1], pco_zero, true)) {
+            for (unsigned s = 0; s < 2; ++s) {
+               /* The sign may be on this instruction or on a separate negation. */
+               pco_ref product = instr->src[s];
+               pco_instr *neg = pco_ref_is_ssa(product) ? defs[product.val] : NULL;
+               if (neg && neg->op == PCO_OP_IADD32 && !pco_ref_has_mods_set(product) &&
+                   uses[product.val] == 1U && is_plain_scalar_alu(neg) &&
+                   pco_refs_are_equal(neg->src[1], pco_zero, true) &&
+                   pco_ref_is_null(neg->src[2]))
+                  product = neg->src[0];
+               if (!pco_ref_is_ssa(product) || !product.neg || product.abs ||
+                   uses[product.val] != 1U || pco_ref_has_mods_set(instr->src[1 - s]))
+                  continue;
+
+               pco_instr *mul = defs[product.val];
+               if (!mul || mul->op != PCO_OP_IMUL32 || !is_plain_scalar_alu(mul) ||
+                   pco_ref_is_imm(mul->src[0]) ||
+                   !is_unchanged(mul->src[0], mul, instr) ||
+                   !is_unchanged(mul->src[1], mul, instr) ||
+                   pco_ref_has_mods_set(mul->src[0]) || pco_ref_has_mods_set(mul->src[1]) ||
+                   !pco_ref_is_null(mul->src[2]))
+                  continue;
+
+               pco_builder b = pco_builder_create(func, pco_cursor_before_instr(instr));
+               pco_instr *merged = pco_imadd32(&b, instr->dest[0], pco_ref_neg(mul->src[0]),
+                                               mul->src[1], instr->src[1 - s], pco_ref_null(),
+                                               .s = true);
+               if (pco_ref_is_ssa(instr->dest[0]))
+                  defs[instr->dest[0].val] = merged;
+               for (unsigned m = 0; m < 2; ++m) {
+                  if (pco_ref_is_ssa(mul->src[m]))
+                     uses[mul->src[m].val]++;
+               }
+               pco_instr_delete(instr);
+               progress = true;
+               break;
+            }
+            continue;
+         }
+
+         if (instr->op != PCO_OP_LOGICAL || !is_plain_scalar_alu(instr) ||
+             !pco_ref_is_null(instr->src[0]) || !pco_ref_is_null(instr->src[2]))
+            continue;
+
+         for (unsigned s = 1; s <= 3; s += 2) {
+            const pco_ref shifted = instr->src[s];
+            const pco_ref other = instr->src[4 - s];
+            if (!pco_ref_is_ssa(shifted) || pco_ref_has_mods_set(shifted) ||
+                pco_ref_has_mods_set(other) || uses[shifted.val] != 1U)
+               continue;
+
+            pco_instr *shift = defs[shifted.val];
+            if (!shift || shift->op != PCO_OP_SHIFT || !is_plain_scalar_alu(shift) ||
+                pco_instr_get_shiftop(shift) != PCO_SHIFTOP_LSL ||
+                !is_unchanged(shift->src[0], shift, instr) ||
+                pco_ref_has_mods_set(shift->src[0]) ||
+                !find_shift_amount(defs, shift->src[1], &amount))
+               continue;
+
+            pco_builder b = pco_builder_create(func, pco_cursor_before_instr(instr));
+            pco_instr *merged =
+               pco_logical_lsl(&b, instr->dest[0], other, shift->src[0], amount,
+                               .logiop = pco_instr_get_logiop(instr));
+            if (pco_ref_is_ssa(instr->dest[0]))
+               defs[instr->dest[0].val] = merged;
+            if (pco_ref_is_ssa(shift->src[0]))
+               uses[shift->src[0].val]++;
+            pco_instr_delete(instr);
+            progress = true;
+            break;
+         }
+      }
+
+      ralloc_free(defs);
+   }
+
+   return progress;
+}
+
 static bool can_write_fixed_temp(const pco_instr *instr)
 {
    if (!pco_instr_has_default_exec(instr) || instr->num_dests != 1U ||
@@ -1923,6 +2165,8 @@ static bool can_write_fixed_temp(const pco_instr *instr)
    case PCO_OP_IMUL32:
    case PCO_OP_IMADD32:
    case PCO_OP_LOGICAL:
+   case PCO_OP_LOGICAL_LSL:
+   case PCO_OP_MULH_SHR:
    case PCO_OP_SHIFT:
    case PCO_OP_MOVI32:
    case PCO_OP_UNPCK:

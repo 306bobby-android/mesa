@@ -68,8 +68,15 @@ void pco_process_ir(pco_ctx *ctx, pco_shader *shader)
          PCO_PASS(_, shader, pco_dce);
    }
 
-   if (ctx->dev_info->ident.arch == PVR_DEVICE_ARCH_VOLCANIC)
+   if (ctx->dev_info->ident.arch == PVR_DEVICE_ARCH_VOLCANIC) {
+      progress = false;
+      PCO_PASS(progress, shader, pco_volcanic_opt_int);
+      while (progress) {
+         progress = false;
+         PCO_PASS(progress, shader, pco_dce);
+      }
       PCO_PASS(_, shader, pco_volcanic_opt_reuse_consts);
+   }
 
    /* TODO: schedule after RA instead as e.g. vecs may no longer be the first
     * time a drc result is used.
