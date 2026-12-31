@@ -4412,6 +4412,8 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
       NIR_PASS(_, nir, pco_nir_make_images_coherent);
       NIR_PASS(_, nir, pco_nir_widen_image_barriers);
    }
+   if (is_volcanic)
+      NIR_PASS(_, nir, pco_nir_order_image_loads);
 
    NIR_PASS(_, nir, pco_nir_lower_barriers, data, max_instances, is_volcanic);
 

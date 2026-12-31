@@ -394,6 +394,8 @@ static void invalidate_images(nir_builder *b)
 /* Image accesses, as arrays of nir_intrinsic_instr pointers. */
 struct image_accesses {
    bool any_coherency;
+   /* Stop at barriers that order image stores and loads of one invocation. */
+   bool stop_at_drain;
    struct util_dynarray loads;
    struct util_dynarray stores;
 };
@@ -456,6 +458,15 @@ static bool any_may_access_same_image(const struct util_dynarray *stores,
    return false;
 }
 
+static bool is_image_drain(const nir_intrinsic_instr *intr)
+{
+   return intr->intrinsic == nir_intrinsic_barrier &&
+          nir_intrinsic_memory_scope(intr) > SCOPE_WORKGROUP &&
+          (nir_intrinsic_memory_semantics(intr) & NIR_MEMORY_ACQ_REL) ==
+             NIR_MEMORY_ACQ_REL &&
+          (nir_intrinsic_memory_modes(intr) & nir_var_image);
+}
+
 static bool is_image_rendezvous(const nir_intrinsic_instr *intr)
 {
    return intr->intrinsic == nir_intrinsic_barrier &&
@@ -466,7 +477,7 @@ static bool is_image_rendezvous(const nir_intrinsic_instr *intr)
 }
 
 /**
- * \brief Gathers the image accesses on one side of a barrier.
+ * \brief Gathers the image accesses on one side of a barrier or other access.
  *
  * The forward search stops at the next workgroup rendezvous on image memory. All
  * invocations run that one too, so it can flush on behalf of this barrier.
@@ -498,12 +509,13 @@ static void gather_from_barrier(nir_builder *b,
          if (instr->type == nir_instr_type_intrinsic) {
             nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
             gather_image_accesses(b, intr, accesses);
-            stop = !backwards && is_image_rendezvous(intr);
+            stop = (!backwards && is_image_rendezvous(intr)) ||
+                   (accesses->stop_at_drain && is_image_drain(intr));
          }
          instr = backwards ? nir_instr_prev(instr) : nir_instr_next(instr);
       }
 
-      if (backwards) {
+      if (backwards && !stop) {
          nir_foreach_pred (pred, block)
             util_dynarray_append(&stack, pred);
       } else if (!stop) {
@@ -605,6 +617,63 @@ bool pco_nir_make_images_coherent(nir_shader *shader)
    return nir_shader_intrinsics_pass(shader,
                                      make_barrier_images_coherent,
                                      nir_metadata_all,
+                                     NULL);
+}
+
+static bool order_image_load(nir_builder *b,
+                             nir_intrinsic_instr *load,
+                             UNUSED void *cb_data)
+{
+   if (load->intrinsic != nir_intrinsic_image_deref_load || !image_variable(load))
+      return false;
+
+   struct image_accesses before = {
+      .any_coherency = true,
+      .stop_at_drain = true,
+      .loads = UTIL_DYNARRAY_INIT,
+      .stores = UTIL_DYNARRAY_INIT,
+   };
+   gather_from_barrier(b, load, true, &before);
+
+   bool order = false;
+   util_dynarray_foreach (&before.stores, nir_intrinsic_instr *, store) {
+      if (image_variable(*store) == image_variable(load) &&
+          may_access_same_image(*store, load)) {
+         make_coherent(*store);
+         order = true;
+      }
+   }
+   image_accesses_fini(&before);
+   if (!order)
+      return false;
+
+   make_coherent(load);
+   b->cursor = nir_before_instr(&load->instr);
+   nir_barrier(b,
+               .execution_scope = SCOPE_NONE,
+               .memory_scope = SCOPE_QUEUE_FAMILY,
+               .memory_semantics = NIR_MEMORY_ACQ_REL,
+               .memory_modes = nir_var_image);
+   return true;
+}
+
+/**
+ * \brief Orders image loads after earlier stores of the same invocation.
+ *
+ * An invocation sees its own stores without any barrier, but on Volcanic they
+ * can still be in flight when the load is issued.
+ *
+ * This must run after nir_opt_combine_barriers and before
+ * pco_nir_lower_barriers.
+ *
+ * \param[in,out] shader NIR shader.
+ * \return True if the pass made progress.
+ */
+bool pco_nir_order_image_loads(nir_shader *shader)
+{
+   return nir_shader_intrinsics_pass(shader,
+                                     order_image_load,
+                                     nir_metadata_control_flow,
                                      NULL);
 }
 
