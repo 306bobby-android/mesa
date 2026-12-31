@@ -746,6 +746,7 @@ static void spill_batch(const unsigned *spill_indices,
    pco_ra_reindex(func, ctx);
 }
 
+/* The caller has to reindex. */
 static void spill_multi_chan(unsigned ssa,
                              unsigned chans,
                              pco_func *func,
@@ -805,8 +806,6 @@ static void spill_multi_chan(unsigned ssa,
          *psrc = repl;
       }
    }
-
-   pco_ra_reindex(func, ctx);
 }
 
 static void spill_scalar_with_tmp_reload(unsigned var,
@@ -3542,6 +3541,85 @@ static void set_scalar_spill_costs(pco_func *func,
    }
 }
 
+/**
+ * After a failed allocation, ra_get_best_spill_node() only offers the few
+ * values that were placed before it failed. If many more channels are live than
+ * fit, also pick others that are live there: something has to be spilled.
+ */
+static unsigned add_live_spill_candidates(const pco_func *func,
+                                          const struct live_range *live_ranges,
+                                          struct hash_table_u64 *overrides,
+                                          const BITSET_WORD *non_spillable,
+                                          const unsigned *uses,
+                                          unsigned allocable_temps,
+                                          unsigned range_start,
+                                          unsigned range_end,
+                                          unsigned *pool,
+                                          unsigned pool_count,
+                                          unsigned pool_cap)
+{
+   const unsigned num_ssas = func->next_ssa;
+   int *live = calloc(range_end - range_start + 1U, sizeof(*live));
+   assert(live != NULL);
+
+   /* Vregs can have gaps in their live range, so leave them out. */
+   for (unsigned u = 0; u < num_ssas; ++u) {
+      if (live_ranges[u].start == ~0U || _mesa_hash_table_u64_search(overrides, u))
+         continue;
+
+      const unsigned start = MAX2(live_ranges[u].start, range_start);
+      const unsigned end =
+         MIN2(live_range_sweep_end(live_ranges[u].start, live_ranges[u].end),
+              range_end);
+      if (start < end) {
+         live[start - range_start] += live_ranges[u].channels;
+         live[end - range_start] -= live_ranges[u].channels;
+      }
+   }
+
+   unsigned peak = range_start;
+   int peak_live = 0;
+   int cur = 0;
+   for (unsigned ip = range_start; ip < range_end; ++ip) {
+      cur += live[ip - range_start];
+      if (cur > peak_live) {
+         peak_live = cur;
+         peak = ip;
+      }
+   }
+   free(live);
+
+   int excess = peak_live - (int)allocable_temps;
+   for (unsigned k = 0; k < pool_count; ++k)
+      excess -= pool[k] < num_ssas ? (int)live_ranges[pool[k]].channels : 1;
+
+   while (pool_count < pool_cap && excess > 0) {
+      unsigned best = ~0U;
+      unsigned best_len = 0U;
+      for (unsigned u = 0; u < num_ssas; ++u) {
+         const unsigned len = live_ranges[u].end - live_ranges[u].start;
+         if (BITSET_TEST(non_spillable, u) || live_ranges[u].start > peak ||
+             live_ranges[u].end <= peak ||
+             (best != ~0U &&
+              (uses[u] > uses[best] || (uses[u] == uses[best] && len <= best_len))))
+            continue;
+
+         bool in_pool = false;
+         for (unsigned k = 0; k < pool_count; ++k)
+            in_pool |= pool[k] == u;
+         if (!in_pool) {
+            best = u;
+            best_len = len;
+         }
+      }
+      if (best == ~0U)
+         break;
+      pool[pool_count++] = best;
+      excess -= (int)live_ranges[best].channels;
+   }
+   return pool_count;
+}
+
 /** Where an SSA variable is defined and used. */
 struct ssa_info {
    pco_instr *def;
@@ -5613,6 +5691,10 @@ static bool pco_ra_func(pco_func *func, pco_ra_ctx *ctx)
                ra_set_node_spill_cost(ra_graph, next, 0.0f);
                pool[pool_count++] = next;
             }
+            pool_count = add_live_spill_candidates(
+               func, live_ranges, overrides, non_spillable, uses,
+               ctx->allocable_temps, first_start, first_end, pool, pool_count,
+               pool_cap);
 
             int8_t *var_pool = malloc(num_spill_vars * sizeof(*var_pool));
             assert(var_pool != NULL);
@@ -5781,8 +5863,16 @@ static bool pco_ra_func(pco_func *func, pco_ra_ctx *ctx)
 
       first_signed = ra_get_best_spill_node(ra_graph);
       if (first_signed >= 0) {
-         unsigned ssa = (unsigned)first_signed;
-         spill_multi_chan(ssa, live_ranges[ssa].channels, func, ctx);
+         unsigned pool[32] = { (unsigned)first_signed };
+         const struct live_range *first = &live_ranges[pool[0]];
+         const unsigned pool_count = add_live_spill_candidates(
+            func, live_ranges, overrides, mc_non_spillable, mc_uses,
+            ctx->allocable_temps, first->start,
+            live_range_sweep_end(first->start, first->end), pool, 1U,
+            ARRAY_SIZE(pool));
+         for (unsigned k = 0; k < pool_count; ++k)
+            spill_multi_chan(pool[k], live_ranges[pool[k]].channels, func, ctx);
+         pco_ra_reindex(func, ctx);
          ralloc_free(ra_regs);
          return false;
       }
