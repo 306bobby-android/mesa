@@ -9583,9 +9583,9 @@ static void test_volcanic_half_blend(pco_ctx *ctx)
       pco_postprocess_nir(ctx, b.shader, &data);
 
       /* Substitute the tile contents at the unpack, then evaluate the actual
-       * lowered arithmetic up to the final half-float pack.
+       * lowered arithmetic up to the stored halves.
        */
-      nir_intrinsic_instr *packs[2];
+      nir_scalar halves[2];
       unsigned count = 0;
       nir_foreach_block (block, nir_shader_get_entrypoint(b.shader)) {
          nir_foreach_instr (instr, block) {
@@ -9596,20 +9596,38 @@ static void test_volcanic_half_blend(pco_ctx *ctx)
                b.cursor = nir_before_instr(instr);
                nir_def *dst = nir_imm_vec2(&b, cases[i].dst, cases[i].dst);
                nir_def_rewrite_uses(&intr->def, dst);
-            } else if (intr->intrinsic == nir_intrinsic_pack_pco) {
-               assert(count < ARRAY_SIZE(packs));
-               packs[count++] = intr;
+            }
+         }
+      }
+      while (nir_opt_constant_folding(b.shader) || nir_opt_copy_prop(b.shader))
+         ;
+      nir_foreach_block (block, nir_shader_get_entrypoint(b.shader)) {
+         nir_foreach_instr (instr, block) {
+            if (instr->type != nir_instr_type_intrinsic)
+               continue;
+            nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
+            if (intr->intrinsic != nir_intrinsic_store_output)
+               continue;
+            for (unsigned c = 0; c < intr->src[0].ssa->num_components; ++c) {
+               assert(count < ARRAY_SIZE(halves));
+               halves[count++] = nir_scalar_resolved(intr->src[0].ssa, c);
             }
          }
       }
       assert(count == 2);
-      while (nir_opt_constant_folding(b.shader) || nir_opt_copy_prop(b.shader))
-         ;
 
       for (unsigned p = 0; p < count; ++p) {
-         nir_scalar value = nir_scalar_resolved(packs[p]->src[0].ssa, 0);
-         assert(nir_scalar_is_const(value));
-         assert(_mesa_float_to_half(nir_scalar_as_float(value)) == cases[i].expected[p]);
+         uint16_t half;
+         if (nir_scalar_is_const(halves[p])) {
+            half = nir_scalar_as_uint(halves[p]);
+         } else {
+            nir_intrinsic_instr *pack = nir_def_as_intrinsic(halves[p].def);
+            assert(pack->intrinsic == nir_intrinsic_pack_pco);
+            nir_scalar value = nir_scalar_resolved(pack->src[0].ssa, 0);
+            assert(nir_scalar_is_const(value));
+            half = _mesa_float_to_half(nir_scalar_as_float(value));
+         }
+         assert(half == cases[i].expected[p]);
       }
       ralloc_free(b.shader);
    }
@@ -9724,17 +9742,14 @@ static void test_volcanic_blended_output(pco_ctx *ctx)
       nir_foreach_block (block, nir_shader_get_entrypoint(b.shader)) {
          nir_foreach_instr (instr, block) {
             if (instr->type != nir_instr_type_intrinsic ||
-                nir_instr_as_intrinsic(instr)->intrinsic != nir_intrinsic_pack_pco)
+                nir_instr_as_intrinsic(instr)->intrinsic != nir_intrinsic_frag_blend_pco)
                continue;
-            nir_src *src = &nir_instr_as_intrinsic(instr)->src[0];
-            for (unsigned c = 0; cases[i].hw && c < 2; ++c) {
-               nir_scalar s = nir_scalar_resolved(src->ssa, c);
-               assert(nir_scalar_is_const(s) ||
-                      (clamp && nir_scalar_is_alu(s) && nir_scalar_alu_op(s) == nir_op_fsat));
-               if (nir_scalar_is_const(s)) {
-                  const float v = nir_scalar_as_float(s);
-                  assert(!clamp || (v >= 0.0f && v <= 1.0f));
-               }
+            nir_def *color = nir_instr_as_intrinsic(instr)->src[0].ssa;
+            for (unsigned c = 0; c < 4; ++c) {
+               nir_scalar s = nir_scalar_resolved(color, c / 2);
+               assert(nir_scalar_is_const(s));
+               const float v = _mesa_half_to_float(nir_scalar_as_uint(s) >> (16 * (c % 2)));
+               assert(!clamp || (v >= 0.0f && v <= 1.0f));
             }
          }
       }

@@ -13587,6 +13587,7 @@ static bool vemit_pco_instr(struct vemit_ctx *vc, pco_instr *instr)
          .src0_fmt = PCO_VOLCANIC_FOP_FMT_F32,
          .src1_fmt = PCO_VOLCANIC_FOP_FMT_F32,
          .src2_fmt = PCO_VOLCANIC_FOP_FMT_F32,
+         .sat = !mul && pco_instr_get_sat(instr),
          .rtz = pco_instr_get_roundzero(instr),
       };
       for (unsigned i = 0; i < 2; ++i) {

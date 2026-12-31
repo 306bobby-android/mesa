@@ -5616,9 +5616,17 @@ static pco_instr *trans_pack_half(trans_ctx *tctx, nir_alu_instr *alu, pco_ref d
                                pco_ref_nir_alu_src_t(hi_mul, 0, tctx),
                                pco_ref_nir_alu_src_t(hi_mul, 1, tctx));
 
+   const bool sat = trans_scalar_alu(lo_alu, nir_op_fsat) &&
+                    trans_scalar_alu(hi_alu, nir_op_fsat);
+   if (sat) {
+      lo_cast = nir_scalar_as_alu(lo_alu);
+      hi_cast = nir_scalar_as_alu(hi_alu);
+   }
+
    return pco_pack_half(&tctx->b, dst,
                         pco_ref_nir_alu_src_t(lo_cast, 0, tctx),
-                        pco_ref_nir_alu_src_t(hi_cast, 0, tctx));
+                        pco_ref_nir_alu_src_t(hi_cast, 0, tctx),
+                        .sat = sat);
 }
 
 static UNUSED pco_instr *trans_merge_halves(trans_ctx *tctx, nir_alu_instr *alu, pco_ref dst)

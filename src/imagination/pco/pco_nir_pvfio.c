@@ -202,7 +202,14 @@ static nir_def *pack_to_format(nir_builder *b,
 
       nir_def *input_chans =
          nir_channels(b, input, BITFIELD_RANGE(chans_packed, chans_to_pack));
-      packed_comps[u] = nir_pack_pco(b, input_chans, .format = format);
+      /* Volcanic's pack conversion makes every pixel task wait. Its half
+       * writes don't, and can take the multiply before them.
+       */
+      if (b->shader->options->lower_pack_half_2x16 && chans_to_pack == 2 &&
+          util_format_is_float16(format))
+         packed_comps[u] = nir_pack_half_2x16(b, input_chans);
+      else
+         packed_comps[u] = nir_pack_pco(b, input_chans, .format = format);
 
       chans_remaining -= chans_to_pack;
    }
