@@ -2379,6 +2379,12 @@ void pco_preprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
                glsl_get_word_size_align_bytes);
    }
 
+   if (is_volcanic && !internal &&
+       (nir->info.stage == MESA_SHADER_VERTEX ||
+        nir->info.stage == MESA_SHADER_FRAGMENT ||
+        nir->info.stage == MESA_SHADER_COMPUTE))
+      NIR_PASS(_, nir, pco_nir_lower_temp_arrays);
+
    /* Volcanic cannot encode Rogue's indexed shared-register moves. Split
     * push constant array accesses while the derefs still carry their bounds
     * and strides, before explicit I/O turns the index into a byte offset.
@@ -4356,6 +4362,47 @@ static bool center_fragcoord_xy(nir_builder *b, nir_intrinsic_instr *intr, UNUSE
    return true;
 }
 
+static bool has_control_barrier(nir_shader *nir)
+{
+   nir_foreach_function_impl (impl, nir) {
+      nir_foreach_block (block, impl) {
+         nir_foreach_instr (instr, block) {
+            if (instr->type == nir_instr_type_intrinsic &&
+                nir_instr_as_intrinsic(instr)->intrinsic == nir_intrinsic_barrier &&
+                nir_intrinsic_execution_scope(nir_instr_as_intrinsic(instr)) >=
+                   SCOPE_WORKGROUP)
+               return true;
+         }
+      }
+   }
+   return false;
+}
+
+static void limit_temp_arrays(pco_ctx *ctx, nir_shader *nir, pco_data *data)
+{
+   const uint16_t *wg_size = nir->info.workgroup_size;
+   unsigned max_temps = 240U;
+
+   if (nir->info.stage == MESA_SHADER_FRAGMENT) {
+      /* It isn't known yet which shaders run per sample. */
+      max_temps = PCO_VOLCANIC_MAX_PIXEL_TEMPS /
+                  MAX3(data->fs.rasterization_samples, data->volcanic.link_samples, 1U);
+   } else if (nir->info.stage == MESA_SHADER_COMPUTE) {
+      max_temps = pco_max_wg_temps(ctx, max_temps, wg_size[0] * wg_size[1] * wg_size[2],
+                                   4U, has_control_barrier(nir));
+   }
+
+   bool progress = false;
+   NIR_PASS(progress, nir, pco_nir_limit_temp_arrays, max_temps);
+   if (progress) {
+      NIR_PASS(_, nir, nir_lower_indirect_derefs_to_if_else_trees,
+               nir_var_function_temp, UINT32_MAX);
+      NIR_PASS(_, nir, nir_lower_vars_to_ssa);
+      pco_nir_opt(ctx, nir, data, true);
+      pco_diag_set_phase(PCO_COMPILE_PHASE_NIR_LOWER);
+   }
+}
+
 /**
  * \brief Lowers a NIR shader.
  *
@@ -4367,6 +4414,9 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
 {
    pco_diag_set_phase(PCO_COMPILE_PHASE_NIR_LOWER);
    bool internal = nir->info.internal;
+
+   if (!internal)
+      limit_temp_arrays(ctx, nir, data);
 
    if (nir->info.stage == MESA_SHADER_VERTEX && nir->xfb_info)
       pco_nir_link_clip_cull_vars(nir, NULL);

@@ -6183,11 +6183,11 @@ static bool pco_ra_func(pco_func *func, pco_ra_ctx *ctx)
    return true;
 }
 
-static unsigned pco_max_wg_temps(const pco_ctx *ctx,
-                                 unsigned temps,
-                                 unsigned wg_size,
-                                 unsigned vtxins,
-                                 bool has_barrier)
+unsigned pco_max_wg_temps(const pco_ctx *ctx,
+                          unsigned temps,
+                          unsigned wg_size,
+                          unsigned vtxins,
+                          bool has_barrier)
 {
    const struct pvr_device_info *dev_info = ctx->dev_info;
 
@@ -6376,7 +6376,7 @@ bool pco_ra(pco_shader *shader)
       assert(!preamble->vtxins);
    }
 
-   const unsigned reserved_temps = shader->data.volcanic.reserved_temps;
+   const unsigned reserved_temps = pco_volcanic_fixed_temps(&shader->data);
    const unsigned avail_max_temps =
       max_temps > reserved_temps ? (max_temps - reserved_temps) : 0U;
    const unsigned avail_opt_temps =

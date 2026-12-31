@@ -455,6 +455,7 @@ typedef struct _pco_data {
       unsigned temp_headroom; /**< TEMPs to leave for the encoder at sample rate. */
       unsigned link_samples; /**< Instances per pixel after linking, or 0. */
       unsigned reserved_temps; /**< Reserved TEMP[0..N-1] ABI handoff registers. */
+      unsigned array_temps; /**< TEMPs after those, for indexed arrays. */
       bool omit_ctrl_end; /**< Drain fences and fall through instead of CTRL.END. */
       bool olchk_pre_emitted; /**< Predecessor phase already emitted CTRL.OLCHK. */
       bool olchk_was_emitted; /**< Output: whether CTRL.OLCHK was emitted. */
@@ -492,6 +493,12 @@ static inline unsigned pco_volcanic_fs_max_temps(const pco_data *data)
 
    return PCO_VOLCANIC_MAX_PIXEL_TEMPS /
           MAX3(samples, data->volcanic.link_samples, 1U);
+}
+
+/* TEMPs at the bottom of the register file that RA may not allocate. */
+static inline unsigned pco_volcanic_fixed_temps(const pco_data *data)
+{
+   return data->volcanic.reserved_temps + data->volcanic.array_temps;
 }
 
 static inline unsigned pco_volcanic_compute_occ_bucket(unsigned temps)

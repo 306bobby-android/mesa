@@ -1905,6 +1905,14 @@ bool pco_nir_lower_shared_atomics_to_cs(nir_shader *shader,
                                         unsigned max_instances);
 bool pco_nir_make_images_coherent(nir_shader *shader);
 bool pco_nir_order_image_loads(nir_shader *shader);
+bool pco_nir_lower_temp_arrays(nir_shader *shader);
+bool pco_nir_limit_temp_arrays(nir_shader *shader, unsigned max_temps);
+unsigned pco_nir_temp_array_dwords(nir_shader *shader);
+unsigned pco_max_wg_temps(const pco_ctx *ctx,
+                          unsigned temps,
+                          unsigned wg_size,
+                          unsigned vtxins,
+                          bool has_barrier);
 
 bool pco_nir_opt_barrier_modes(nir_shader *shader);
 bool pco_nir_opt_dead_quads(nir_shader *shader);
@@ -1962,6 +1970,7 @@ bool pco_nir_pvi(nir_shader *shader, pco_vs_data *vs);
 bool pco_opt(pco_shader *shader);
 bool pco_volcanic_opt_s8888(pco_shader *shader);
 bool pco_volcanic_opt_reuse_consts(pco_shader *shader);
+bool pco_volcanic_opt_array_stores(pco_shader *shader);
 bool pco_volcanic_opt_cse_vecs(pco_shader *shader);
 bool pco_volcanic_wf_tail_enabled(void);
 bool pco_volcanic_direct_limm_enabled(void);

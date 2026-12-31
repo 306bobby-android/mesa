@@ -4031,6 +4031,27 @@ static pco_instr *trans_intr(trans_ctx *tctx, nir_intrinsic_instr *intr)
       instr = trans_is_null_desc(tctx, intr, dest, src[0]);
       break;
 
+   case nir_intrinsic_load_temp_array_pco:
+   case nir_intrinsic_store_temp_array_pco: {
+      const bool load = intr->intrinsic == nir_intrinsic_load_temp_array_pco;
+      const nir_src *offset = &intr->src[load ? 0 : 1];
+      unsigned base =
+         tctx->shader->data.volcanic.reserved_temps + nir_intrinsic_base(intr);
+      unsigned size = nir_intrinsic_range(intr);
+      pco_ref index = src[load ? 0 : 1];
+
+      if (nir_src_is_const(*offset)) {
+         base += nir_src_as_uint(*offset);
+         size = pco_ref_get_chans(load ? dest : src[0]);
+         index = pco_ref_null();
+      }
+
+      pco_ref array = pco_ref_hwreg_vec(base, PCO_REG_CLASS_TEMP, size);
+      instr = load ? pco_ld_temps(&tctx->b, dest, array, index)
+                   : pco_st_temps(&tctx->b, src[0], array, index);
+      break;
+   }
+
    case nir_intrinsic_load_scratch:
       instr = trans_scratch(tctx, intr, dest, src[0], src[1]);
       break;
@@ -6735,6 +6756,7 @@ pco_trans_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data, void *mem_ctx)
 
    if (data)
       memcpy(&shader->data, data, sizeof(*data));
+   shader->data.volcanic.array_temps = pco_nir_temp_array_dwords(nir);
 
    trans_ctx tctx = {
       .pco_ctx = ctx,

@@ -6350,7 +6350,7 @@ static unsigned vemit_scratch_temp_base(struct vemit_ctx *vc)
 {
    if (vc->scratch_temp_base == UINT16_MAX) {
       unsigned temps = vc->live_temps ? vc->live_temps : vc->ra_temps;
-      temps = MAX2(temps, vc->shader->data.volcanic.reserved_temps);
+      temps = MAX2(temps, pco_volcanic_fixed_temps(&vc->shader->data));
       /* A folded DMA address can refer to an offset after its last PCO
        * use. Keep these deferred reads outside the scratch region too.
        */
@@ -6390,7 +6390,7 @@ static inline void vemit_mark_vreg_busy(uint64_t busy[2],
 
 static void vemit_mark_persistent_busy(struct vemit_ctx *vc, uint64_t busy[2])
 {
-   unsigned reserved = vc->shader->data.volcanic.reserved_temps;
+   unsigned reserved = pco_volcanic_fixed_temps(&vc->shader->data);
    for (unsigned i = 0; i < MIN2(reserved, 128U); i++)
       vemit_mark_temp_busy(busy, i);
 
@@ -9387,6 +9387,33 @@ static bool vemit_ld_block(struct vemit_ctx *vc, struct pco_volcanic_dma ld,
    return true;
 }
 
+/* Forget everything that was derived from the old values of the registers. */
+static void vemit_clobber_reg(struct vemit_ctx *vc, struct pco_volcanic_reg reg,
+                              unsigned count)
+{
+   if (vc->p0_valid && vreg_overlap(reg, count, vc->p0_src, 1))
+      vc->p0_valid = false;
+   vemit_invalidate_smp_slot_reg(vc, reg, count);
+   if (reg.bank == PCO_VOLCANIC_BANK_TEMP) {
+      for (unsigned k = 0U; k < count; ++k) {
+         unsigned idx = reg.index + k;
+         if (idx < ARRAY_SIZE(vc->temp_sh_sum))
+            vc->temp_sh_sum[idx].valid = false;
+         if (idx < ARRAY_SIZE(vc->temp_u5))
+            vc->temp_u5[idx] = false;
+         vemit_invalidate_temp_copy(vc, (uint16_t)idx);
+      }
+   } else if (reg.bank == PCO_VOLCANIC_BANK_INTERNAL) {
+      for (unsigned k = 0U; k < count; ++k) {
+         unsigned idx = reg.index + k;
+         if (idx < ARRAY_SIZE(vc->int_sh))
+            vc->int_sh[idx].valid = false;
+      }
+   } else if (reg.bank == PCO_VOLCANIC_BANK_SLOT) {
+      vemit_mark_slot_clobber(vc, reg.index, count);
+   }
+}
+
 static bool vemit_local_mem(struct vemit_ctx *vc, enum pco_volcanic_cc cc,
                             pco_ref data, pco_ref addr, unsigned bits, bool load)
 {
@@ -9422,27 +9449,7 @@ static bool vemit_local_mem(struct vemit_ctx *vc, enum pco_volcanic_cc cc,
       return false;
 
    if (load) {
-      if (vc->p0_valid && vreg_overlap(reg, count, vc->p0_src, 1))
-         vc->p0_valid = false;
-      vemit_invalidate_smp_slot_reg(vc, reg, count);
-      if (reg.bank == PCO_VOLCANIC_BANK_TEMP) {
-         for (unsigned k = 0U; k < count; ++k) {
-            unsigned idx = reg.index + k;
-            if (idx < ARRAY_SIZE(vc->temp_sh_sum))
-               vc->temp_sh_sum[idx].valid = false;
-            if (idx < ARRAY_SIZE(vc->temp_u5))
-               vc->temp_u5[idx] = false;
-            vemit_invalidate_temp_copy(vc, (uint16_t)idx);
-         }
-      } else if (reg.bank == PCO_VOLCANIC_BANK_INTERNAL) {
-         for (unsigned k = 0U; k < count; ++k) {
-            unsigned idx = reg.index + k;
-            if (idx < ARRAY_SIZE(vc->int_sh))
-               vc->int_sh[idx].valid = false;
-         }
-      } else if (reg.bank == PCO_VOLCANIC_BANK_SLOT) {
-         vemit_mark_slot_clobber(vc, reg.index, count);
-      }
+      vemit_clobber_reg(vc, reg, count);
    }
 
    /* Local loads use D0 (sf=1, fence_set=1) and must never self-wait on W0
@@ -9501,6 +9508,67 @@ static bool vemit_local_mem(struct vemit_ctx *vc, enum pco_volcanic_cc cc,
       }
    } else {
       vc->active_wf_is_store = true;
+   }
+   return true;
+}
+
+static void vssbo_invalidate_temp(struct vemit_ctx *vc, uint16_t reg);
+
+/* Access to an array in temps. Without an offset, only the accessed registers
+ * are passed.
+ */
+static bool vemit_temp_array(struct vemit_ctx *vc, enum pco_volcanic_cc cc,
+                             pco_ref data, pco_ref array, pco_ref offset, bool load)
+{
+   const bool indexed = !pco_ref_is_null(offset);
+   const unsigned size = pco_ref_get_chans(array);
+   unsigned count = pco_ref_get_chans(data);
+   struct pco_volcanic_reg reg, base, offset_reg = pco_vreg(PCO_VOLCANIC_BANK_IMM, 0);
+
+   vc->elided_smp_base_instr = NULL;
+   vc->elided_shift_sh_instr = NULL;
+   if (!vmap_ref(vc, array, &base) || !vmap_ref(vc, data, &reg) ||
+       (indexed && !vemit_buffer_temp(vc, cc, offset, &offset_reg)))
+      return false;
+
+   /* Only temps can be stored directly. */
+   const bool copy = !load && reg.bank != PCO_VOLCANIC_BANK_TEMP;
+   const unsigned steps = copy ? count : 1U;
+   const uint8_t next_scratch_temp = vc->next_scratch_temp;
+   if (copy)
+      count = 1U;
+
+   vemit_clobber_reg(vc, load ? reg : base, load ? count : size);
+   for (unsigned i = 0U; !load && i < size; ++i)
+      vssbo_invalidate_temp(vc, base.index + i);
+
+   for (unsigned i = 0U; i < steps; ++i) {
+      /* The offset may be in a scratch register as well. */
+      vc->next_scratch_temp = next_scratch_temp;
+      if (copy &&
+          !vemit_buffer_temp(vc, cc, pco_ref_chans(pco_ref_offset(data, i), 1), &reg))
+         return false;
+
+      struct pco_volcanic_reg elem = base;
+      elem.index += i;
+      struct pco_volcanic_mov m = {
+         .cc = cc,
+         .sf = 4U,
+         .dst = load ? reg : elem,
+         .src = load ? elem : reg,
+         .bst_len = pco_vreg(PCO_VOLCANIC_BANK_IMM, 0),
+         .conv_fmt = pco_vreg(PCO_VOLCANIC_BANK_IMM, 0),
+         .idx_addr = pco_vreg(PCO_VOLCANIC_BANK_IMM, 0),
+         .idx_mod = pco_vreg(PCO_VOLCANIC_BANK_IMM, count),
+      };
+      if (indexed) {
+         m.mov_mode = load ? PCO_VOLCANIC_MOV_LDMOV : PCO_VOLCANIC_MOV_STMOV;
+         m.bst_len = offset_reg; /* the index */
+      }
+
+      /* Wait for, and hold up, accesses to any part of the array. */
+      if (!vemit_mov_ex(vc, m, load ? size : count, load ? count : size - i))
+         return false;
    }
    return true;
 }
@@ -14719,7 +14787,7 @@ static bool vemit_pco_instr(struct vemit_ctx *vc, pco_instr *instr)
        * Compute the offset into r0, with r1 as scratch, and latch spill_sh_base.
        */
       const pco_common_data *common = &vc->shader->data.common;
-      const unsigned spill_base = vc->shader->data.volcanic.reserved_temps;
+      const unsigned spill_base = pco_volcanic_fixed_temps(&vc->shader->data);
       if (common->spilled_temps > 0U &&
           common->spill_info.count >= 3U &&
           d0.bank == PCO_VOLCANIC_BANK_TEMP && d0.index == spill_base + 0U &&
@@ -16494,6 +16562,14 @@ imadd64_unfolded:
                            pco_ref_get_imm(instr->src[1]), true))
          return false;
       break;
+
+   case PCO_OP_LD_TEMPS:
+      if (!vemit_temp_array(vc, cc, instr->dest[0], instr->src[0], instr->src[1], true))
+         return false;
+      break;
+
+   case PCO_OP_ST_TEMPS:
+      return vemit_temp_array(vc, cc, instr->src[0], instr->src[1], instr->src[2], false);
 
    case PCO_OP_ST_LOCAL:
       return vemit_local_mem(vc, cc, instr->src[0], instr->src[1],

@@ -1061,6 +1061,7 @@ visit_intrinsic(nir_intrinsic_instr *instr, struct divergence_state *state)
    case nir_intrinsic_global_atomic_nv:
    case nir_intrinsic_global_atomic_swap_nv:
    case nir_intrinsic_global_atomic_pco:
+   case nir_intrinsic_load_temp_array_pco:
    case nir_intrinsic_atomic_counter_add:
    case nir_intrinsic_atomic_counter_min:
    case nir_intrinsic_atomic_counter_max:
@@ -1195,6 +1196,7 @@ visit_intrinsic(nir_intrinsic_instr *instr, struct divergence_state *state)
    case nir_intrinsic_smp_write_pco:
    case nir_intrinsic_dma_ld_pco:
    case nir_intrinsic_dma_st_pco:
+   case nir_intrinsic_store_temp_array_pco:
    case nir_intrinsic_load_instance_num_pco:
    case nir_intrinsic_load_savmsk_vm_pco:
       is_divergent = true;

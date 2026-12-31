@@ -3242,6 +3242,11 @@ intrinsic("enqueue_node_payloads", src_comp=[-1])
 # Returns true if it has been called for every payload.
 intrinsic("finalize_incoming_node_payload", src_comp=[-1], dest_comp=1)
 
+# Array in a fixed range of temps, BASE and RANGE are in registers.
+# load_temp_array_pco(offset), store_temp_array_pco(value, offset)
+intrinsic("load_temp_array_pco", src_comp=[1], dest_comp=0, indices=[BASE, RANGE], flags=[CAN_ELIMINATE], bit_sizes=[32])
+intrinsic("store_temp_array_pco", src_comp=[0, 1], indices=[BASE, RANGE])
+
 # load_{tex,smp}_state_pco(array element)
 # Loads the texture/sampler state words for a given descriptor.
 intrinsic("load_tex_state_pco", src_comp=[1], dest_comp=0, indices=[DESC_SET, BINDING, COMPONENT], flags=[CAN_ELIMINATE, CAN_REORDER], bit_sizes=[32])

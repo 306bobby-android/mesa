@@ -1903,6 +1903,108 @@ bool pco_volcanic_opt_reuse_consts(pco_shader *shader)
    return progress;
 }
 
+static bool can_write_fixed_temp(const pco_instr *instr)
+{
+   if (!pco_instr_has_default_exec(instr) || instr->num_dests != 1U ||
+       (pco_instr_has_rpt(instr) && pco_instr_get_rpt(instr) != 1U) ||
+       (pco_instr_has_olchk(instr) && pco_instr_get_olchk(instr)) ||
+       (pco_instr_has_end(instr) && pco_instr_get_end(instr)) ||
+       (pco_instr_has_atom(instr) && pco_instr_get_atom(instr)))
+      return false;
+
+   switch (instr->op) {
+   case PCO_OP_FADD:
+   case PCO_OP_FMUL:
+   case PCO_OP_FMAD:
+   case PCO_OP_FRCP:
+   case PCO_OP_FRSQ:
+   case PCO_OP_FSQRT:
+   case PCO_OP_IADD32:
+   case PCO_OP_IMUL32:
+   case PCO_OP_IMADD32:
+   case PCO_OP_LOGICAL:
+   case PCO_OP_SHIFT:
+   case PCO_OP_MOVI32:
+   case PCO_OP_UNPCK:
+      return true;
+   default:
+      return false;
+   }
+}
+
+/**
+ * \brief Writes results that are stored at a constant offset of an array in
+ *        temps directly to it.
+ *
+ * \param[in,out] shader PCO shader.
+ * \return True if the pass made progress.
+ */
+bool pco_volcanic_opt_array_stores(pco_shader *shader)
+{
+   bool progress = false;
+
+   pco_foreach_func_in_shader (func, shader) {
+      BITSET_WORD *used = rzalloc_array(NULL, BITSET_WORD, BITSET_WORDS(func->next_ssa));
+      BITSET_WORD *reused = rzalloc_array(used, BITSET_WORD, BITSET_WORDS(func->next_ssa));
+
+      pco_foreach_instr_in_func (instr, func) {
+         pco_foreach_instr_src_ssa (psrc, instr) {
+            if (BITSET_TEST(used, psrc->val))
+               BITSET_SET(reused, psrc->val);
+            BITSET_SET(used, psrc->val);
+         }
+         pco_foreach_phi_src_in_instr (phi_src, instr) {
+            if (pco_ref_is_ssa(phi_src->ref))
+               BITSET_SET(reused, phi_src->ref.val);
+         }
+      }
+      pco_foreach_vreg_ssa_if_in_func (pif, func) {
+         if (pco_ref_is_ssa(pif->cond))
+            BITSET_SET(reused, pif->cond.val);
+      }
+
+      pco_foreach_block_in_func (block, func) {
+         pco_foreach_instr_in_block_safe (store, block) {
+            if (store->op != PCO_OP_ST_TEMPS || !pco_ref_is_null(store->src[2]) ||
+                !pco_instr_has_default_exec(store) || !pco_ref_is_ssa(store->src[0]) ||
+                !pco_ref_is_scalar(store->src[0]) ||
+                pco_ref_has_mods_set(store->src[0]) ||
+                BITSET_TEST(reused, store->src[0].val))
+               continue;
+
+            /* Nothing may access the array in between. */
+            pco_instr *def = pco_prev_instr(store);
+            while (def && def->parent_block == block &&
+                   (def->op == PCO_OP_ST_TEMPS || def->op == PCO_OP_LD_TEMPS
+                       ? pco_ref_is_null(def->src[def->num_srcs - 1U]) &&
+                            (store->src[1].val < def->src[def->num_srcs - 2U].val ||
+                             store->src[1].val >=
+                                def->src[def->num_srcs - 2U].val +
+                                   pco_ref_get_chans(def->src[def->num_srcs - 2U]))
+                       : def->num_dests != 1U ||
+                            !(pco_ref_is_ssa(def->dest[0]) &&
+                              def->dest[0].val == store->src[0].val) &&
+                            !(pco_ref_is_temp(def->dest[0]) &&
+                              def->dest[0].val == store->src[1].val)))
+               def = pco_prev_instr(def);
+
+            if (!def || def->parent_block != block || def->num_dests != 1U ||
+                !pco_ref_is_ssa(def->dest[0]) ||
+                def->dest[0].val != store->src[0].val || !can_write_fixed_temp(def))
+               continue;
+
+            def->dest[0] = store->src[1];
+            pco_instr_delete(store);
+            progress = true;
+         }
+      }
+
+      ralloc_free(used);
+   }
+
+   return progress;
+}
+
 struct s8888_group {
    pco_instr *first;
    pco_instr *cast[4];

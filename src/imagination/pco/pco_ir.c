@@ -76,6 +76,8 @@ void pco_process_ir(pco_ctx *ctx, pco_shader *shader)
     */
    pco_diag_set_phase(PCO_COMPILE_PHASE_SCHED);
    PCO_PASS(_, shader, pco_schedule);
+   if (shader->data.volcanic.array_temps)
+      PCO_PASS(_, shader, pco_volcanic_opt_array_stores);
    pco_diag_set_phase(PCO_COMPILE_PHASE_LEGALIZE);
    PCO_PASS(_, shader, pco_pre_ra_legalize);
    pco_diag_set_phase(PCO_COMPILE_PHASE_RA);

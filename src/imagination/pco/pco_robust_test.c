@@ -480,7 +480,7 @@ static void test_volcanic_variable_pointers(pco_ctx *ctx)
          accesses++;
       }
    }
-   assert(accesses == 6);
+   assert(accesses == 7);
    assert(data.common.desc_sets[0].dynamic_access);
    pco_postprocess_nir(ctx, b.shader, &data);
    data.cs.workgroup_size[0] = 64;
@@ -491,6 +491,42 @@ static void test_volcanic_variable_pointers(pco_ctx *ctx)
    pco_encode_ir(ctx, sh);
    assert(pco_shader_encode_status(sh) == PCO_ENCODE_STATUS_OK);
    ralloc_free(b.shader);
+}
+
+static unsigned count_temp_arrays(pco_ctx *ctx, unsigned samples, bool indexed)
+{
+   nir_builder b = nir_builder_init_simple_shader(
+      MESA_SHADER_FRAGMENT, pco_ctx_nir_options(ctx), "temp_array");
+   b.shader->info.internal = false;
+
+   nir_def *pos = nir_f2u32(&b, nir_load_frag_coord(&b));
+   nir_def *x = nir_channel(&b, pos, 0);
+   nir_variable *array = nir_local_variable_create(
+      b.impl, glsl_array_type(glsl_uint_type(), 16, 0), "array");
+   for (unsigned i = 0; i < 16; i++)
+      nir_store_array_var_imm(&b, array, i, nir_iadd_imm(&b, x, i), 1);
+   nir_def *index = indexed ? nir_channel(&b, pos, 1) : nir_imm_int(&b, 3);
+   nir_def *value = nir_load_array_var(&b, array, index);
+   nir_variable *out = nir_create_variable_with_location(
+      b.shader, nir_var_shader_out, FRAG_RESULT_DATA0, glsl_vec4_type());
+   nir_store_var(&b, out, nir_replicate(&b, nir_u2f32(&b, value), 4), 0xf);
+
+   pco_data data = { 0 };
+   data.fs.rasterization_samples = samples;
+   data.fs.z_replicate = ~0u;
+   pco_preprocess_nir(ctx, b.shader, &data);
+   pco_lower_nir(ctx, b.shader, &data);
+   const unsigned dwords = pco_nir_temp_array_dwords(b.shader);
+   ralloc_free(b.shader);
+   return dwords;
+}
+
+static void test_volcanic_temp_arrays(pco_ctx *ctx)
+{
+   assert(count_temp_arrays(ctx, 1, true) == 16);
+   assert(count_temp_arrays(ctx, 1, false) == 0);
+   /* 31 temps per sample are too few to set any aside. */
+   assert(count_temp_arrays(ctx, 8, true) == 0);
 }
 
 /* Samples from the same image share what they need from its descriptor. */
@@ -1041,6 +1077,7 @@ void test_volcanic_robust_ubo(pco_ctx *ctx)
    test_volcanic_texel_and_null_guards(ctx, true);
    test_volcanic_texel_and_null_guards(ctx, false);
    test_volcanic_variable_pointers(ctx);
+   test_volcanic_temp_arrays(ctx);
    test_volcanic_shared_image_desc(ctx, false);
    test_volcanic_shared_image_desc(ctx, true);
    test_volcanic_batch_image_desc(ctx, false);
