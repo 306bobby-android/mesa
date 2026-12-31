@@ -342,7 +342,16 @@ pvr_srv_winsys_buffer_create_from_fd(struct pvr_winsys *ws,
 
    srv_bo->base.ws = ws;
    srv_bo->base.size = size_out;
-   srv_bo->base.cpu_accessible = true;
+   /* Memory the exporter allocated without CPU access can't be mapped here
+    * either, and only trying tells.
+    */
+   void *probe;
+   srv_bo->base.cpu_accessible =
+      pvr_mmap(NULL, ws->page_size, PROT_READ | PROT_WRITE, MAP_SHARED,
+               ws->render_fd, (off_t)srv_bo->pmr << ws->log2_page_size,
+               &probe) == VK_SUCCESS;
+   if (srv_bo->base.cpu_accessible)
+      pvr_munmap(probe, ws->page_size, false);
    srv_bo->base.is_imported = true;
    srv_bo->flags = srv_flags;
 
