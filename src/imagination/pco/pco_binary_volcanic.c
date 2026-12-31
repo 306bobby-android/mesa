@@ -20336,8 +20336,13 @@ bool pco_encode_volcanic_shader(pco_ctx *ctx, pco_shader *shader)
                continue;
             if (vc.brlt_depth) {
                const struct vbrlt_loop *st = &vc.brlt_stack[vc.brlt_depth - 1U];
-               if (instr == st->idx_copy_instr || instr == st->idx_inc_instr)
+               if (instr == st->idx_copy_instr || instr == st->idx_inc_instr) {
+                  if (!vemit_int_promo_sync_instr(&vc, instr)) {
+                     ok = false;
+                     break;
+                  }
                   continue;
+               }
             }
             if (instr == vc.loop_sh.back && vc.loop_sh.lost && !vloop_load_sh(&vc)) {
                ok = false;
