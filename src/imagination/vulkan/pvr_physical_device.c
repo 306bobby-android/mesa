@@ -224,6 +224,7 @@ static void pvr_physical_device_get_supported_extensions(
       .EXT_buffer_device_address = is_volcanic,
       .EXT_calibrated_timestamps = is_volcanic,
       .EXT_color_write_enable = true,
+      .EXT_conditional_rendering = is_volcanic,
       .EXT_custom_border_color = true,
       .EXT_debug_marker = true,
       .EXT_depth_clamp_zero_one = true,
@@ -686,6 +687,10 @@ static void pvr_physical_device_get_supported_features(
 
       /* VK_KHR_line_rasterization */
       .bresenhamLines = true,
+
+      /* VK_EXT_conditional_rendering */
+      .conditionalRendering = is_volcanic,
+      .inheritedConditionalRendering = is_volcanic,
 
       /* VK_IMG_relaxed_line_rasterization: allows less exact lines than ours. */
       .relaxedLineRasterization = is_volcanic,

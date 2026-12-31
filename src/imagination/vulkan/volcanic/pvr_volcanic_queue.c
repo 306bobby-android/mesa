@@ -8699,7 +8699,7 @@ static VkResult pvr_volcanic_driver_queue_submit(struct vk_queue *vk_queue,
             (sub_cmd->type != PVR_SUB_CMD_TYPE_COMPUTE &&
              sub_cmd->type != PVR_SUB_CMD_TYPE_GRAPHICS) ||
             sub_cmd->query_ops.size || sub_cmd->pre_timestamp_ops.size ||
-            sub_cmd->post_timestamp_ops.size;
+            sub_cmd->post_timestamp_ops.size || sub_cmd->has_cond;
          uint32_t da_join_reasons = sub_cmd->da_wait_reasons;
          if (unlikely(device->volcanic.draw_attr) && ordered) {
             if (sub_cmd->type == PVR_SUB_CMD_TYPE_EVENT)
@@ -8741,7 +8741,18 @@ static VkResult pvr_volcanic_driver_queue_submit(struct vk_queue *vk_queue,
              * on the GPU ahead of Pass 2 via the CDM fence, so resubmitting a
              * recorded tessellation CB needs no host queue drain or CPU memcpy.
              */
-            const bool non_empty = !pvr_csb_is_empty(&sub_cmd->control_stream);
+            bool cond_pass = true;
+            if (unlikely(sub_cmd->has_cond)) {
+               result = wait_idle_for_3d_copy(queue, &ext_wait_pending,
+                                              &imp_wait_pending, &imp_sync);
+               if (result == VK_SUCCESS)
+                  result = pvr_volcanic_read_cond(device, queue, &sub_cmd->cond,
+                                                  &any_work_accepted, &cond_pass);
+               if (result != VK_SUCCESS)
+                  goto out;
+            }
+            const bool non_empty =
+               cond_pass && !pvr_csb_is_empty(&sub_cmd->control_stream);
             if (unlikely(sub_cmd->wait_idle_before)) {
                result = wait_idle_for_3d_copy(queue, &ext_wait_pending,
                                               &imp_wait_pending, &imp_sync);
@@ -8749,7 +8760,8 @@ static VkResult pvr_volcanic_driver_queue_submit(struct vk_queue *vk_queue,
                   goto out;
             }
             result =
-               pvr_volcanic_sub_cmd_can_overlap_gfx(sub_cmd)
+               !cond_pass ? VK_SUCCESS
+               : pvr_volcanic_sub_cmd_can_overlap_gfx(sub_cmd)
                   ? pvr_volcanic_submit_app_compute_sub_cmd(device, queue, sub_cmd)
                   : pvr_volcanic_submit_compute_sub_cmd(device, queue, sub_cmd);
             if (result == VK_SUCCESS) {

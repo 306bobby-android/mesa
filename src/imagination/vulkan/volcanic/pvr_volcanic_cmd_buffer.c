@@ -1454,6 +1454,7 @@ static void pvr_volcanic_cmd_buffer_reset_state_ex(
    pvr_volcanic_push_set_reset(cmd_buffer, &cmd_buffer->push_set_compute, release_resources);
    pvr_volcanic_free_push_set_snapshots(cmd_buffer);
    memset(&cmd_buffer->xfb, 0, sizeof(cmd_buffer->xfb));
+   memset(&cmd_buffer->cond, 0, sizeof(cmd_buffer->cond));
    if (release_resources || (dirty & PVR_VOLCANIC_RESET_XFB_QUERY))
       memset(&cmd_buffer->xfb_query, 0, sizeof(cmd_buffer->xfb_query));
    util_dynarray_fini(&cmd_buffer->xfb_counter_writes);
@@ -4221,6 +4222,7 @@ ds_barrier_aspects_written(const struct pvr_volcanic_cmd_buffer *cmd,
     VK_ACCESS_2_INDEX_READ_BIT | \
     VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT | \
     VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | \
+    VK_ACCESS_2_CONDITIONAL_RENDERING_READ_BIT_EXT | \
     VK_ACCESS_2_MEMORY_READ_BIT)
 
 #define PVR_VOLCANIC_STORAGE_OR_MEMORY_WRITE_ACCESS \
@@ -4292,11 +4294,12 @@ render_pass_barrier_may_split(const VkDependencyInfo *info)
       dst |= info->pImageMemoryBarriers[i].dstStageMask;
 
    /* Indirect draws expanded on the CPU read their arguments before the render
-    * they are in starts.
+    * they are in starts, and conditions are always read there.
     */
    return vk_expand_dst_stage_flags2(dst) &
           (VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
-           VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT);
+           VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT |
+           VK_PIPELINE_STAGE_2_CONDITIONAL_RENDERING_BIT_EXT);
 }
 
 static bool
@@ -6818,6 +6821,25 @@ static void pvr_volcanic_emit_compute_dispatch(
                               use_gfx_sets, gs_params_va, PVR_DEV_ADDR(0));
 }
 
+/* A conditional dispatch gets a job of its own, which is left out at submit
+ * when the condition fails.
+ */
+static bool begin_cond_dispatch(struct pvr_volcanic_cmd_buffer *cmd)
+{
+   if (likely(!cmd->cond.buffer) || cmd->in_internal_xfer)
+      return false;
+   pvr_volcanic_cmd_buffer_end_sub_cmd(cmd);
+   return true;
+}
+
+static void end_cond_dispatch(struct pvr_volcanic_cmd_buffer *cmd,
+                              struct pvr_volcanic_sub_cmd *sub)
+{
+   sub->has_cond = true;
+   sub->cond = cmd->cond;
+   pvr_volcanic_cmd_buffer_end_sub_cmd(cmd);
+}
+
 void PVR_PER_ARCH(CmdDispatchBase)(VkCommandBuffer commandBuffer,
                                    uint32_t baseGroupX,
                                    uint32_t baseGroupY,
@@ -6839,6 +6861,8 @@ void PVR_PER_ARCH(CmdDispatchBase)(VkCommandBuffer commandBuffer,
       return;
 
    pvr_volcanic_fbcdc_storage_dispatch(cmd_buffer);
+
+   const bool cond = begin_cond_dispatch(cmd_buffer);
 
    /* Join a job with a pending copy release if this only uses buffers. */
    sub_cmd = cmd_buffer->current_sub_cmd;
@@ -6911,6 +6935,8 @@ void PVR_PER_ARCH(CmdDispatchBase)(VkCommandBuffer commandBuffer,
                                       cmd_buffer->compute_pipeline,
                                       groupCountX, groupCountY, groupCountZ,
                                       false, 0ULL);
+   if (cond)
+      end_cond_dispatch(cmd_buffer, sub_cmd);
 }
 
 void PVR_PER_ARCH(CmdDispatchIndirect)(VkCommandBuffer commandBuffer,
@@ -6922,6 +6948,8 @@ void PVR_PER_ARCH(CmdDispatchIndirect)(VkCommandBuffer commandBuffer,
 
    pvr_volcanic_flush_deferred_render(cmd);
    pvr_volcanic_fbcdc_storage_dispatch(cmd);
+
+   const bool cond = begin_cond_dispatch(cmd);
 
    /* CDM can fetch arguments before a USC/PDS fence takes effect. Make a
     * producer barrier a job boundary before fetching the indirect grid.
@@ -6937,6 +6965,8 @@ void PVR_PER_ARCH(CmdDispatchIndirect)(VkCommandBuffer commandBuffer,
       sub->has_indirect_dispatch = true;
       pvr_volcanic_emit_dispatch(cmd, sub, cmd->compute_pipeline, 1, 1, 1,
                                  false, 0, PVR_DEV_ADDR_OFFSET(args->dev_addr, offset));
+      if (cond)
+         end_cond_dispatch(cmd, sub);
    }
 }
 
@@ -20288,6 +20318,8 @@ enum pvr_volcanic_draw_op {
    PVR_VOLCANIC_DRAW_BYTE_COUNT,
    PVR_VOLCANIC_DRAW_TESS,
    PVR_VOLCANIC_DRAW_TESS_INDIRECT,
+   /* Recorded packets that are left out when the condition fails. */
+   PVR_VOLCANIC_COND_PACKETS,
    PVR_VOLCANIC_XFB_BEGIN,
    PVR_VOLCANIC_XFB_END,
    PVR_VOLCANIC_XFB_QUERY_BEGIN,
@@ -20335,6 +20367,9 @@ struct pvr_volcanic_indirect_draw {
    uint32_t first;
    uint32_t counter_offset;
    int32_t vertex_offset;
+   struct pvr_volcanic_cond cond;
+   /* The arguments of an indirect draw are in this struct, not in a buffer. */
+   bool inline_args;
    bool indexed;
    bool has_count_buffer;
    bool xfb_active;
@@ -20573,7 +20608,8 @@ prepare_draw_op(struct pvr_volcanic_cmd_buffer *cmd, enum pvr_volcanic_draw_op o
    if (sub && sub->has_xfb_writes &&
        (op == PVR_VOLCANIC_DRAW_INDIRECT ||
         op == PVR_VOLCANIC_DRAW_TESS_INDIRECT ||
-        op == PVR_VOLCANIC_DRAW_BYTE_COUNT)) {
+        op == PVR_VOLCANIC_DRAW_BYTE_COUNT ||
+        (cmd->cond.buffer && !cmd->xfb.active))) {
       if (pvr_volcanic_cmd_buffer_end_sub_cmd(cmd) != VK_SUCCESS)
          return NULL;
    }
@@ -20623,6 +20659,18 @@ record_view_op(struct pvr_volcanic_cmd_buffer *cmd,
    if (sub->vis_test_base.addr)
       sub->last_ppp_valid = false;
    memcpy(draw->bindings, cmd->xfb.buffers, sizeof(draw->bindings));
+   switch (op) {
+   case PVR_VOLCANIC_DRAW_DIRECT:
+   case PVR_VOLCANIC_DRAW_INDIRECT:
+   case PVR_VOLCANIC_DRAW_BYTE_COUNT:
+   case PVR_VOLCANIC_DRAW_TESS_INDIRECT:
+   case PVR_VOLCANIC_COND_PACKETS:
+      draw->cond = cmd->cond;
+      sub->has_cond |= cmd->cond.buffer != NULL;
+      break;
+   default:
+      break;
+   }
    return draw;
 }
 
@@ -22640,6 +22688,27 @@ pvr_volcanic_try_record_direct_gs_hw_indirect(struct pvr_volcanic_cmd_buffer *cm
    return true;
 }
 
+static bool begin_cond_packets(struct pvr_volcanic_cmd_buffer *cmd,
+                               struct pvr_volcanic_sub_cmd *subs)
+{
+   for (struct pvr_volcanic_sub_cmd *sub = subs; sub; sub = sub->next_view) {
+      if (!record_view_op(cmd, sub, PVR_VOLCANIC_COND_PACKETS))
+         return false;
+   }
+   return subs != NULL;
+}
+
+static void end_cond_packets(struct pvr_volcanic_sub_cmd *subs)
+{
+   for (struct pvr_volcanic_sub_cmd *sub = subs; sub; sub = sub->next_view) {
+      struct pvr_volcanic_indirect_draw *draw =
+         util_dynarray_top_ptr(&sub->indirect_draws, struct pvr_volcanic_indirect_draw);
+      assert(draw->op == PVR_VOLCANIC_COND_PACKETS);
+      draw->spec_end_offset = sub->control_stream.deferred_cs_mem.size;
+      invalidate_draw_packets(sub);
+   }
+}
+
 static void record_direct_draw(struct pvr_volcanic_cmd_buffer *cmd, bool indexed,
                                uint32_t count, uint32_t instances, uint32_t first,
                                int32_t vertex_offset, uint32_t first_instance)
@@ -22647,15 +22716,19 @@ static void record_direct_draw(struct pvr_volcanic_cmd_buffer *cmd, bool indexed
    if (!pvr_volcanic_link_vertex_input(cmd))
       return;
    pvr_volcanic_fbcdc_storage_draw(cmd);
-   if (cmd->draw.gfx_pipeline && cmd->draw.gfx_pipeline->graphics.is_tess) {
+   const bool cond = cmd->cond.buffer != NULL;
+   const bool is_tess = cmd->draw.gfx_pipeline && cmd->draw.gfx_pipeline->graphics.is_tess;
+   if (is_tess && !cond) {
       pvr_volcanic_record_tess_draw(cmd, indexed, count, instances, first,
                                     vertex_offset, first_instance);
       return;
    }
-   if (!cmd->xfb.active &&
+   if (!cmd->xfb.active && !is_tess && !(cond && pgq_active(cmd)) &&
        !(cmd->draw.gfx_pipeline && cmd->draw.gfx_pipeline->graphics.has_gs) &&
        !(pgq_active(cmd) && cmd->draw.gfx_pipeline && indexed && draw_primitive_restart(cmd))) {
-      if (!ensure_draw_sub_cmd(cmd))
+      struct pvr_volcanic_sub_cmd *subs =
+         cond ? prepare_draw_op(cmd, PVR_VOLCANIC_COND_PACKETS) : ensure_draw_sub_cmd(cmd);
+      if (!subs || (cond && !begin_cond_packets(cmd, subs)))
          return;
       if (pgq_active(cmd) && cmd->draw.gfx_pipeline) {
          uint64_t prims = (uint64_t)pvr_volcanic_gs_prim_count(draw_topology(cmd), count) *
@@ -22664,18 +22737,25 @@ static void record_direct_draw(struct pvr_volcanic_cmd_buffer *cmd, bool indexed
             cmd->pgq_prims += prims;
       }
       pvr_volcanic_draw(cmd, indexed, count, instances, first, vertex_offset, first_instance, 0);
+      if (cond)
+         end_cond_packets(subs);
       return;
    }
-   if (!cmd->xfb.active &&
+   /* The pre-passes of tessellation and geometry shaders can write memory, so
+    * conditional draws only run them at submit.
+    */
+   if (!cmd->xfb.active && !cond &&
        pvr_volcanic_try_record_direct_gs_hw_indirect(cmd, indexed, count, instances,
                                                      first, vertex_offset, first_instance))
       return;
-   for (struct pvr_volcanic_sub_cmd *sub = prepare_draw_op(cmd, PVR_VOLCANIC_DRAW_DIRECT); sub;
+   const enum pvr_volcanic_draw_op op =
+      is_tess ? PVR_VOLCANIC_DRAW_TESS_INDIRECT : PVR_VOLCANIC_DRAW_DIRECT;
+   for (struct pvr_volcanic_sub_cmd *sub = prepare_draw_op(cmd, op); sub;
         sub = sub->next_view) {
-      struct pvr_volcanic_indirect_draw *draw =
-         record_view_op(cmd, sub, PVR_VOLCANIC_DRAW_DIRECT);
+      struct pvr_volcanic_indirect_draw *draw = record_view_op(cmd, sub, op);
       if (!draw)
          return;
+      draw->inline_args = is_tess;
       const struct pvr_volcanic_pipeline *pipe = cmd->draw.gfx_pipeline;
       pvr_volcanic_sub_cmd_check_draw_geom_hazard(cmd, sub, pipe, cmd->xfb.active);
       if (pipe && (pipe->graphics.fs_writes_memory || pipe->graphics.vs_writes_memory))
@@ -22695,6 +22775,55 @@ void PVR_PER_ARCH(CmdDraw)(VkCommandBuffer commandBuffer, uint32_t vertexCount,
 {
    VK_FROM_HANDLE(pvr_volcanic_cmd_buffer, cmd, commandBuffer);
    record_direct_draw(cmd, false, vertexCount, instanceCount, firstVertex, 0, firstInstance);
+}
+
+/* Conditions only apply to the application's own draws. */
+void pvr_volcanic_internal_draw(VkCommandBuffer commandBuffer, uint32_t vertex_count)
+{
+   VK_FROM_HANDLE(pvr_volcanic_cmd_buffer, cmd, commandBuffer);
+   const struct pvr_volcanic_cond saved = cmd->cond;
+   cmd->cond.buffer = NULL;
+   record_direct_draw(cmd, false, vertex_count, 1U, 0U, 0, 0U);
+   cmd->cond = saved;
+}
+
+void PVR_PER_ARCH(CmdBeginConditionalRenderingEXT)(
+   VkCommandBuffer commandBuffer,
+   const VkConditionalRenderingBeginInfoEXT *pConditionalRenderingBegin)
+{
+   VK_FROM_HANDLE(pvr_volcanic_cmd_buffer, cmd, commandBuffer);
+   cmd->cond = (struct pvr_volcanic_cond){
+      .buffer = pvr_buffer_from_handle(pConditionalRenderingBegin->buffer),
+      .offset = pConditionalRenderingBegin->offset,
+      .id = ++cmd->last_cond_id,
+      .inverted = pConditionalRenderingBegin->flags &
+                  VK_CONDITIONAL_RENDERING_INVERTED_BIT_EXT,
+   };
+}
+
+void PVR_PER_ARCH(CmdEndConditionalRenderingEXT)(VkCommandBuffer commandBuffer)
+{
+   VK_FROM_HANDLE(pvr_volcanic_cmd_buffer, cmd, commandBuffer);
+   cmd->cond.buffer = NULL;
+}
+
+VkResult pvr_volcanic_read_cond(struct pvr_device *device, struct pvr_queue *queue,
+                                const struct pvr_volcanic_cond *cond,
+                                bool *accepted_out, bool *pass_out)
+{
+   const struct pvr_winsys_vma *vma = cond->buffer->vma;
+   if (!vma || !vma->bo)
+      return VK_ERROR_MEMORY_MAP_FAILED;
+   struct pvr_volcanic_bo_cpu_view view = { 0 };
+   uint32_t value;
+   VkResult result = pvr_volcanic_bo_cpu_view_map(
+      device, queue, vma->bo, cond->buffer->dev_addr.addr + cond->offset,
+      vma->bo_offset + cond->offset, sizeof(value), false, false, &view);
+   if (result != VK_SUCCESS)
+      return result;
+   memcpy(&value, view.data, sizeof(value));
+   *pass_out = (value != 0U) != cond->inverted;
+   return pvr_volcanic_bo_cpu_view_unmap(device, queue, &view, accepted_out);
 }
 
 void PVR_PER_ARCH(CmdDrawIndexed)(VkCommandBuffer commandBuffer, uint32_t indexCount,
@@ -22727,6 +22856,8 @@ static bool try_append_indirect(struct pvr_volcanic_cmd_buffer *cmd,
    struct pvr_volcanic_indirect_draw *prev =
       util_dynarray_top_ptr(&sub->indirect_draws, struct pvr_volcanic_indirect_draw);
    if (prev->op != PVR_VOLCANIC_DRAW_INDIRECT || prev->has_count_buffer ||
+       prev->cond.buffer != cmd->cond.buffer ||
+       (cmd->cond.buffer && prev->cond.id != cmd->cond.id) ||
        prev->buffer != buffer || prev->indexed != indexed || prev->count == UINT32_MAX ||
        prev->stream_offset != sub->control_stream.deferred_cs_mem.size ||
        offset <= prev->offset)
@@ -23069,13 +23200,15 @@ static void pvr_volcanic_record_indirect(VkCommandBuffer commandBuffer,
    pvr_volcanic_fbcdc_storage_draw(cmd);
    enum pvr_diag_ind_reason rsn = PVR_DIAG_IND_OTHER;
    enum pvr_diag_ind_reason *rsn_ptr = PVR_DIAG_ENABLED() ? &rsn : NULL;
-   if (pvr_volcanic_try_hw_non_indexed_indirect(
+   if (!cmd->cond.buffer &&
+       pvr_volcanic_try_hw_non_indexed_indirect(
           cmd, pvr_buffer_from_handle(buffer), offset,
           pvr_buffer_from_handle(countBuffer), countOffset,
           count, stride, has_count_buffer, indexed,
           !indexed ? rsn_ptr : NULL))
       return;
-   if (pvr_volcanic_try_hw_indexed_indirect(
+   if (!cmd->cond.buffer &&
+       pvr_volcanic_try_hw_indexed_indirect(
           cmd, pvr_buffer_from_handle(buffer), offset,
           pvr_buffer_from_handle(countBuffer), countOffset,
           count, stride, has_count_buffer, indexed,
@@ -24247,11 +24380,13 @@ static VkResult pvr_volcanic_expand_draw_inner(struct pvr_volcanic_cmd_buffer *w
          draw->tess_ibo_va, draw->tess_vbo_va,
          draw->tess_patch_count, draw->tess_chunk_vtx_limit,
          draw->tess_chunk_idx_limit);
+   case PVR_VOLCANIC_COND_PACKETS:
+      return VK_SUCCESS;
    case PVR_VOLCANIC_DRAW_TESS_INDIRECT:
    case PVR_VOLCANIC_DRAW_INDIRECT:
       break;
    }
-   uint32_t draw_count = draw->count;
+   uint32_t draw_count = draw->inline_args ? 1U : draw->count;
    if (draw->has_count_buffer) {
       uint32_t hw_count = 0U;
       VkResult cnt_res = read_xfb_counter(work,
@@ -24267,8 +24402,22 @@ static VkResult pvr_volcanic_expand_draw_inner(struct pvr_volcanic_cmd_buffer *w
                                      : sizeof(VkDrawIndirectCommand);
    void *data;
    struct pvr_volcanic_bo_cpu_view draw_view = { 0 };
-   VkResult result = map_draw_buffer(work, draw->buffer, draw->offset,
-      (uint64_t)(draw_count - 1) * draw->stride + size, false, &draw_view, &data);
+   VkResult result = VK_SUCCESS;
+   VkDrawIndexedIndirectCommand inline_indexed;
+   VkDrawIndirectCommand inline_cmd;
+   if (draw->inline_args) {
+      inline_indexed = (VkDrawIndexedIndirectCommand){
+         draw->count, draw->instance_count, draw->first, draw->vertex_offset,
+         draw->first_instance,
+      };
+      inline_cmd = (VkDrawIndirectCommand){
+         draw->count, draw->instance_count, draw->first, draw->first_instance,
+      };
+      data = draw->indexed ? (void *)&inline_indexed : (void *)&inline_cmd;
+   } else {
+      result = map_draw_buffer(work, draw->buffer, draw->offset,
+         (uint64_t)(draw_count - 1) * draw->stride + size, false, &draw_view, &data);
+   }
    if (result != VK_SUCCESS)
       return result;
    for (uint32_t i = 0; i < draw_count && work->status == VK_SUCCESS; ++i) {
@@ -24387,7 +24536,8 @@ static VkResult pvr_volcanic_expand_draw_inner(struct pvr_volcanic_cmd_buffer *w
                                            gs_batch, draw);
       }
    }
-   result = unmap_draw_buffer(work, &draw_view);
+   if (!draw->inline_args)
+      result = unmap_draw_buffer(work, &draw_view);
    return work->status != VK_SUCCESS ? work->status : result;
 }
 
@@ -24405,6 +24555,26 @@ static VkResult pvr_volcanic_expand_draw(struct pvr_volcanic_cmd_buffer *work,
    if (area_changed && work->current_sub_cmd)
       invalidate_draw_packets(work->current_sub_cmd);
    return res;
+}
+
+static VkResult draw_cond_passes(struct pvr_volcanic_cmd_buffer *work,
+                                 const struct pvr_volcanic_indirect_draw *draw,
+                                 bool *pass_out)
+{
+   *pass_out = true;
+   if (likely(!draw->cond.buffer))
+      return VK_SUCCESS;
+   /* Reading memory without a CPU mapping takes a GPU copy. */
+   if (work->cond_read_id != draw->cond.id) {
+      VkResult result = pvr_volcanic_read_cond(work->device, work->expand_queue,
+                                               &draw->cond, &work->expand_accepted,
+                                               &work->cond_read_pass);
+      if (result != VK_SUCCESS)
+         return result;
+      work->cond_read_id = draw->cond.id;
+   }
+   *pass_out = work->cond_read_pass;
+   return VK_SUCCESS;
 }
 
 static VkResult pvr_volcanic_copy_draw_packets(struct pvr_csb *csb,
@@ -24426,6 +24596,9 @@ pvr_volcanic_sub_cmd_needs_cpu_arg_wait(
 {
    if (!sub_cmd || sub_cmd->indirect_draws.size == 0U)
       return false;
+
+   if (sub_cmd->has_cond)
+      return true;
 
    util_dynarray_foreach (&sub_cmd->indirect_draws,
                           const struct pvr_volcanic_indirect_draw,
@@ -24450,6 +24623,7 @@ pvr_volcanic_sub_cmd_needs_cpu_arg_wait(
          if (draw->tess_draw_cmd_map || draw->xfb_active)
             return true;
          break;
+      case PVR_VOLCANIC_COND_PACKETS:
       case PVR_VOLCANIC_XFB_QUERY_BEGIN:
       case PVR_VOLCANIC_XFB_QUERY_END:
          break;
@@ -24463,7 +24637,7 @@ bool
 pvr_volcanic_sub_cmd_only_needs_tess_cdm_draws(
    const struct pvr_volcanic_sub_cmd *sub_cmd)
 {
-   if (!sub_cmd || sub_cmd->indirect_draws.size == 0U)
+   if (!sub_cmd || sub_cmd->indirect_draws.size == 0U || sub_cmd->has_cond)
       return false;
 
    bool has_tess_wait = false;
@@ -24492,6 +24666,7 @@ pvr_volcanic_sub_cmd_only_needs_tess_cdm_draws(
          if (draw->tess_draw_cmd_map)
             has_tess_wait = true;
          break;
+      case PVR_VOLCANIC_COND_PACKETS:
       case PVR_VOLCANIC_XFB_QUERY_BEGIN:
       case PVR_VOLCANIC_XFB_QUERY_END:
          break;
@@ -24942,10 +25117,15 @@ VkResult pvr_volcanic_expand_indirect_draws(
          goto out;
       if (sub->vis_test_base.addr)
          sub->last_ppp_valid = false;
-      result = pvr_volcanic_expand_draw(work, draw, &gs_batch);
+      bool pass;
+      result = draw_cond_passes(work, draw, &pass);
+      if (result == VK_SUCCESS && pass)
+         result = pvr_volcanic_expand_draw(work, draw, &gs_batch);
       if (result != VK_SUCCESS)
          goto out;
-      cursor = draw->spec_hw_ind ? draw->spec_end_offset : draw->stream_offset;
+      const bool skip_packets =
+         draw->op == PVR_VOLCANIC_COND_PACKETS ? !pass : draw->spec_hw_ind;
+      cursor = skip_packets ? draw->spec_end_offset : draw->stream_offset;
    }
    result = pvr_volcanic_gs_batch_flush(work, &gs_batch);
    if (result != VK_SUCCESS)
@@ -25465,9 +25645,18 @@ void PVR_PER_ARCH(CmdClearAttachments)(VkCommandBuffer commandBuffer,
    VK_FROM_HANDLE(pvr_volcanic_cmd_buffer, cmd, commandBuffer);
    if (!attachmentCount || !pAttachments || !rectCount || !pRects)
       return;
-   for (struct pvr_volcanic_sub_cmd *sub = ensure_graphics_sub_cmd(cmd); sub;
-        sub = sub->next_view)
+   const bool cond = cmd->cond.buffer != NULL;
+   if (cond && !cmd->xfb.active && cmd->current_sub_cmd &&
+       cmd->current_sub_cmd->has_xfb_writes &&
+       pvr_volcanic_cmd_buffer_end_sub_cmd(cmd) != VK_SUCCESS)
+      return;
+   struct pvr_volcanic_sub_cmd *subs = ensure_graphics_sub_cmd(cmd);
+   if (cond && !begin_cond_packets(cmd, subs))
+      return;
+   for (struct pvr_volcanic_sub_cmd *sub = subs; sub; sub = sub->next_view)
       clear_view(cmd, sub, attachmentCount, pAttachments, rectCount, pRects, false);
+   if (cond)
+      end_cond_packets(subs);
 }
 
 static struct pvr_volcanic_query_op *

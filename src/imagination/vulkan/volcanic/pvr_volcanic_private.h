@@ -862,6 +862,7 @@ enum pvr_volcanic_cdm_bisect_mode {
 
 #define PVR_VOLCANIC_ALL_GRAPHICS_STAGES                  \
    (VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT |               \
+    VK_PIPELINE_STAGE_2_CONDITIONAL_RENDERING_BIT_EXT |   \
     VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT |                \
     VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT |                 \
     VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT |      \
@@ -1441,6 +1442,14 @@ enum pvr_volcanic_spec_load_mode {
    PVR_VOLCANIC_SPEC_LOAD_BLOCKED,
 };
 
+/* Active conditional rendering, without a buffer if there is none. */
+struct pvr_volcanic_cond {
+   struct pvr_buffer *buffer;
+   VkDeviceSize offset;
+   uint32_t id;
+   bool inverted;
+};
+
 struct pvr_volcanic_sub_cmd {
    struct list_head link;
    enum pvr_sub_cmd_type type;
@@ -1502,6 +1511,9 @@ struct pvr_volcanic_sub_cmd {
    bool has_mem_write;
    bool has_mid_rp_barrier;
    bool serial_indirect;
+   /* Has draws or a dispatch that depend on a condition read at submit. */
+   bool has_cond;
+   struct pvr_volcanic_cond cond;
    bool spec_tess_hw_ind;
    bool spec_tess_pass_abort_guarded;
    uint8_t spec_load_replay_mode;
@@ -2355,6 +2367,11 @@ struct pvr_volcanic_cmd_buffer {
       bool active;
       uint32_t shared[PVR_VOLCANIC_XFB_SH_COUNT];
    } xfb;
+   struct pvr_volcanic_cond cond;
+   uint32_t last_cond_id;
+   /* Condition that was read last while expanding draws. */
+   uint32_t cond_read_id;
+   bool cond_read_pass;
    struct pvr_volcanic_xfb_query_state xfb_query;
    /* Draws counted while recording, for the active primitives generated query. */
    uint64_t pgq_prims;
@@ -2776,6 +2793,13 @@ VkResult pvr_volcanic_bo_cpu_view_unmap(struct pvr_device *device,
 
 struct pvr_volcanic_tess_draw_cmd;
 
+void pvr_volcanic_internal_draw(VkCommandBuffer commandBuffer,
+                                uint32_t vertex_count);
+VkResult pvr_volcanic_read_cond(struct pvr_device *device,
+                                struct pvr_queue *queue,
+                                const struct pvr_volcanic_cond *cond,
+                                bool *accepted_out,
+                                bool *pass_out);
 bool pvr_volcanic_sub_cmd_needs_cpu_arg_wait(
    const struct pvr_volcanic_sub_cmd *sub_cmd);
 bool pvr_volcanic_sub_cmd_only_needs_tess_cdm_draws(

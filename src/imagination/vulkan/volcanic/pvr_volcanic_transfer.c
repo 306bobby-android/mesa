@@ -3497,14 +3497,14 @@ bool pvr_volcanic_try_gpu_blit_2d(struct pvr_volcanic_cmd_buffer *cmd_buffer,
                .pValues = &bit,
             };
             PVR_PER_ARCH(CmdPushConstants2KHR)(cb_h, &bit_pc);
-            PVR_PER_ARCH(CmdDraw)(cb_h, 4U, 1U, 0U, 0U);
+            pvr_volcanic_internal_draw(cb_h, 4U);
          }
          pvr_volcanic_cmd_end_rendering_now(cmd_buffer);
          goto destroy_views;
       }
 
       cmd_buffer->draw.gfx_desc_sets[0] = &tmp_set;
-      PVR_PER_ARCH(CmdDraw)(cb_h, triangle ? 3U : 4U, 1U, 0U, 0U);
+      pvr_volcanic_internal_draw(cb_h, triangle ? 3U : 4U);
       pvr_volcanic_cmd_end_rendering_now(cmd_buffer);
 
 destroy_views:
@@ -5355,7 +5355,7 @@ static bool render_copy_draw(struct pvr_volcanic_cmd_buffer *cmd_buffer,
    };
    vk_common_CmdSetScissor(cb_h, 0U, 1U, &scissor);
    PVR_PER_ARCH(CmdPushConstants2KHR)(cb_h, &pci);
-   PVR_PER_ARCH(CmdDraw)(cb_h, 4U, 1U, 0U, 0U);
+   pvr_volcanic_internal_draw(cb_h, 4U);
 
    PVR_PER_ARCH(DestroyImageView)(pvr_device_to_handle(device), view, NULL);
    return true;
@@ -8304,7 +8304,7 @@ uint32_t pvr_volcanic_try_gpu_fbcdc_b2i(
                .pValues = &pc,
             };
             PVR_PER_ARCH(CmdPushConstants2KHR)(cb_h, &clear_pci);
-            PVR_PER_ARCH(CmdDraw)(cb_h, 4U, 1U, 0U, 0U);
+            pvr_volcanic_internal_draw(cb_h, 4U);
          }
          vk_common_CmdSetStencilReference(cb_h, VK_STENCIL_FACE_FRONT_AND_BACK, 0xffU);
          for (uint32_t bit = 1U; bit <= 0x80U; bit <<= 1) {
@@ -8319,7 +8319,7 @@ uint32_t pvr_volcanic_try_gpu_fbcdc_b2i(
                .pValues = &pc,
             };
             PVR_PER_ARCH(CmdPushConstants2KHR)(cb_h, &pci);
-            PVR_PER_ARCH(CmdDraw)(cb_h, 4U, 1U, 0U, 0U);
+            pvr_volcanic_internal_draw(cb_h, 4U);
          }
       } else {
          const VkPushConstantsInfoKHR pci = {
@@ -8331,7 +8331,7 @@ uint32_t pvr_volcanic_try_gpu_fbcdc_b2i(
             .pValues = &pc,
          };
          PVR_PER_ARCH(CmdPushConstants2KHR)(cb_h, &pci);
-         PVR_PER_ARCH(CmdDraw)(cb_h, 4U, 1U, 0U, 0U);
+         pvr_volcanic_internal_draw(cb_h, 4U);
       }
       pvr_volcanic_cmd_end_rendering_now(cmd_buffer);
       PVR_PER_ARCH(DestroyImageView)(dev_h, dst_iv, NULL);
@@ -8944,7 +8944,7 @@ bool pvr_volcanic_emit_fbcdc_i2i_color_in_pass(
    vk_common_CmdSetScissor(cb_h, 0U, 1U, &scissor);
    cmd_buffer->draw.gfx_desc_sets[0] = &tmp_set;
    PVR_PER_ARCH(CmdPushConstants2KHR)(cb_h, &pci);
-   PVR_PER_ARCH(CmdDraw)(cb_h, 4U, 1U, 0U, 0U);
+   pvr_volcanic_internal_draw(cb_h, 4U);
 
    PVR_PER_ARCH(DestroyImageView)(dev_h, src_iv, NULL);
 
@@ -9248,7 +9248,7 @@ bool pvr_volcanic_try_gpu_fbcdc_i2i(
                .pValues = &pc,
             };
             PVR_PER_ARCH(CmdPushConstants2KHR)(cb_h, &clear_pci);
-            PVR_PER_ARCH(CmdDraw)(cb_h, 4U, 1U, 0U, 0U);
+            pvr_volcanic_internal_draw(cb_h, 4U);
          }
          vk_common_CmdSetStencilReference(cb_h, VK_STENCIL_FACE_FRONT_AND_BACK, 0xffU);
          for (uint32_t bit = 1U; bit <= 0x80U; bit <<= 1) {
@@ -9263,7 +9263,7 @@ bool pvr_volcanic_try_gpu_fbcdc_i2i(
                .pValues = &pc,
             };
             PVR_PER_ARCH(CmdPushConstants2KHR)(cb_h, &pci);
-            PVR_PER_ARCH(CmdDraw)(cb_h, 4U, 1U, 0U, 0U);
+            pvr_volcanic_internal_draw(cb_h, 4U);
          }
       } else {
          const VkPushConstantsInfoKHR pci = {
@@ -9275,7 +9275,7 @@ bool pvr_volcanic_try_gpu_fbcdc_i2i(
             .pValues = &pc,
          };
          PVR_PER_ARCH(CmdPushConstants2KHR)(cb_h, &pci);
-         PVR_PER_ARCH(CmdDraw)(cb_h, 4U, 1U, 0U, 0U);
+         pvr_volcanic_internal_draw(cb_h, 4U);
       }
       pvr_volcanic_cmd_end_rendering_now(cmd_buffer);
 
