@@ -13279,7 +13279,7 @@ static void check_spill_layout(pco_shader *shader, const char *name)
    test_check(instance_added, name);
 }
 
-/* Spill reloads use the cache, and that needs write-through spill stores. */
+/* Spill slots stay in the cache. */
 static void check_spill_cache_modes(pco_shader *shader, const char *name)
 {
    const uint32_t *words = pco_shader_binary_data(shader);
@@ -13301,7 +13301,7 @@ static void check_spill_cache_modes(pco_shader *shader, const char *name)
          test_check(!dma.cache_bypass && !dma.cache_coherent, name);
          loads++;
       } else if (dma.op == PCO_VOLCANIC_DMA_ST) {
-         test_check(dma.cache_bypass && dma.cache_coherent, name);
+         test_check(!dma.cache_bypass && !dma.cache_coherent, name);
          stores++;
       }
    }

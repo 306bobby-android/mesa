@@ -526,12 +526,9 @@ static void emit_spill_addr_setup(pco_builder *b,
                pco_ref_null());
 }
 
-/* A cache line only has slots of one task, and a task stays on one MCU. Each
- * instance only reads slots which it has stored before, and a write-through
- * store also updates the MCU's copy of the line. So the reloads can use the
- * cache. Don't make the stores write-back as well: a dirty line could reach
- * memory after a shader with another spill size, whose tasks use other
- * addresses, has written there.
+/* A cache line only has slots of one task, a task stays on one MCU, and all
+ * shaders which use a spill buffer agree on its layout. So Volcanic never needs
+ * the stores in memory, and they can stay in the cache.
  */
 static void emit_spill_store(pco_builder *b,
                              const pco_ra_ctx *ctx,
@@ -544,7 +541,9 @@ static void emit_spill_store(pco_builder *b,
             pco_ref_imm8(1),
             ctx->spill_addr_data,
             pco_ref_null(),
-            .mcu_cache_mode_st = PCO_MCU_CACHE_MODE_ST_WRITE_THROUGH);
+            .mcu_cache_mode_st = spill_is_volcanic(b->func)
+                                    ? PCO_MCU_CACHE_MODE_ST_WRITE_BACK
+                                    : PCO_MCU_CACHE_MODE_ST_WRITE_THROUGH);
    pco_wdf(b, pco_ref_drc(PCO_DRC_0));
 }
 
