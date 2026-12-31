@@ -1215,6 +1215,7 @@ pvr_gs_lower_body(nir_function_impl *impl, nir_variable *inputs,
 static void
 pvr_gs_compute_prim_vertex_indices(nir_builder *b,
                                    nir_def *prim_id,
+                                   nir_def *prim_count,
                                    nir_def *in_topo,
                                    uint32_t k_verts,
                                    nir_def *raw_idx_out[6])
@@ -1235,18 +1236,22 @@ pvr_gs_compute_prim_vertex_indices(nir_builder *b,
       nir_def *is_odd = nir_ine_imm(b, nir_iand_imm(b, prim_id, 1U), 0U);
       nir_def *list_base = nir_imul_imm(b, prim_id, 3U);
 
-      nir_def *strip0 = nir_bcsel(b, is_odd, nir_iadd_imm(b, prim_id, 1U), prim_id);
-      nir_def *strip1 = nir_bcsel(b, is_odd, prim_id, nir_iadd_imm(b, prim_id, 1U));
-      nir_def *strip2 = nir_iadd_imm(b, prim_id, 2U);
-
-      raw_idx_out[0] = nir_bcsel(b, is_strip, strip0,
-                          nir_bcsel(b, is_fan, nir_imm_int(b, 0), list_base));
-      raw_idx_out[1] = nir_bcsel(b, is_strip, strip1,
-                          nir_bcsel(b, is_fan, nir_iadd_imm(b, prim_id, 1U),
-                                    nir_iadd_imm(b, list_base, 1U)));
-      raw_idx_out[2] = nir_bcsel(b, is_strip, strip2,
-                          nir_bcsel(b, is_fan, nir_iadd_imm(b, prim_id, 2U),
-                                    nir_iadd_imm(b, list_base, 2U)));
+      nir_def *odd = nir_b2i32(b, is_odd);
+      nir_def *strip[3] = {
+         prim_id,
+         nir_iadd(b, nir_iadd_imm(b, prim_id, 1U), odd),
+         nir_isub(b, nir_iadd_imm(b, prim_id, 2U), odd),
+      };
+      nir_def *fan[3] = {
+         nir_iadd_imm(b, prim_id, 1U),
+         nir_iadd_imm(b, prim_id, 2U),
+         nir_imm_int(b, 0),
+      };
+      for (uint32_t k = 0U; k < 3U; k++) {
+         raw_idx_out[k] = nir_bcsel(b, is_strip, strip[k],
+                             nir_bcsel(b, is_fan, fan[k],
+                                       nir_iadd_imm(b, list_base, k)));
+      }
    } else if (k_verts == 4U) {
       nir_def *is_strip =
          nir_ieq_imm(b, in_topo, VK_PRIMITIVE_TOPOLOGY_LINE_STRIP_WITH_ADJACENCY);
@@ -1257,13 +1262,130 @@ pvr_gs_compute_prim_vertex_indices(nir_builder *b,
       nir_def *is_strip =
          nir_ieq_imm(b, in_topo, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP_WITH_ADJACENCY);
       nir_def *list_base = nir_imul_imm(b, prim_id, 6U);
-      nir_def *strip_base = nir_imul_imm(b, prim_id, 2U);
-      for (uint32_t k = 0U; k < 6U; k++) {
-         raw_idx_out[k] =
-            nir_bcsel(b, is_strip, nir_iadd_imm(b, strip_base, k),
-                      nir_iadd_imm(b, list_base, k));
-      }
+      /* Same order as input_primitive_vertices(). */
+      nir_def *is_odd = nir_ine_imm(b, nir_iand_imm(b, prim_id, 1U), 0U);
+      nir_def *base = nir_imul_imm(b, prim_id, 2U);
+      nir_def *prev = nir_bcsel(b, nir_ieq_imm(b, prim_id, 0U), nir_imm_int(b, 1),
+                                nir_iadd_imm(b, base, -2));
+      nir_def *next = nir_bcsel(b, nir_ieq(b, nir_iadd_imm(b, prim_id, 1U), prim_count),
+                                nir_iadd_imm(b, base, 5U), nir_iadd_imm(b, base, 6U));
+      nir_def *v2 = nir_iadd_imm(b, base, 2U);
+      nir_def *v3 = nir_iadd_imm(b, base, 3U);
+      nir_def *v4 = nir_iadd_imm(b, base, 4U);
+      nir_def *strip[6] = {
+         base,
+         nir_bcsel(b, is_odd, v3, prev),
+         nir_bcsel(b, is_odd, v4, v2),
+         next,
+         nir_bcsel(b, is_odd, v2, v4),
+         nir_bcsel(b, is_odd, prev, v3),
+      };
+      for (uint32_t k = 0U; k < 6U; k++)
+         raw_idx_out[k] = nir_bcsel(b, is_strip, strip[k], nir_iadd_imm(b, list_base, k));
    }
+}
+
+/* Load an index, and the index value that restarts primitives of its type. */
+static nir_def *
+pvr_gs_load_index(nir_builder *b, nir_def *index_buf_va, nir_def *index_type,
+                  nir_def *ib_idx, nir_def **restart_out)
+{
+   /* index_type: 1=UINT16, 2=UINT32, 3=UINT8 */
+   nir_def *is_u16 = nir_ieq_imm(b, index_type, 1U);
+   nir_def *is_u32 = nir_ieq_imm(b, index_type, 2U);
+   nir_def *log2_size = nir_bcsel(b, is_u32, nir_imm_int(b, 2),
+                                  nir_b2i32(b, is_u16));
+   nir_def *restart = nir_bcsel(b, is_u32, nir_imm_int(b, 0xffffffffU),
+                                nir_bcsel(b, is_u16, nir_imm_int(b, 0xffffU),
+                                          nir_imm_int(b, 0xffU)));
+   nir_def *byte_off = nir_ishl(b, ib_idx, log2_size);
+   nir_def *dw = nir_load_global_2x32(
+      b, 1, 32, pvr_gs_addr_add(b, index_buf_va, nir_iand_imm(b, byte_off, ~3U)),
+      .align_mul = 4);
+   *restart_out = restart;
+   return nir_iand(b, nir_ushr(b, dw, nir_ishl_imm(b, nir_iand_imm(b, byte_off, 3U), 3U)),
+                   restart);
+}
+
+/* Primitives in a run of len indices without restarts. */
+static nir_def *
+pvr_gs_run_prim_count(nir_builder *b, nir_def *in_topo, uint32_t k_verts, nir_def *len)
+{
+   nir_def *list = nir_udiv_imm(b, len, k_verts);
+   nir_def *is_strip, *strip;
+   switch (k_verts) {
+   case 2U:
+      is_strip = nir_ieq_imm(b, in_topo, VK_PRIMITIVE_TOPOLOGY_LINE_STRIP);
+      strip = nir_usub_sat(b, len, nir_imm_int(b, 1));
+      break;
+   case 3U:
+      is_strip = nir_ior(b, nir_ieq_imm(b, in_topo, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP),
+                         nir_ieq_imm(b, in_topo, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN));
+      strip = nir_usub_sat(b, len, nir_imm_int(b, 2));
+      break;
+   case 4U:
+      is_strip = nir_ieq_imm(b, in_topo, VK_PRIMITIVE_TOPOLOGY_LINE_STRIP_WITH_ADJACENCY);
+      strip = nir_usub_sat(b, len, nir_imm_int(b, 3));
+      break;
+   case 6U:
+      is_strip = nir_ieq_imm(b, in_topo, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP_WITH_ADJACENCY);
+      strip = nir_usub_sat(b, nir_ushr_imm(b, len, 1U), nir_imm_int(b, 2));
+      break;
+   default:
+      return list;
+   }
+   return nir_bcsel(b, is_strip, strip, list);
+}
+
+/* Find the run between restarts that holds a primitive. On success, prim_var
+ * is the primitive in that run and count_var the primitives of the run.
+ */
+static void
+pvr_gs_find_restart_run(nir_builder *b, nir_def *in_topo, uint32_t k_verts,
+                        nir_def *index_buf_va, nir_def *index_type,
+                        nir_def *first, nir_def *count,
+                        nir_variable *prim_var, nir_variable *count_var,
+                        nir_variable *start_var, nir_variable *valid_var)
+{
+   nir_variable *pos = nir_local_variable_create(b->impl, glsl_uint_type(), NULL);
+   nir_store_var(b, pos, nir_imm_int(b, 0), 1);
+   nir_store_var(b, start_var, nir_imm_int(b, 0), 1);
+
+   nir_push_loop(b);
+   {
+      nir_def *i = nir_load_var(b, pos);
+      nir_def *at_end = nir_uge(b, i, count);
+      nir_push_if(b, at_end);
+      nir_def *end_restart = nir_imm_true(b);
+      nir_push_else(b, NULL);
+      nir_def *restart;
+      nir_def *index = pvr_gs_load_index(b, index_buf_va, index_type,
+                                         nir_iadd(b, first, i), &restart);
+      nir_def *is_restart = nir_ieq(b, index, restart);
+      nir_pop_if(b, NULL);
+
+      nir_push_if(b, nir_if_phi(b, end_restart, is_restart));
+      {
+         nir_def *prims = pvr_gs_run_prim_count(
+            b, in_topo, k_verts, nir_isub(b, i, nir_load_var(b, start_var)));
+         nir_def *prim = nir_load_var(b, prim_var);
+         nir_push_if(b, nir_ult(b, prim, prims));
+         nir_store_var(b, count_var, prims, 1);
+         nir_jump(b, nir_jump_break);
+         nir_pop_if(b, NULL);
+
+         nir_push_if(b, at_end);
+         nir_store_var(b, valid_var, nir_imm_false(b), 1);
+         nir_jump(b, nir_jump_break);
+         nir_pop_if(b, NULL);
+
+         nir_store_var(b, prim_var, nir_isub(b, prim, prims), 1);
+         nir_store_var(b, start_var, nir_iadd_imm(b, i, 1U), 1);
+      }
+      nir_pop_if(b, NULL);
+      nir_store_var(b, pos, nir_iadd_imm(b, i, 1U), 1);
+   }
+   nir_pop_loop(b, NULL);
 }
 
 nir_def *
@@ -1286,50 +1408,10 @@ pvr_gs_fetch_vertex_index(nir_builder *b,
    nir_store_var(b, valid_var, nir_imm_false(b), 1);
    nir_push_else(b, NULL);
 
-   nir_variable *loaded = nir_local_variable_create(b->impl, glsl_uint_type(), NULL);
-   nir_variable *restart_val = nir_local_variable_create(b->impl, glsl_uint_type(), NULL);
-   nir_store_var(b, loaded, nir_imm_int(b, 0), 1);
-   nir_store_var(b, restart_val, nir_imm_int(b, 0xffffffffU), 1);
-
-   /* index_type: 1=UINT16, 2=UINT32, 3=UINT8 */
-   nir_push_if(b, nir_ieq_imm(b, index_type, 1U));
-   {
-      nir_def *byte_off = nir_ishl_imm(b, ib_idx, 1U);
-      nir_def *dw_off = nir_iand_imm(b, byte_off, ~3U);
-      nir_def *shift = nir_ishl_imm(b, nir_iand_imm(b, byte_off, 2U), 3U);
-      nir_def *dw = nir_load_global_2x32(b, 1, 32,
-                                         pvr_gs_addr_add(b, index_buf_va, dw_off),
-                                         .align_mul = 4);
-      nir_store_var(b, loaded, nir_iand_imm(b, nir_ushr(b, dw, shift), 0xffffU), 1);
-      nir_store_var(b, restart_val, nir_imm_int(b, 0xffffU), 1);
-   }
-   nir_push_else(b, NULL);
-   nir_push_if(b, nir_ieq_imm(b, index_type, 2U));
-   {
-      nir_def *byte_off = nir_ishl_imm(b, ib_idx, 2U);
-      nir_def *dw = nir_load_global_2x32(b, 1, 32,
-                                         pvr_gs_addr_add(b, index_buf_va, byte_off),
-                                         .align_mul = 4);
-      nir_store_var(b, loaded, dw, 1);
-      nir_store_var(b, restart_val, nir_imm_int(b, 0xffffffffU), 1);
-   }
-   nir_push_else(b, NULL);
-   {
-      nir_def *dw_off = nir_iand_imm(b, ib_idx, ~3U);
-      nir_def *shift = nir_ishl_imm(b, nir_iand_imm(b, ib_idx, 3U), 3U);
-      nir_def *dw = nir_load_global_2x32(b, 1, 32,
-                                         pvr_gs_addr_add(b, index_buf_va, dw_off),
-                                         .align_mul = 4);
-      nir_store_var(b, loaded, nir_iand_imm(b, nir_ushr(b, dw, shift), 0xffU), 1);
-      nir_store_var(b, restart_val, nir_imm_int(b, 0xffU), 1);
-   }
-   nir_pop_if(b, NULL);
-   nir_pop_if(b, NULL);
-
-   nir_def *idx_val = nir_load_var(b, loaded);
-   nir_def *is_restart =
-      nir_iand(b, nir_ine_imm(b, prim_restart, 0U),
-               nir_ieq(b, idx_val, nir_load_var(b, restart_val)));
+   nir_def *restart_val;
+   nir_def *idx_val = pvr_gs_load_index(b, index_buf_va, index_type, ib_idx, &restart_val);
+   nir_def *is_restart = nir_iand(b, nir_ine_imm(b, prim_restart, 0U),
+                                  nir_ieq(b, idx_val, restart_val));
    nir_push_if(b, is_restart);
    nir_store_var(b, valid_var, nir_imm_false(b), 1);
    nir_push_else(b, NULL);
@@ -1587,6 +1669,9 @@ pvr_volcanic_build_gs_shaders(struct pvr_device *device,
    nir_def *draw_id =
       pvr_gs_load_u32(&b, params_va, (uint32_t)offsetof(struct pvr_volcanic_gs_params, draw_id));
 
+   nir_def *draw_count =
+      pvr_gs_load_u32(&b, params_va, (uint32_t)offsetof(struct pvr_volcanic_gs_params, draw_count));
+
    nir_push_if(&b, nir_ult(&b, gid, total_work));
    {
       nir_def *inv_id = invocations > 1U ? nir_umod_imm(&b, gid, invocations) : nir_imm_int(&b, 0);
@@ -1596,11 +1681,27 @@ pvr_volcanic_build_gs_shaders(struct pvr_device *device,
       nir_def *inst_idx = nir_iadd(&b, instance_offset, nir_udiv(&b, pi, prim_count));
       nir_def *base_v = nir_bcsel(&b, nir_ine_imm(&b, index_type, 0U), vertex_offset, first_v);
 
-      nir_def *raw_idx[6];
-      pvr_gs_compute_prim_vertex_indices(&b, prim_id, in_topo, k_verts, raw_idx);
-
       nir_variable *valid_var = nir_local_variable_create(b.impl, glsl_bool_type(), "gs_valid");
+      nir_variable *run_prim = nir_local_variable_create(b.impl, glsl_uint_type(), "gs_run_prim");
+      nir_variable *run_count = nir_local_variable_create(b.impl, glsl_uint_type(), "gs_run_count");
+      nir_variable *run_start = nir_local_variable_create(b.impl, glsl_uint_type(), "gs_run_start");
       nir_store_var(&b, valid_var, nir_imm_true(&b), 1);
+      nir_store_var(&b, run_prim, prim_id, 1);
+      nir_store_var(&b, run_count, prim_count, 1);
+      nir_store_var(&b, run_start, nir_imm_int(&b, 0), 1);
+
+      nir_push_if(&b, nir_iand(&b, nir_ine_imm(&b, prim_restart, 0U),
+                               nir_ine_imm(&b, index_type, 0U)));
+      pvr_gs_find_restart_run(&b, in_topo, k_verts, index_buf_va, index_type, first_v,
+                              nir_umin(&b, draw_count, nir_usub_sat(&b, index_count, first_v)),
+                              run_prim, run_count, run_start, valid_var);
+      nir_pop_if(&b, NULL);
+
+      nir_def *raw_idx[6];
+      pvr_gs_compute_prim_vertex_indices(&b, nir_load_var(&b, run_prim),
+                                         nir_load_var(&b, run_count), in_topo, k_verts, raw_idx);
+      for (uint32_t k = 0U; k < k_verts; k++)
+         raw_idx[k] = nir_iadd(&b, raw_idx[k], nir_load_var(&b, run_start));
 
       nir_def *v_idx[6] = { NULL };
       for (uint32_t k = 0U; k < k_verts; k++) {

@@ -3010,6 +3010,11 @@ pvr_volcanic_compact_gs_stream(void *map, uint32_t stride, uint32_t stream,
    return end;
 }
 
+/* Each GS invocation searches the indices of its draw for its primitive if
+ * primitive restart is enabled. Longer draws become lists on the CPU.
+ */
+#define PVR_VOLCANIC_GS_MAX_RESTART_SCAN 4096U
+
 struct pvr_volcanic_gs_params {
    uint64_t stream_va[PVR_VOLCANIC_XFB_MAX_STREAMS];
    uint64_t counts_va;
@@ -3029,6 +3034,7 @@ struct pvr_volcanic_gs_params {
    uint32_t prim_restart;
    uint32_t index_count;
    uint32_t draw_id;
+   uint32_t draw_count; /* Vertices or indices per instance. */
    struct pvr_volcanic_gs_vbo_desc vbos[PVR_VOLCANIC_MAX_VERTEX_BINDINGS];
 };
 

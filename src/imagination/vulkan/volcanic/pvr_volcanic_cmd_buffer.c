@@ -19814,14 +19814,130 @@ static VkResult unmap_draw_buffer(struct pvr_volcanic_cmd_buffer *work,
       work->device, work->expand_queue, view, &work->expand_accepted);
 }
 
+static uint32_t
+pvr_volcanic_gs_prim_count(VkPrimitiveTopology topo, uint32_t count)
+{
+   switch (topo) {
+   case VK_PRIMITIVE_TOPOLOGY_POINT_LIST:
+      return count;
+   case VK_PRIMITIVE_TOPOLOGY_LINE_LIST:
+      return count / 2U;
+   case VK_PRIMITIVE_TOPOLOGY_LINE_STRIP:
+      return count >= 2U ? count - 1U : 0U;
+   case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST:
+      return count / 3U;
+   case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP:
+   case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN:
+      return count >= 3U ? count - 2U : 0U;
+   case VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY:
+      return count / 4U;
+   case VK_PRIMITIVE_TOPOLOGY_LINE_STRIP_WITH_ADJACENCY:
+      return count >= 4U ? count - 3U : 0U;
+   case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST_WITH_ADJACENCY:
+      return count / 6U;
+   case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP_WITH_ADJACENCY:
+      return count >= 6U ? (count - 4U) / 2U : 0U;
+   default:
+      return 0U;
+   }
+}
+
+/* Positions of the vertices of primitive i in a run of count primitives, in
+ * the order and with the adjacent vertices that the Vulkan spec assigns.
+ */
+static unsigned
+input_primitive_vertices(VkPrimitiveTopology topo, uint32_t i, uint32_t count,
+                         uint32_t v[static 6])
+{
+   const uint32_t odd = i & 1;
+   switch (topo) {
+   case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP:
+      v[0] = i;
+      v[1] = i + 1 + odd;
+      v[2] = i + 2 - odd;
+      return 3;
+   case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN:
+      v[0] = i + 1;
+      v[1] = i + 2;
+      v[2] = 0;
+      return 3;
+   case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP_WITH_ADJACENCY: {
+      const uint32_t prev = i ? 2 * i - 2 : 1;
+      const uint32_t next = 2 * i + (i + 1 == count ? 5 : 6);
+      v[0] = 2 * i;
+      v[1] = odd ? 2 * i + 3 : prev;
+      v[2] = odd ? 2 * i + 4 : 2 * i + 2;
+      v[3] = next;
+      v[4] = odd ? 2 * i + 2 : 2 * i + 4;
+      v[5] = odd ? prev : 2 * i + 3;
+      return 6;
+   }
+   default:
+      break;
+   }
+
+   unsigned n, step;
+   switch (topo) {
+   case VK_PRIMITIVE_TOPOLOGY_POINT_LIST: n = step = 1; break;
+   case VK_PRIMITIVE_TOPOLOGY_LINE_LIST: n = step = 2; break;
+   case VK_PRIMITIVE_TOPOLOGY_LINE_STRIP: n = 2; step = 1; break;
+   case VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY: n = step = 4; break;
+   case VK_PRIMITIVE_TOPOLOGY_LINE_STRIP_WITH_ADJACENCY: n = 4; step = 1; break;
+   case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST_WITH_ADJACENCY: n = step = 6; break;
+   default: n = step = 3; break;
+   }
+   for (unsigned k = 0; k < n; k++)
+      v[k] = i * step + k;
+   return n;
+}
+
+static VkPrimitiveTopology
+draw_topology(const struct pvr_volcanic_cmd_buffer *cmd)
+{
+   const struct pvr_volcanic_pipeline *pipe = cmd->draw.gfx_pipeline;
+   const struct vk_dynamic_graphics_state *dyn = &cmd->vk.dynamic_graphics_state;
+   return pvr_volcanic_pipe_is_dyn(pipe, MESA_VK_DYNAMIC_IA_PRIMITIVE_TOPOLOGY) &&
+                BITSET_TEST(dyn->set, MESA_VK_DYNAMIC_IA_PRIMITIVE_TOPOLOGY)
+             ? dyn->ia.primitive_topology
+             : pipe->graphics.topology;
+}
+
+static bool draw_primitive_restart(const struct pvr_volcanic_cmd_buffer *cmd)
+{
+   const struct pvr_volcanic_pipeline *pipe = cmd->draw.gfx_pipeline;
+   const struct vk_dynamic_graphics_state *dyn = &cmd->vk.dynamic_graphics_state;
+   return pvr_volcanic_pipe_is_dyn(pipe, MESA_VK_DYNAMIC_IA_PRIMITIVE_RESTART_ENABLE) &&
+                BITSET_TEST(dyn->set, MESA_VK_DYNAMIC_IA_PRIMITIVE_RESTART_ENABLE)
+             ? dyn->ia.primitive_restart_enable
+             : pipe->graphics.primitive_restart;
+}
+
+static uint32_t read_index(const void *indices, unsigned width, uint32_t i)
+{
+   uint32_t index = 0;
+   memcpy(&index, (const uint8_t *)indices + (size_t)i * width, width);
+   return index;
+}
+
 static unsigned xfb_primitive_size(VkPrimitiveTopology topology)
 {
    switch (topology) {
    case VK_PRIMITIVE_TOPOLOGY_POINT_LIST: return 1;
    case VK_PRIMITIVE_TOPOLOGY_LINE_LIST:
-   case VK_PRIMITIVE_TOPOLOGY_LINE_STRIP: return 2;
+   case VK_PRIMITIVE_TOPOLOGY_LINE_STRIP:
+   case VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY:
+   case VK_PRIMITIVE_TOPOLOGY_LINE_STRIP_WITH_ADJACENCY: return 2;
    default: return 3;
    }
+}
+
+/* Topology of the draws that reach the hardware during capture. */
+static VkPrimitiveTopology xfb_topology(const struct pvr_volcanic_cmd_buffer *cmd)
+{
+   const struct pvr_volcanic_pipeline *pipe = cmd->draw.gfx_pipeline;
+   if (pipe->graphics.is_tess)
+      return pipe->graphics.topology;
+   return pipe->graphics.has_gs ? pipe->graphics.gs_output_topology : draw_topology(cmd);
 }
 
 static uint32_t xfb_capacity(const struct pvr_volcanic_cmd_buffer *cmd)
@@ -19850,32 +19966,27 @@ static VkResult prepare_xfb_map(struct pvr_volcanic_cmd_buffer *cmd,
                                 uint32_t count, uint32_t *vertices,
                                 uint32_t *needed_prims_out)
 {
-   const struct pvr_volcanic_pipeline *pipe = cmd->draw.gfx_pipeline;
-   VkPrimitiveTopology topology =
-      (pipe->graphics.has_gs && !pipe->graphics.is_tess)
-         ? pipe->graphics.gs_output_topology
-         : pipe->graphics.topology;
+   VkPrimitiveTopology topology = xfb_topology(cmd);
    const bool tess_ibo =
       indexed && cmd->draw.is_tess_ibo && cmd->draw.tess_ibo_map;
    unsigned n = xfb_primitive_size(topology);
    uint32_t capacity = xfb_capacity(cmd);
    capacity -= capacity % n;
-   bool strip = topology == VK_PRIMITIVE_TOPOLOGY_LINE_STRIP ||
-                topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
-   bool fan = topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN;
+   const bool list = topology == VK_PRIMITIVE_TOPOLOGY_POINT_LIST ||
+                     topology == VK_PRIMITIVE_TOPOLOGY_LINE_LIST ||
+                     topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+   const bool restarts = indexed && !tess_ibo && draw_primitive_restart(cmd);
+   const uint32_t max_prims = pvr_volcanic_gs_prim_count(topology, count);
    const bool need_restart_count =
       needed_prims_out &&
-      (cmd->xfb_query.active_mask & BITFIELD_BIT(0)) &&
-      indexed && pipe->graphics.primitive_restart && !tess_ibo;
+      (cmd->xfb_query.active_mask & BITFIELD_BIT(0)) && restarts;
    memset(cmd->xfb.shared, 0, sizeof(cmd->xfb.shared));
    *vertices = 0;
-   if (needed_prims_out) {
-      *needed_prims_out = count < n ? 0 :
-         ((strip || fan) ? (count - n + 1) : (count / n));
-   }
-   if (count < n || (!capacity && !need_restart_count))
+   if (needed_prims_out)
+      *needed_prims_out = max_prims;
+   if (!max_prims || (!capacity && !need_restart_count))
       return VK_SUCCESS;
-   if (!indexed && !strip && !fan) {
+   if (!indexed && list) {
       *vertices = MIN2(count - count % n, capacity);
       return VK_SUCCESS;
    }
@@ -19896,8 +20007,7 @@ static VkResult prepare_xfb_map(struct pvr_volcanic_cmd_buffer *cmd,
             return result;
       }
    }
-   uint64_t maximum = (strip || fan) ? (uint64_t)(count - n + 1) * n : count;
-   uint32_t limit = MIN2(maximum, capacity);
+   uint32_t limit = MIN2((uint64_t)max_prims * n, capacity);
    /* All shader table offsets are unsigned byte offsets. */
    VkResult result = VK_ERROR_OUT_OF_DEVICE_MEMORY;
    if (limit > UINT32_MAX / 16)
@@ -19919,45 +20029,33 @@ static VkResult prepare_xfb_map(struct pvr_volcanic_cmd_buffer *cmd,
       memset(heads, 0, buckets * sizeof(*heads));
       nodes = heads + buckets;
    }
-   uint32_t sequence[3], used = 0;
    uint32_t needed_prims = 0;
-   bool odd = false;
-   const uint32_t restart = width == 4 ? UINT32_MAX : width == 2 ? UINT16_MAX : UINT8_MAX;
-   for (uint32_t i = 0; i < count && (limit - *vertices >= n || need_restart_count); ++i) {
-      uint32_t key = i;
-      if (indexed) {
-         key = 0;
-         memcpy(&key, (const uint8_t *)indices + (size_t)i * width, width);
-         if (pipe->graphics.primitive_restart && !tess_ibo && key == restart) {
-            used = 0;
-            odd = false;
-            continue;
-         }
+   const uint32_t restart = UINT32_MAX >> (32 - 8 * width);
+   for (uint32_t start = 0, end; start < count && (limit > *vertices || need_restart_count);
+        start = end + 1) {
+      end = count;
+      if (restarts) {
+         for (end = start; end < count && read_index(indices, width, end) != restart; ++end)
+            ;
       }
-      sequence[used++] = key;
-      if (used != n)
-         continue;
-      needed_prims++;
-      if (limit - *vertices >= n) {
+      const uint32_t prims = pvr_volcanic_gs_prim_count(topology, end - start);
+      needed_prims += prims;
+      for (uint32_t p = 0; p < prims && limit - *vertices >= n; ++p) {
+         uint32_t v[6];
+         const bool adjacency = input_primitive_vertices(topology, p, prims, v) > 3;
          for (unsigned j = 0; j < n; ++j) {
-            uint32_t v = sequence[odd && j < 2 ? 1 - j : j];
-            uint32_t bucket = v & (buckets - 1);
-            nodes[2 * *vertices] = v;
+            /* Only triangles and lines with adjacency have more vertices. */
+            uint32_t key = start + v[!adjacency ? j : n == 2 ? j + 1 : 2 * j];
+            if (indexed)
+               key = read_index(indices, width, key);
+            uint32_t bucket = key & (buckets - 1);
+            nodes[2 * *vertices] = key;
             nodes[2 * *vertices + 1] = heads[bucket];
             heads[bucket] = ++*vertices;
          }
       }
-      if (strip) {
-         memmove(sequence, sequence + 1, (n - 1) * sizeof(*sequence));
-         used = n - 1;
-         if (n == 3)
-            odd = !odd;
-      } else if (fan) {
-         sequence[1] = key;
-         used = 2;
-      } else {
-         used = 0;
-      }
+      if (end == count)
+         break;
    }
    if (need_restart_count && needed_prims_out)
       *needed_prims_out = needed_prims;
@@ -19983,10 +20081,7 @@ done:
 static uint32_t prepare_xfb_instance(struct pvr_volcanic_cmd_buffer *cmd, uint32_t vertices)
 {
    const struct pvr_volcanic_pipeline *pipe = cmd->draw.gfx_pipeline;
-   VkPrimitiveTopology topology =
-      (pipe->graphics.has_gs && !pipe->graphics.is_tess)
-         ? pipe->graphics.gs_output_topology
-         : pipe->graphics.topology;
+   VkPrimitiveTopology topology = xfb_topology(cmd);
    vertices = MIN2(vertices, xfb_capacity(cmd));
    vertices -= vertices % xfb_primitive_size(topology);
    u_foreach_bit (b, pipe->graphics.xfb_buffers_written) {
@@ -20058,10 +20153,7 @@ static void pvr_volcanic_draw(struct pvr_volcanic_cmd_buffer *cmd_buffer,
          uint32_t inst_vertices = prepare_xfb_instance(cmd_buffer, vertices);
          if (cmd_buffer->xfb_query.active_mask & BITFIELD_BIT(0)) {
             const struct pvr_volcanic_pipeline *pipe = cmd_buffer->draw.gfx_pipeline;
-            VkPrimitiveTopology topology =
-               (pipe->graphics.has_gs && !pipe->graphics.is_tess)
-                  ? pipe->graphics.gs_output_topology
-                  : pipe->graphics.topology;
+            VkPrimitiveTopology topology = xfb_topology(cmd_buffer);
             unsigned n = xfb_primitive_size(topology);
             cmd_buffer->xfb_query.streams[0].prims_written += inst_vertices / n;
             cmd_buffer->xfb_query.streams[0].prims_needed += needed_prims;
@@ -20410,55 +20502,6 @@ record_draw_op(struct pvr_volcanic_cmd_buffer *cmd, enum pvr_volcanic_draw_op op
 {
    struct pvr_volcanic_sub_cmd *sub = prepare_draw_op(cmd, op);
    return sub ? record_view_op(cmd, sub, op) : NULL;
-}
-
-static uint32_t
-pvr_volcanic_gs_prim_count(VkPrimitiveTopology topo, uint32_t count)
-{
-   switch (topo) {
-   case VK_PRIMITIVE_TOPOLOGY_POINT_LIST:
-      return count;
-   case VK_PRIMITIVE_TOPOLOGY_LINE_LIST:
-      return count / 2U;
-   case VK_PRIMITIVE_TOPOLOGY_LINE_STRIP:
-      return count >= 2U ? count - 1U : 0U;
-   case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST:
-      return count / 3U;
-   case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP:
-   case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN:
-      return count >= 3U ? count - 2U : 0U;
-   case VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY:
-      return count / 4U;
-   case VK_PRIMITIVE_TOPOLOGY_LINE_STRIP_WITH_ADJACENCY:
-      return count >= 4U ? count - 3U : 0U;
-   case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST_WITH_ADJACENCY:
-      return count / 6U;
-   case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP_WITH_ADJACENCY:
-      return count >= 6U ? (count - 4U) / 2U : 0U;
-   default:
-      return 0U;
-   }
-}
-
-static VkPrimitiveTopology
-draw_topology(const struct pvr_volcanic_cmd_buffer *cmd)
-{
-   const struct pvr_volcanic_pipeline *pipe = cmd->draw.gfx_pipeline;
-   const struct vk_dynamic_graphics_state *dyn = &cmd->vk.dynamic_graphics_state;
-   return pvr_volcanic_pipe_is_dyn(pipe, MESA_VK_DYNAMIC_IA_PRIMITIVE_TOPOLOGY) &&
-                BITSET_TEST(dyn->set, MESA_VK_DYNAMIC_IA_PRIMITIVE_TOPOLOGY)
-             ? dyn->ia.primitive_topology
-             : pipe->graphics.topology;
-}
-
-static bool draw_primitive_restart(const struct pvr_volcanic_cmd_buffer *cmd)
-{
-   const struct pvr_volcanic_pipeline *pipe = cmd->draw.gfx_pipeline;
-   const struct vk_dynamic_graphics_state *dyn = &cmd->vk.dynamic_graphics_state;
-   return pvr_volcanic_pipe_is_dyn(pipe, MESA_VK_DYNAMIC_IA_PRIMITIVE_RESTART_ENABLE) &&
-                BITSET_TEST(dyn->set, MESA_VK_DYNAMIC_IA_PRIMITIVE_RESTART_ENABLE)
-             ? dyn->ia.primitive_restart_enable
-             : pipe->graphics.primitive_restart;
 }
 
 /* Primitives of one instance of a draw without GS or tessellation. Only
@@ -22045,6 +22088,7 @@ pvr_volcanic_fill_gs_params(const struct pvr_volcanic_cmd_buffer *cmd,
       .prim_restart = prim_restart ? 1U : 0U,
       .index_count = 0U,
       .draw_id = draw_id,
+      .draw_count = count,
    };
    if (indexed) {
       const uint64_t ib_bytes = cmd->draw.index_buffer ? cmd->draw.index_buffer_size : 0U;
@@ -22274,6 +22318,9 @@ pvr_volcanic_try_record_direct_gs_hw_indirect(struct pvr_volcanic_cmd_buffer *cm
                                   vertex_offset, first_instance, 0U, &gs_params);
    if (!prim_count)
       return true;
+   if (indexed && gs_params.prim_restart && cmd->draw.index_buffer &&
+       count > PVR_VOLCANIC_GS_MAX_RESTART_SCAN)
+      return false;
 
    const uint64_t primitives = (uint64_t)prim_count * (uint64_t)instances;
    if (primitives > UINT64_MAX / invocations)
@@ -23586,6 +23633,66 @@ pvr_volcanic_run_gs(struct pvr_volcanic_cmd_buffer *work,
    return VK_SUCCESS;
 }
 
+/* Turn an indexed draw with primitive restart into a list, as strip order,
+ * adjacency and primitive IDs all depend on the restarts before a primitive.
+ */
+static VkResult
+pvr_volcanic_gs_remove_restarts(struct pvr_volcanic_cmd_buffer *cmd,
+                                struct pvr_volcanic_gs_params *params,
+                                uint32_t first, uint32_t count)
+{
+   const VkPrimitiveTopology topology = params->input_topology;
+   const unsigned width = params->index_type == 2 ? 4 : params->index_type == 1 ? 2 : 1;
+   const uint32_t restart = UINT32_MAX >> (32 - 8 * width);
+   uint32_t v[6];
+   const unsigned n = input_primitive_vertices(topology, 0, 1, v);
+
+   count = params->index_count > first ? MIN2(count, params->index_count - first) : 0;
+   const uint32_t max_prims = pvr_volcanic_gs_prim_count(topology, count);
+   params->prim_count = 0;
+   if (!max_prims)
+      return VK_SUCCESS;
+
+   void *indices, *map;
+   struct pvr_volcanic_bo_cpu_view view = { 0 };
+   VkResult result = map_draw_buffer(cmd, cmd->draw.index_buffer,
+                                     cmd->draw.index_buffer_offset + (VkDeviceSize)first * width,
+                                     (VkDeviceSize)count * width, false, &view, &indices);
+   if (result != VK_SUCCESS)
+      return result;
+
+   result = pvr_volcanic_alloc_tess_uncached(
+      cmd, (uint64_t)max_prims * n * sizeof(uint32_t), &params->index_buf_va, &map);
+   if (result == VK_SUCCESS) {
+      uint32_t *out = map;
+      for (uint32_t start = 0, end; start < count; start = end + 1) {
+         for (end = start; end < count && read_index(indices, width, end) != restart; ++end)
+            ;
+         const uint32_t prims = pvr_volcanic_gs_prim_count(topology, end - start);
+         for (uint32_t p = 0; p < prims; ++p) {
+            input_primitive_vertices(topology, p, prims, v);
+            for (unsigned k = 0; k < n; ++k)
+               *out++ = read_index(indices, width, start + v[k]);
+         }
+         params->prim_count += prims;
+      }
+      static const VkPrimitiveTopology lists[] = {
+         [1] = VK_PRIMITIVE_TOPOLOGY_POINT_LIST,
+         [2] = VK_PRIMITIVE_TOPOLOGY_LINE_LIST,
+         [3] = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+         [4] = VK_PRIMITIVE_TOPOLOGY_LINE_LIST_WITH_ADJACENCY,
+         [6] = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST_WITH_ADJACENCY,
+      };
+      params->input_topology = lists[n];
+      params->index_type = 2;
+      params->index_count = params->prim_count * n;
+      params->first_vertex_or_index = 0;
+      params->prim_restart = 0;
+   }
+   VkResult unmap = unmap_draw_buffer(cmd, &view);
+   return result == VK_SUCCESS ? unmap : result;
+}
+
 static void
 pvr_volcanic_expand_graphics_draw(struct pvr_volcanic_cmd_buffer *cmd,
                                    bool indexed, uint32_t count, uint32_t instances,
@@ -23616,7 +23723,13 @@ pvr_volcanic_expand_graphics_draw(struct pvr_volcanic_cmd_buffer *cmd,
                                   vertex_offset, first_instance, draw_id, &params);
    if (prim_count == 0U)
       return;
-   cmd->status = pvr_volcanic_run_gs(cmd, &params, (uint64_t)prim_count * instances,
+   if (indexed && params.prim_restart && cmd->draw.index_buffer &&
+       count > PVR_VOLCANIC_GS_MAX_RESTART_SCAN) {
+      cmd->status = pvr_volcanic_gs_remove_restarts(cmd, &params, first, count);
+      if (cmd->status != VK_SUCCESS || !params.prim_count)
+         return;
+   }
+   cmd->status = pvr_volcanic_run_gs(cmd, &params, (uint64_t)params.prim_count * instances,
                                      gs_batch, draw);
 }
 
