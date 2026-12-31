@@ -379,6 +379,10 @@ VkResult pvr_CreateInstance(const VkInstanceCreateInfo *pCreateInfo,
 
    assert(pCreateInfo->sType == VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO);
 
+   /* Loaders remove the layers they handle. */
+   if (pCreateInfo->enabledLayerCount)
+      return vk_error(NULL, VK_ERROR_LAYER_NOT_PRESENT);
+
    if (!pAllocator)
       pAllocator = vk_default_allocator();
 
