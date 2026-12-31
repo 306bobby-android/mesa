@@ -143,11 +143,11 @@ build_imod(nir_builder *b, nir_def *n, int64_t d)
       nir_def *res = nir_ior(b, n, d_def);
       return nir_bcsel(b, nir_ieq(b, res, d_def), nir_imm_intN_t(b, 0, n->bit_size), res);
    } else {
+      /* The remainder has the sign of n or is zero. */
       nir_def *rem = build_irem(b, n, d);
       nir_def *zero = nir_imm_intN_t(b, 0, n->bit_size);
-      nir_def *sign_same = d < 0 ? nir_ilt(b, n, zero) : nir_ige(b, n, zero);
-      nir_def *rem_zero = nir_ieq(b, rem, zero);
-      return nir_bcsel(b, nir_ior(b, rem_zero, sign_same), rem, nir_iadd_imm(b, rem, d));
+      nir_def *sign_differs = d < 0 ? nir_ilt(b, zero, rem) : nir_ilt(b, rem, zero);
+      return nir_bcsel(b, sign_differs, nir_iadd_imm(b, rem, d), rem);
    }
 }
 
