@@ -2,6 +2,22 @@ FreePVR
 ======================================================
 
 
+**DISCLAIMER**
+--------------
+
+My contribution to this fork is in use by me, and tested by me, but its code is GENERATED
+BY AN LLM!! I have no reason to believe there is anything wrong with it, outside of possibly
+being unoptimized compared to a real human effort, and likely being written weird and
+probably unreadable. This truthfully doesn't concern me, at the end of the day I have too 
+much stuff on my plate to even start to care enough to try this by hand, and therefore
+its maintenance will continue to be AI generated, and in my experience an AI can fix an AI's code
+pretty okay. 
+
+Also, the build and install section was also generated in this README, for full transparency.
+Everything else is written by me personally, or is re-used from the Mesa README. Credits to the project
+also go to the fork this fork forked XD by `freesilicon <https://github.com/freesilicon/mesa>`_. *Thanks for your work guys!*
+
+
 Upstream Source
 ---------------
 
