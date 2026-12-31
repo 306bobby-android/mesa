@@ -2694,7 +2694,8 @@ static void test_volcanic_packed_stream(pco_ctx *ctx, bool paired)
 /* Invariant arithmetic leaves a conditional block in a loop if its operand
  * dies with it, or while the loop needs fewer registers than other code.
  */
-static void test_volcanic_fragment_licm(pco_ctx *ctx, unsigned pressure, bool own_operand,
+static void test_volcanic_fragment_licm(pco_ctx *ctx, unsigned pressure,
+                                        unsigned loop_pressure, bool own_operand,
                                         bool expect)
 {
    nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_FRAGMENT,
@@ -2726,6 +2727,11 @@ static void test_volcanic_fragment_licm(pco_ctx *ctx, unsigned pressure, bool ow
    nir_push_if(&b, nir_flt(&b, &iv->def, x));
    nir_def *invariant = nir_fsqrt(&b, nir_fadd_imm(&b, operand, 1.0));
    nir_def *lit = nir_fadd(&b, &acc->def, nir_fmul(&b, invariant, &iv->def));
+   assert(loop_pressure <= ARRAY_SIZE(live));
+   for (unsigned i = 0; i < loop_pressure; i++)
+      live[i] = nir_fmul_imm(&b, &iv->def, i + 2.0);
+   for (unsigned i = 0; i < loop_pressure; i++)
+      lit = nir_fadd(&b, lit, live[i]);
    nir_pop_if(&b, NULL);
    nir_def *next_acc = nir_if_phi(&b, lit, &acc->def);
    nir_def *next_iv = nir_fadd_imm(&b, &iv->def, 1.0);
@@ -22718,9 +22724,10 @@ int main(void)
    test_volcanic_address_iv(volcanic_ctx, 10, 34);
    test_volcanic_address_iv(volcanic_ctx, 10, 32);
    test_volcanic_address_iv(volcanic_ctx, 3, 34);
-   test_volcanic_fragment_licm(volcanic_ctx, 12, false, true);
-   test_volcanic_fragment_licm(volcanic_ctx, 0, false, false);
-   test_volcanic_fragment_licm(volcanic_ctx, 0, true, true);
+   test_volcanic_fragment_licm(volcanic_ctx, 12, 0, false, true);
+   test_volcanic_fragment_licm(volcanic_ctx, 0, 0, false, true);
+   test_volcanic_fragment_licm(volcanic_ctx, 0, 16, false, false);
+   test_volcanic_fragment_licm(volcanic_ctx, 0, 16, true, true);
    test_volcanic_loop_remat(volcanic_ctx, 48, true);
    test_volcanic_loop_remat(volcanic_ctx, 4, false);
    test_volcanic_wgid_conversion(volcanic_ctx);

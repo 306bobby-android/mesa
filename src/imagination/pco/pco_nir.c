@@ -9607,14 +9607,39 @@ static bool volcanic_licm_frees(const struct volcanic_licm *licm, nir_def *def,
    return true;
 }
 
+static bool is_descriptor_state(const nir_instr *instr)
+{
+   if (instr->type != nir_instr_type_intrinsic)
+      return false;
+
+   switch (nir_instr_as_intrinsic(instr)->intrinsic) {
+   case nir_intrinsic_load_tex_state_pco:
+   case nir_intrinsic_load_tex_meta_pco:
+   case nir_intrinsic_load_smp_state_pco:
+   case nir_intrinsic_load_smp_meta_pco:
+      return true;
+   default:
+      return false;
+   }
+}
+
 static bool volcanic_licm_def_size(nir_def *def, void *data)
 {
    struct volcanic_licm *licm = data;
-   nir_instr_type type = nir_def_instr(def)->type;
+   const nir_instr *instr = nir_def_instr(def);
+   /* Descriptors stay in shared registers. */
    licm->size[def->index] =
-      type == nir_instr_type_load_const || type == nir_instr_type_undef
+      instr->type == nir_instr_type_load_const ||
+            instr->type == nir_instr_type_undef || is_descriptor_state(instr)
          ? 0U
          : def->num_components;
+   /* Samples take their coordinates in a vector that is mostly undefined. */
+   if (instr->type == nir_instr_type_alu &&
+       nir_instr_as_alu((nir_instr *)instr)->op == nir_op_vec16) {
+      const nir_alu_instr *vec = nir_instr_as_alu((nir_instr *)instr);
+      for (unsigned i = 0; i < 16; i++)
+         licm->size[def->index] -= nir_src_is_undef(vec->src[i].src);
+   }
    return true;
 }
 
@@ -9672,7 +9697,8 @@ static int volcanic_licm_headroom(struct volcanic_licm *licm)
       if (block->index > licm->pre->index && block->index < licm->exit->index)
          loop_peak = MAX2(loop_peak, block_peak);
    }
-   return (int)peak - (int)loop_peak;
+   /* Few registers cost nothing, even if only the loop needs them. */
+   return (int)MAX2(peak, 16U) - (int)loop_peak;
 }
 
 static bool volcanic_licm_loop(struct volcanic_licm *licm, nir_loop *loop)
@@ -9797,6 +9823,38 @@ static bool volcanic_licm_cf_list(struct volcanic_licm *licm, struct exec_list *
    return progress;
 }
 
+/* Reads of a fixed descriptor only name shared registers. Loops can't hoist the
+ * arithmetic on them, such as image bounds, while they are inside.
+ */
+static bool volcanic_hoist_descriptors(nir_function_impl *impl)
+{
+   nir_block *start = nir_start_block(impl);
+   nir_cursor cursor = nir_before_block(start);
+   bool progress = false;
+
+   nir_foreach_block (block, impl) {
+      nir_foreach_instr_safe (instr, block) {
+         if (block == start || !is_descriptor_state(instr))
+            continue;
+         nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
+         const unsigned num_srcs = nir_intrinsic_infos[intr->intrinsic].num_srcs;
+
+         bool fixed = true;
+         for (unsigned i = 0; i < num_srcs; i++)
+            fixed &= nir_src_is_const(intr->src[i]) || nir_src_is_undef(intr->src[i]);
+         if (!fixed)
+            continue;
+
+         nir_instr_move(cursor, instr);
+         cursor = nir_after_instr(instr);
+         for (unsigned i = 0; i < num_srcs; i++)
+            nir_instr_move(nir_before_block(start), nir_def_instr(intr->src[i].ssa));
+         progress = true;
+      }
+   }
+   return nir_progress(progress, impl, nir_metadata_control_flow);
+}
+
 /* Hoist loop-invariant arithmetic, also out of conditional blocks, as long as
  * the loop does not end up needing more registers than the rest of the shader.
  */
@@ -9804,6 +9862,7 @@ bool pco_nir_opt_volcanic_licm(nir_shader *nir)
 {
    bool progress = false;
    nir_foreach_function_impl (impl, nir) {
+      progress |= volcanic_hoist_descriptors(impl);
       nir_metadata_require(impl, nir_metadata_block_index);
       unsigned num_defs = impl->ssa_alloc;
       struct volcanic_licm licm = {
