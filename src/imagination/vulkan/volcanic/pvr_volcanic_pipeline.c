@@ -10101,6 +10101,37 @@ pvr_volcanic_compile_vertex_with_retry(
    return shader;
 }
 
+static struct pvr_volcanic_clamp_state *
+pvr_volcanic_create_clamp_state(struct pvr_device *device,
+                                const void *fs_nir_blob,
+                                size_t fs_nir_size,
+                                const pco_data *fs_data,
+                                struct vk_pipeline_layout *layout)
+{
+   struct pvr_volcanic_clamp_state *cs =
+      vk_zalloc(&device->vk.alloc, sizeof(*cs), 8,
+                VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
+   if (!cs)
+      return NULL;
+
+   cs->fs_nir_blob = vk_alloc(&device->vk.alloc, fs_nir_size, 8,
+                              VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
+   cs->mem_ctx = ralloc_context(NULL);
+   if (!cs->fs_nir_blob || !cs->mem_ctx) {
+      ralloc_free(cs->mem_ctx);
+      vk_free(&device->vk.alloc, cs->fs_nir_blob);
+      vk_free(&device->vk.alloc, cs);
+      return NULL;
+   }
+   memcpy(cs->fs_nir_blob, fs_nir_blob, fs_nir_size);
+   cs->fs_nir_size = fs_nir_size;
+
+   mtx_init(&cs->lock, mtx_plain);
+   pvr_volcanic_save_draw_desc_data(&cs->fs_data, fs_data, cs->mem_ctx);
+   cs->layout = layout ? vk_pipeline_layout_ref(layout) : NULL;
+   return cs;
+}
+
 static void
 pvr_volcanic_save_clamp_state(struct pvr_device *device,
                               struct pvr_volcanic_pipeline *pipeline,
@@ -10109,48 +10140,145 @@ pvr_volcanic_save_clamp_state(struct pvr_device *device,
                               const pco_data *fs_data,
                               struct vk_pipeline_layout *layout)
 {
-   if (!pvr_volcanic_can_lazy_depth_clamp(pipeline, vs_nir, fs_nir))
-      return;
-
-   struct pvr_volcanic_clamp_state *cs =
-      vk_zalloc(&device->vk.alloc, sizeof(*cs), 8,
-                VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
-   if (!cs)
+   /* Already restored if only another part of the cache entry was invalid. */
+   if (pipeline->graphics.clamp_state ||
+       !pvr_volcanic_can_lazy_depth_clamp(pipeline, vs_nir, fs_nir))
       return;
 
    struct blob b;
    blob_init(&b);
    nir_serialize(&b, fs_nir, false);
-   if (b.out_of_memory) {
-      blob_finish(&b);
-      vk_free(&device->vk.alloc, cs);
-      return;
-   }
-
-   cs->fs_nir_blob = vk_alloc(&device->vk.alloc, b.size, 8,
-                              VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
-   if (!cs->fs_nir_blob) {
-      blob_finish(&b);
-      vk_free(&device->vk.alloc, cs);
-      return;
-   }
-   memcpy(cs->fs_nir_blob, b.data, b.size);
-   cs->fs_nir_size = b.size;
+   struct pvr_volcanic_clamp_state *cs =
+      b.out_of_memory ? NULL
+                      : pvr_volcanic_create_clamp_state(device, b.data, b.size,
+                                                        fs_data, layout);
    blob_finish(&b);
-
-   cs->mem_ctx = ralloc_context(NULL);
-   if (!cs->mem_ctx) {
-      vk_free(&device->vk.alloc, cs->fs_nir_blob);
-      vk_free(&device->vk.alloc, cs);
+   if (!cs)
       return;
-   }
 
-   mtx_init(&cs->lock, mtx_plain);
-   pvr_volcanic_save_draw_desc_data(&cs->fs_data, fs_data, cs->mem_ctx);
-   cs->layout = layout ? vk_pipeline_layout_ref(layout) : NULL;
    cs->fs_vp_start = pipeline->graphics.fs_fragcoord_vp_start;
    cs->fs_vp_count = pipeline->graphics.fs_fragcoord_vp_count;
    pipeline->graphics.clamp_state = cs;
+}
+
+static void
+pvr_volcanic_clamp_cache_key(const blake3_hash gfx_key, blake3_hash key_out)
+{
+   static const char name[] = "clamp_state";
+   struct mesa_blake3 bctx;
+   _mesa_blake3_init(&bctx);
+   _mesa_blake3_update(&bctx, name, sizeof(name));
+   _mesa_blake3_update(&bctx, gfx_key, sizeof(blake3_hash));
+   _mesa_blake3_final(&bctx, key_out);
+}
+
+/* Cached next to the binaries of pipelines with dynamic depth clamp. The entry
+ * only holds a zero if they never need the clamped variant.
+ */
+static void
+pvr_volcanic_cache_clamp_state(struct pvr_device *device,
+                               struct vk_pipeline_cache *cache,
+                               const struct pvr_volcanic_pipeline *pipeline,
+                               const blake3_hash gfx_key)
+{
+   if (!BITSET_TEST(pipeline->graphics.dynamic_states,
+                    MESA_VK_DYNAMIC_RS_DEPTH_CLAMP_ENABLE))
+      return;
+
+   const struct pvr_volcanic_clamp_state *cs = pipeline->graphics.clamp_state;
+   struct blob b;
+   blob_init(&b);
+   blob_write_uint32(&b, cs != NULL);
+   if (cs) {
+      pco_data fs_data = cs->fs_data;
+      pco_vs_data vs_data = cs->vs_data.vs;
+      fs_data.volcanic.gfx_ubo_sh = NULL;
+      vs_data.xfb_info = NULL;
+      for (unsigned i = 0; i < ARRAY_SIZE(fs_data.common.desc_sets); i++) {
+         /* Only tells the reader that an array follows. */
+         if (fs_data.common.desc_sets[i].bindings)
+            fs_data.common.desc_sets[i].bindings = (void *)(uintptr_t)1U;
+      }
+
+      blob_write_uint32(&b, cs->fs_vp_start);
+      blob_write_uint32(&b, cs->fs_vp_count);
+      blob_write_bytes(&b, &fs_data, sizeof(fs_data));
+      blob_write_bytes(&b, &vs_data, sizeof(vs_data));
+      for (unsigned i = 0; i < ARRAY_SIZE(fs_data.common.desc_sets); i++) {
+         const pco_descriptor_set_data *ds = &cs->fs_data.common.desc_sets[i];
+         if (ds->bindings)
+            blob_write_bytes(&b, ds->bindings,
+                             ds->binding_count * sizeof(*ds->bindings));
+      }
+      blob_write_uint32(&b, cs->fs_nir_size);
+      blob_write_bytes(&b, cs->fs_nir_blob, cs->fs_nir_size);
+   }
+
+   if (!b.out_of_memory) {
+      blake3_hash key;
+      pvr_volcanic_clamp_cache_key(gfx_key, key);
+      pvr_volcanic_cache_binary(device, cache, key, b.data, b.size);
+   }
+   blob_finish(&b);
+}
+
+/* Returns false if the entry is missing, so the pipeline must be compiled. */
+static bool
+pvr_volcanic_restore_clamp_state(struct pvr_device *device,
+                                 struct vk_pipeline_cache *cache,
+                                 struct pvr_volcanic_pipeline *pipeline,
+                                 const blake3_hash gfx_key,
+                                 void *mem_ctx)
+{
+   if (!BITSET_TEST(pipeline->graphics.dynamic_states,
+                    MESA_VK_DYNAMIC_RS_DEPTH_CLAMP_ENABLE))
+      return true;
+
+   blake3_hash key;
+   bool hit = false;
+   pvr_volcanic_clamp_cache_key(gfx_key, key);
+   struct vk_pipeline_cache_object *obj =
+      pvr_volcanic_lookup_binary(device, cache, key, &hit);
+   if (!obj)
+      return false;
+
+   const struct vk_raw_data_cache_object *raw =
+      container_of(obj, struct vk_raw_data_cache_object, base);
+   struct pvr_volcanic_clamp_state *cs = NULL;
+   struct blob_reader r;
+   blob_reader_init(&r, raw->data, raw->data_size);
+   const bool has_state = blob_read_uint32(&r) != 0U;
+   if (has_state) {
+      pco_data fs_data = { 0 };
+      pco_vs_data vs_data = { 0 };
+      const uint32_t vp_start = blob_read_uint32(&r);
+      const uint32_t vp_count = blob_read_uint32(&r);
+      blob_copy_bytes(&r, &fs_data, sizeof(fs_data));
+      blob_copy_bytes(&r, &vs_data, sizeof(vs_data));
+      for (unsigned i = 0; i < ARRAY_SIZE(fs_data.common.desc_sets); i++) {
+         pco_descriptor_set_data *ds = &fs_data.common.desc_sets[i];
+         if (r.overrun || !ds->bindings)
+            continue;
+         const size_t size = ds->binding_count * sizeof(*ds->bindings);
+         const void *bindings = blob_read_bytes(&r, size);
+         ds->bindings = bindings ? ralloc_memdup(mem_ctx, bindings, size) : NULL;
+      }
+      const uint32_t nir_size = blob_read_uint32(&r);
+      const void *nir = blob_read_bytes(&r, nir_size);
+      if (!r.overrun && nir) {
+         cs = pvr_volcanic_create_clamp_state(device, nir, nir_size, &fs_data,
+                                              pipeline->layout);
+      }
+      if (cs) {
+         cs->vs_data.vs = vs_data;
+         cs->fs_vp_start = vp_start;
+         cs->fs_vp_count = vp_count;
+         pipeline->graphics.clamp_state = cs;
+      }
+   }
+   const bool ok = !r.overrun && has_state == (cs != NULL);
+   vk_pipeline_cache_object_unref(&device->vk, obj);
+   return ok;
 }
 
 static void
@@ -14753,7 +14881,9 @@ VkResult PVR_PER_ARCH(CreateGraphicsPipelines)(
             const uint8_t *aux_bin = NULL;
             if (pvr_volcanic_deserialize_gfx_cache_entry(raw->data, raw->data_size,
                                                          has_aux_stages, &hdr_val,
-                                                         &vs_bin, &fs_bin, &aux_bin)) {
+                                                         &vs_bin, &fs_bin, &aux_bin) &&
+                pvr_volcanic_restore_clamp_state(device, cache, pipeline,
+                                                 cache_key, mem_ctx)) {
                const struct pvr_volcanic_gfx_cache_header *hdr = &hdr_val;
                struct pvr_volcanic_gfx_aux_cache_header aux_hdr;
                size_t aux_sub_off = 0U;
@@ -16022,6 +16152,7 @@ VkResult PVR_PER_ARCH(CreateGraphicsPipelines)(
 
             pvr_volcanic_cache_binary(device, cache, cache_key,
                                       blob_buf, total_size);
+            pvr_volcanic_cache_clamp_state(device, cache, pipeline, cache_key);
 
             /* When the FS does not use discard/demote, color_only_discard has
              * zero effect on codegen, so alias the opposite depth-write state
@@ -16039,6 +16170,8 @@ VkResult PVR_PER_ARCH(CreateGraphicsPipelines)(
                                                        alt_key)) {
                   pvr_volcanic_cache_binary(device, cache, alt_key,
                                             blob_buf, total_size);
+                  pvr_volcanic_cache_clamp_state(device, cache, pipeline,
+                                                 alt_key);
                }
             }
          }
