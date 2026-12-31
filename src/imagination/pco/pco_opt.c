@@ -557,6 +557,20 @@ static void pco_const_pool_tracker_init(struct pco_const_pool_tracker *pool,
    }
 }
 
+/* The condition of an if has its own block, right behind the one before the if. */
+static bool is_condition_of_next_if(const pco_instr *instr, pco_instr *cmp)
+{
+   pco_cf_node *if_node = cmp->parent_block->cf_node.parent;
+   if (cmp->op != PCO_OP_BCMP ||
+       cmp->parent_block->cf_node.flag != PCO_CF_NODE_FLAG_PROLOGUE ||
+       !if_node || if_node->type != PCO_CF_NODE_TYPE_IF ||
+       cmp != pco_first_instr(cmp->parent_block) ||
+       if_node->link.prev == pco_parent_cf_node_head(if_node))
+      return false;
+   return list_entry(if_node->link.prev, pco_cf_node, link) ==
+          &instr->parent_block->cf_node;
+}
+
 /* Let the Volcanic encoder stage a constant or shared register directly for the
  * consuming ALU rather than allocating a TEMP for the move.
  */
@@ -576,7 +590,9 @@ static bool fold_volcanic_alu_move(struct pco_use *uses,
 
    struct pco_use *use = &uses[move->dest[0].val];
    pco_instr *alu = use->instr;
-   if (!alu || alu->parent_block != move->parent_block ||
+   if (!alu ||
+       (alu->parent_block != move->parent_block &&
+        !(move->op == PCO_OP_MOVI32 && is_condition_of_next_if(move, alu))) ||
        pco_ref_get_bits(*use->psrc) != 32 || pco_ref_get_chans(*use->psrc) != 1)
       return false;
 
@@ -1143,21 +1159,7 @@ static bool pco_opt_vreg_mbyps(pco_shader *shader)
          pco_instr *use = single_use[id].instr;
          pco_ref *psrc = single_use[id].psrc;
          bool same_block = (use->parent_block == move->parent_block);
-         bool to_if_prologue = false;
-         if (!same_block &&
-             use->op == PCO_OP_BCMP &&
-             use->parent_block->cf_node.flag == PCO_CF_NODE_FLAG_PROLOGUE &&
-             use->parent_block->cf_node.parent &&
-             use->parent_block->cf_node.parent->type == PCO_CF_NODE_TYPE_IF &&
-             use == pco_first_instr(use->parent_block)) {
-            pco_cf_node *if_node = use->parent_block->cf_node.parent;
-            struct list_head *head = pco_parent_cf_node_head(if_node);
-            if (if_node->link.prev != head) {
-               pco_cf_node *prev =
-                  list_entry(if_node->link.prev, pco_cf_node, link);
-               to_if_prologue = (prev == &move->parent_block->cf_node);
-            }
-         }
+         bool to_if_prologue = is_condition_of_next_if(move, use);
          if ((!same_block && !to_if_prologue) ||
              use->op == PCO_OP_COMP ||
              !list_is_empty(&use->phi_srcs) ||
