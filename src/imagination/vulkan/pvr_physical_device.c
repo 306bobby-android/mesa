@@ -241,6 +241,7 @@ static void pvr_physical_device_get_supported_extensions(
       .EXT_global_priority = true,
       .EXT_global_priority_query = true,
       .EXT_graphics_pipeline_library = is_volcanic,
+      .EXT_host_image_copy = is_volcanic,
       .EXT_host_query_reset = true,
       .EXT_image_2d_view_of_3d = true,
       .EXT_image_drm_format_modifier = true,
@@ -571,9 +572,9 @@ static void pvr_physical_device_get_supported_features(
       /* Vulkan 1.4 / VK_EXT_pipeline_robustness */
       .pipelineRobustness = is_volcanic,
 
-      /* Vulkan 1.4 optional features (honest false) */
+      /* Vulkan 1.4 optional features */
       .pipelineProtectedAccess = false,
-      .hostImageCopy = false,
+      .hostImageCopy = is_volcanic,
 
       /* Vulkan 1.3 / VK_EXT_private_data */
       .privateData = true,
@@ -788,6 +789,29 @@ static bool pvr_physical_device_get_properties(
 
    const bool is_volcanic =
       dev_info->ident.arch == PVR_DEVICE_ARCH_VOLCANIC;
+
+   /* Layout transitions do nothing to images that allow host transfers. */
+   static VkImageLayout host_copy_layouts[] = {
+      VK_IMAGE_LAYOUT_GENERAL,
+      VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+      VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+      VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+      VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+      VK_IMAGE_LAYOUT_PREINITIALIZED,
+      VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL,
+      VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_STENCIL_READ_ONLY_OPTIMAL,
+      VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+      VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL,
+      VK_IMAGE_LAYOUT_STENCIL_ATTACHMENT_OPTIMAL,
+      VK_IMAGE_LAYOUT_STENCIL_READ_ONLY_OPTIMAL,
+      VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL,
+      VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL,
+      VK_IMAGE_LAYOUT_RENDERING_LOCAL_READ,
+      VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+      VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT,
+   };
 
    *properties = (struct vk_properties){
       /* Vulkan 1.0 */
@@ -1216,7 +1240,11 @@ static bool pvr_physical_device_get_properties(
       .dynamicRenderingLocalReadDepthStencilAttachments = false,
       .dynamicRenderingLocalReadMultisampledAttachments = false,
 
-      /* Vulkan 1.4 / VK_EXT_host_image_copy (disabled) */
+      /* Vulkan 1.4 / VK_EXT_host_image_copy */
+      .copySrcLayoutCount = is_volcanic ? ARRAY_SIZE(host_copy_layouts) : 0U,
+      .pCopySrcLayouts = host_copy_layouts,
+      .copyDstLayoutCount = is_volcanic ? ARRAY_SIZE(host_copy_layouts) : 0U,
+      .pCopyDstLayouts = host_copy_layouts,
       .identicalMemoryTypeRequirements = false,
 
       /* Vulkan 1.4 / VK_EXT_vertex_attribute_divisor / VK_KHR_vertex_attribute_divisor */
@@ -1375,6 +1403,10 @@ pvr_physical_device_setup_uuids(struct pvr_physical_device *const pdevice)
    memcpy(pdevice->vk.properties.pipelineCacheUUID,
           pdevice->cache_uuid,
           sizeof(pdevice->vk.properties.pipelineCacheUUID));
+
+   memcpy(pdevice->vk.properties.optimalTilingLayoutUUID,
+          pdevice->cache_uuid,
+          sizeof(pdevice->vk.properties.optimalTilingLayoutUUID));
 
    memcpy(pdevice->vk.properties.shaderBinaryUUID,
           pdevice->cache_uuid,

@@ -397,6 +397,10 @@ pvr_get_image_format_features2(struct pvr_physical_device *pdevice,
          flags |= VK_FORMAT_FEATURE_2_STORAGE_IMAGE_BIT;
    }
 
+   if (pdevice->dev_info.ident.arch == PVR_DEVICE_ARCH_VOLCANIC &&
+       (flags & VK_FORMAT_FEATURE_2_TRANSFER_SRC_BIT))
+      flags |= VK_FORMAT_FEATURE_2_HOST_IMAGE_TRANSFER_BIT;
+
    if (flags & VK_FORMAT_FEATURE_2_STORAGE_IMAGE_BIT) {
       flags |= VK_FORMAT_FEATURE_2_STORAGE_READ_WITHOUT_FORMAT_BIT |
                VK_FORMAT_FEATURE_2_STORAGE_WRITE_WITHOUT_FORMAT_BIT;
@@ -637,6 +641,8 @@ vk_image_usage_to_format_features(VkImageUsageFlagBits usage_flag)
    case VK_IMAGE_USAGE_TRANSFER_DST_BIT:
       return VK_FORMAT_FEATURE_2_TRANSFER_DST_BIT |
              VK_FORMAT_FEATURE_BLIT_DST_BIT;
+   case VK_IMAGE_USAGE_HOST_TRANSFER_BIT:
+      return VK_FORMAT_FEATURE_2_HOST_IMAGE_TRANSFER_BIT;
    case VK_IMAGE_USAGE_SAMPLED_BIT:
       return VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_BIT;
    case VK_IMAGE_USAGE_STORAGE_BIT:
@@ -731,7 +737,8 @@ pvr_get_image_format_properties(struct pvr_physical_device *pdevice,
 
    if (info->type == VK_IMAGE_TYPE_3D) {
       const VkImageUsageFlags transfer_usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
-                                               VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+                                               VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                                               VK_IMAGE_USAGE_HOST_TRANSFER_BIT;
 
       /* We don't support 3D depth/stencil images. */
       if (tiling_features2 & VK_FORMAT_FEATURE_2_DEPTH_STENCIL_ATTACHMENT_BIT) {
@@ -918,6 +925,16 @@ VkResult pvr_GetPhysicalDeviceImageFormatProperties2(
          ycbcr_props->combinedImageSamplerDescriptorCount = 1;
          break;
       }
+      case VK_STRUCTURE_TYPE_HOST_IMAGE_COPY_DEVICE_PERFORMANCE_QUERY: {
+         /* Host transfer usage turns off framebuffer compression. */
+         VkHostImageCopyDevicePerformanceQuery *perf = ext;
+         const bool same = !(pImageFormatInfo->usage &
+                             (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                              VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT));
+         perf->optimalDeviceAccess = same;
+         perf->identicalMemoryLayout = same;
+         break;
+      }
 #if defined(VK_USE_PLATFORM_ANDROID_KHR) && ANDROID_API_LEVEL >= 26
       case VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_USAGE_ANDROID: {
          VkAndroidHardwareBufferUsageANDROID *ahb_usage = (void *)ext;
@@ -966,6 +983,13 @@ VkResult pvr_GetPhysicalDeviceImageFormatProperties2(
          break;
 #ifdef VK_USE_PLATFORM_ANDROID_KHR
       case VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID:
+         /* Gralloc need not make the buffer CPU accessible. */
+         if (pImageFormatInfo->usage & VK_IMAGE_USAGE_HOST_TRANSFER_BIT) {
+            pImageFormatProperties->imageFormatProperties =
+               (VkImageFormatProperties){ 0 };
+            return VK_ERROR_FORMAT_NOT_SUPPORTED;
+         }
+
          /* AHB images are laid out linearly like the gralloc buffer, which
           * holds a single level and sample.
           */

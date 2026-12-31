@@ -207,6 +207,9 @@ void pvr_get_plane_subresource_layout(const struct pvr_image_plane *plane,
                                       uint32_t mip_level,
                                       uint32_t array_layer,
                                       VkSubresourceLayout *layout);
+uint64_t pvr_volcanic_host_memcpy_size(const struct pvr_image *image,
+                                       const VkImageSubresource *sub);
+
 void pvr_get_image_subresource_layout(const struct pvr_image *image,
                                       const VkImageSubresource *subresource,
                                       VkSubresourceLayout *layout);

@@ -6786,7 +6786,7 @@ main(int argc, char **argv)
    CHECK_TRUE(vk14.pushDescriptor == VK_TRUE, "pushDescriptor");
    CHECK_TRUE(vk14.pipelineRobustness == VK_TRUE, "pipelineRobustness");
    CHECK_TRUE(vk14.indexTypeUint8 == VK_TRUE, "indexTypeUint8");
-   CHECK_TRUE(vk14.hostImageCopy == VK_FALSE, "honest hostImageCopy==false");
+   CHECK_TRUE(vk14.hostImageCopy == VK_TRUE, "hostImageCopy");
    CHECK_TRUE(vk14.pipelineProtectedAccess == VK_FALSE,
               "honest pipelineProtectedAccess==false");
    CHECK_TRUE(vk12.shaderOutputViewportIndex == VK_FALSE,

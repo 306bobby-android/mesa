@@ -1536,7 +1536,8 @@ bptc_b2i_shadow_only(const struct pvr_image *img)
    return img && img->has_bptc_shadow &&
           img->bptc_shadow_bo && img->bptc_shadow_bo->bo &&
           img->bptc_shadow_bo->bo->map &&
-          (img->vk.usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) == 0U &&
+          (img->vk.usage & (VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                            VK_IMAGE_USAGE_HOST_TRANSFER_BIT)) == 0U &&
           (img->vk.create_flags &
            (VK_IMAGE_CREATE_ALIAS_BIT |
             VK_IMAGE_CREATE_BLOCK_TEXEL_VIEW_COMPATIBLE_BIT)) == 0U;
@@ -2291,6 +2292,172 @@ pvr_volcanic_execute_transfer_sub_cmd(struct pvr_device *device,
       if (src_result != VK_SUCCESS)
          return src_result;
    }
+   return VK_SUCCESS;
+}
+
+/* Packed depth/stencil aspects have no contiguous bytes to hand out, so their
+ * opaque copies are tightly packed texels.
+ */
+static bool host_memcpy_is_texels(const struct pvr_image *image,
+                                  VkImageAspectFlags aspect)
+{
+   return vk_format_has_depth(image->vk.format) &&
+          vk_format_has_stencil(image->vk.format) && aspect != 0U;
+}
+
+uint64_t pvr_volcanic_host_memcpy_size(const struct pvr_image *image,
+                                       const VkImageSubresource *sub)
+{
+   if (host_memcpy_is_texels(image, sub->aspectMask)) {
+      const VkExtent3D ext =
+         vk_image_mip_level_extent(&image->vk, sub->mipLevel);
+      return (uint64_t)ext.width * ext.height * ext.depth *
+             vk_format_get_blocksize(
+                vk_format_get_aspect_format(image->vk.format, sub->aspectMask));
+   }
+
+   VkSubresourceLayout layout;
+   pvr_get_plane_subresource_layout(
+      pvr_plane_from_aspect_const(image, sub->aspectMask),
+      sub->mipLevel, sub->arrayLayer, &layout);
+   return layout.size;
+}
+
+static VkResult host_memcpy_image(const struct transfer_map *image,
+                                  void *host,
+                                  const VkImageSubresourceLayers *sub,
+                                  bool to_image)
+{
+   struct transfer_surface s;
+   if (!image_surface(image, sub, &s))
+      return VK_ERROR_UNKNOWN;
+
+   const uint64_t size = pvr_volcanic_host_memcpy_size(
+      image->image,
+      &(VkImageSubresource){ sub->aspectMask, sub->mipLevel,
+                             sub->baseArrayLayer });
+   for (uint32_t layer = 0U; layer < s.layers; layer++) {
+      uint8_t *texels = s.base + layer * s.layer_pitch;
+      uint8_t *mem = (uint8_t *)host + layer * size;
+      memcpy(to_image ? texels : mem, to_image ? mem : texels, size);
+   }
+
+   if (to_image && image->image->has_bptc_shadow &&
+       !bptc_decode_shadow_region(image, NULL, sub, s.layers,
+                                  (VkOffset3D){ 0 }, s.extent, NULL))
+      return VK_ERROR_UNKNOWN;
+   return VK_SUCCESS;
+}
+
+static VkResult host_copy_region(const struct transfer_map *image,
+                                 void *host,
+                                 uint32_t row_length,
+                                 uint32_t image_height,
+                                 const VkImageSubresourceLayers *sub,
+                                 VkOffset3D offset,
+                                 VkExtent3D extent,
+                                 VkHostImageCopyFlags flags,
+                                 bool to_image)
+{
+   if ((flags & VK_HOST_IMAGE_COPY_MEMCPY_BIT) &&
+       !host_memcpy_is_texels(image->image, sub->aspectMask))
+      return host_memcpy_image(image, host, sub, to_image);
+
+   /* The application vouches for the size of its memory. */
+   const struct transfer_map mem = { .data = host, .size = UINT64_MAX };
+   const VkBufferImageCopy2 region = {
+      .sType = VK_STRUCTURE_TYPE_BUFFER_IMAGE_COPY_2,
+      .bufferRowLength = row_length,
+      .bufferImageHeight = image_height,
+      .imageSubresource = *sub,
+      .imageOffset = offset,
+      .imageExtent = extent,
+   };
+   return exec_buffer_image_copy(&region, &mem, image, to_image, NULL, NULL);
+}
+
+static VkResult host_map_image(struct pvr_device *device,
+                               VkImage image,
+                               bool write,
+                               struct transfer_map *map)
+{
+   *map = (struct transfer_map){ 0 };
+   return transfer_map(device, NULL, VK_NULL_HANDLE, image, 0U, 0U, write, true,
+                       map);
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL
+PVR_PER_ARCH(CopyMemoryToImage)(VkDevice _device,
+                                const VkCopyMemoryToImageInfo *pInfo)
+{
+   VK_FROM_HANDLE(pvr_device, device, _device);
+   struct transfer_map image;
+   VkResult result = host_map_image(device, pInfo->dstImage, true, &image);
+   if (result != VK_SUCCESS)
+      return result;
+
+   for (uint32_t i = 0U; i < pInfo->regionCount && result == VK_SUCCESS; i++) {
+      const VkMemoryToImageCopy *r = &pInfo->pRegions[i];
+      result = host_copy_region(&image, (void *)r->pHostPointer,
+                                r->memoryRowLength, r->memoryImageHeight,
+                                &r->imageSubresource, r->imageOffset,
+                                r->imageExtent, pInfo->flags, true);
+   }
+   VkResult unmap = transfer_unmap(device, NULL, &image, true, NULL);
+   return result != VK_SUCCESS ? result : unmap;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL
+PVR_PER_ARCH(CopyImageToMemory)(VkDevice _device,
+                                const VkCopyImageToMemoryInfo *pInfo)
+{
+   VK_FROM_HANDLE(pvr_device, device, _device);
+   struct transfer_map image;
+   VkResult result = host_map_image(device, pInfo->srcImage, false, &image);
+   if (result != VK_SUCCESS)
+      return result;
+
+   for (uint32_t i = 0U; i < pInfo->regionCount && result == VK_SUCCESS; i++) {
+      const VkImageToMemoryCopy *r = &pInfo->pRegions[i];
+      result = host_copy_region(&image, r->pHostPointer,
+                                r->memoryRowLength, r->memoryImageHeight,
+                                &r->imageSubresource, r->imageOffset,
+                                r->imageExtent, pInfo->flags, false);
+   }
+   VkResult unmap = transfer_unmap(device, NULL, &image, false, NULL);
+   return result != VK_SUCCESS ? result : unmap;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL
+PVR_PER_ARCH(CopyImageToImage)(VkDevice _device,
+                               const VkCopyImageToImageInfo *pInfo)
+{
+   VK_FROM_HANDLE(pvr_device, device, _device);
+   struct transfer_map src, dst;
+   VkResult result = host_map_image(device, pInfo->srcImage, false, &src);
+   if (result != VK_SUCCESS)
+      return result;
+   result = host_map_image(device, pInfo->dstImage, true, &dst);
+   if (result != VK_SUCCESS) {
+      transfer_unmap(device, NULL, &src, false, NULL);
+      return result;
+   }
+
+   for (uint32_t i = 0U; i < pInfo->regionCount && result == VK_SUCCESS; i++)
+      result = exec_image_copy(&pInfo->pRegions[i], &src, &dst, NULL);
+
+   VkResult unmap = transfer_unmap(device, NULL, &dst, true, NULL);
+   transfer_unmap(device, NULL, &src, false, NULL);
+   return result != VK_SUCCESS ? result : unmap;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL
+PVR_PER_ARCH(TransitionImageLayout)(
+   VkDevice _device,
+   uint32_t transitionCount,
+   const VkHostImageLayoutTransitionInfo *pTransitions)
+{
+   /* Layouts only matter to FBCDC, which host transfer images never use. */
    return VK_SUCCESS;
 }
 
@@ -4504,7 +4671,8 @@ bool pvr_volcanic_try_gpu_bptc_b2i(
     * step. Nothing below can fail, so a rejected raw copy leaves neither plane
     * written by the GPU and the CPU path replays the whole region.
     */
-   if ((img->vk.usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0U &&
+   if ((img->vk.usage & (VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                         VK_IMAGE_USAGE_HOST_TRANSFER_BIT)) != 0U &&
        !pvr_volcanic_try_gpu_twiddle_b2i(cmd_buffer, buf, img, r, true,
                                          rej_mask_out))
       return false;
@@ -4589,7 +4757,8 @@ bool pvr_volcanic_try_gpu_bptc_i2i(
    /* As for uploads, nothing below can fail and a rejected copy of the blocks
     * records nothing.
     */
-   if ((dst_img->vk.usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0U &&
+   if ((dst_img->vk.usage & (VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                             VK_IMAGE_USAGE_HOST_TRANSFER_BIT)) != 0U &&
        !pvr_volcanic_try_gpu_twiddle_i2i(cmd_buffer, src_img, dst_img, r))
       return false;
 

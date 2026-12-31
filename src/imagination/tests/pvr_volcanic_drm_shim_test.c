@@ -10786,7 +10786,7 @@ static int run_shim_test_cache(enum fence_mode mode,
          assert(feat14.pushDescriptor == VK_TRUE);
          assert(feat14.pipelineRobustness == VK_TRUE);
          assert(feat14.indexTypeUint8 == VK_TRUE);
-         assert(feat14.hostImageCopy == VK_FALSE);
+         assert(feat14.hostImageCopy == VK_TRUE);
          assert(feat14.pipelineProtectedAccess == VK_FALSE);
          assert(cwe_caps.colorWriteEnable == VK_TRUE);
          assert(props2.properties.limits.maxTexelBufferElements >= 128U * 1024U * 1024U);

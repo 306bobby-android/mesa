@@ -1393,10 +1393,18 @@ void pvr_GetImageMemoryRequirements2(VkDevice _device,
     *    if the memory type 'i' in the VkPhysicalDeviceMemoryProperties
     *    structure for the physical device is supported for the resource.
     *
-    * All types are currently supported for images.
+    * Host transfers need a CPU mapping, all types are supported otherwise.
     */
-   const uint32_t memory_types =
-      (1ul << device->pdevice->memory.memoryTypeCount) - 1;
+   const struct pvr_physical_device *pdevice = device->pdevice;
+   uint32_t memory_types = (1ul << pdevice->memory.memoryTypeCount) - 1;
+   if ((image->vk.usage | image->vk.stencil_usage) &
+       VK_IMAGE_USAGE_HOST_TRANSFER_BIT) {
+      for (uint32_t i = 0U; i < pdevice->memory.memoryTypeCount; i++) {
+         if (!(pdevice->memory.memoryTypes[i].propertyFlags &
+               VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT))
+            memory_types &= ~BITFIELD_BIT(i);
+      }
+   }
 
    /* TODO: The returned size is aligned here in case of arrays/CEM (as is done
     * in GetImageMemoryRequirements()), but this should be known at image
