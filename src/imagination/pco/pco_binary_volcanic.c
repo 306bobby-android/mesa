@@ -2893,6 +2893,13 @@ struct vemit_ctx {
       uint8_t slot_idx;
       bool prologue_loaded;
    } brlt_stack[2];
+   /* Loops that hold their uniform bound in a SLOT for the exit test. */
+   unsigned loop_bound_depth;
+   struct vloop_bound {
+      const pco_instr *cmp;
+      const pco_instr *back;
+      uint8_t slot;
+   } loop_bounds[2];
    struct vslot_const_entry {
       bool valid;
       uint32_t val;
@@ -5049,7 +5056,7 @@ static bool vemit_int(struct vemit_ctx *vc, struct pco_volcanic_int i)
                { i.src1, 1 + (i.src1_fmt >= PCO_VOLCANIC_INT_FMT_U64) },
                { i.src2, 1 + (i.src2_fmt >= PCO_VOLCANIC_INT_FMT_U64) },
                { i.src3, 1 + (i.src3_fmt >= PCO_VOLCANIC_INT_FMT_U64) },
-               VWF_REG(i.movc || i.carry_sel ? VWF_P0 : pco_vreg_none()) },
+               VWF_REG(i.movc || (i.carry_sel && !i.pred_out_en) ? VWF_P0 : pco_vreg_none()) },
       .dst = { { i.dst0, i.dest_mask ? 1 + (i.dst_fmt >= PCO_VOLCANIC_INT_FMT_U64) : 0 },
                VWF_REG(i.dst1), VWF_REG(i.pred_out_en ? VWF_P0 : pco_vreg_none()) },
    };
@@ -12214,6 +12221,125 @@ static bool vnext_is_csf5_wgbarrier(const struct vemit_ctx *vc,
           pco_instr_get_mutex_op(next) == PCO_MUTEX_OP_RELEASE_WAKEUP;
 }
 
+/* Whether `cmp` sets p0 from the result of the in-place addition `add`. */
+static bool vadd_feeds_test(const pco_instr *add, const pco_instr *cmp)
+{
+   if (add->op != PCO_OP_IADD32 || cmp->op != PCO_OP_BCMP ||
+       !pco_ref_is_null(add->src[2]) || !pco_ref_is_pred(cmp->dest[0]) ||
+       pco_instr_get_exec_cnd(add) != pco_instr_get_exec_cnd(cmp) ||
+       (pco_instr_has_rpt(add) && pco_instr_get_rpt(add) != 1U) ||
+       (pco_instr_has_rpt(cmp) && pco_instr_get_rpt(cmp) != 1U) ||
+       (pco_instr_has_end(add) && pco_instr_get_end(add)) ||
+       (pco_instr_has_end(cmp) && pco_instr_get_end(cmp)) ||
+       (pco_instr_has_atom(add) && pco_instr_get_atom(add)))
+      return false;
+   const pco_ref x = add->dest[0];
+   if (!pco_ref_is_reg(x) || pco_ref_get_reg_class(x) != PCO_REG_CLASS_TEMP ||
+       pco_ref_get_chans(x) != 1U || pco_ref_has_mods_set(add->src[0]) ||
+       pco_ref_has_mods_set(add->src[1]) || pco_ref_has_mods_set(cmp->src[0]) ||
+       pco_ref_has_mods_set(cmp->src[1]) || pco_ref_get_bits(x) != 32U ||
+       pco_ref_get_bits(cmp->src[0]) != 32U)
+      return false;
+   return pco_refs_are_equal(cmp->src[0], x, true) &&
+          !pco_refs_are_equal(cmp->src[1], x, true) &&
+          (pco_refs_are_equal(add->src[0], x, true) ||
+           pco_refs_are_equal(add->src[1], x, true));
+}
+
+/* Emit "x += y; p0 = x <op> bound" as one packet. The bound has to be zero, a
+ * constant, or the SLOT of vloop_reserve_bound().
+ */
+static bool vtry_emit_add_test(struct vemit_ctx *vc,
+                               enum pco_volcanic_cc cc,
+                               pco_instr *add,
+                               bool *fatal)
+{
+   *fatal = false;
+   const pco_instr *cmp = pco_next_instr(add);
+   enum pco_volcanic_int_fmt fmt;
+   enum pco_volcanic_int_op op;
+   if (!cmp || cmp->parent_block != add->parent_block ||
+       !vadd_feeds_test(add, cmp) ||
+       !vmap_tst_type_int_fmt(pco_instr_get_tst_type_main(cmp), &fmt) ||
+       !vmap_int_cmp(pco_instr_get_tst_op_main(cmp), &op))
+      return false;
+   if (op == PCO_VOLCANIC_INT_TEST_EQ || op == PCO_VOLCANIC_INT_TEST_NEQ)
+      fmt = PCO_VOLCANIC_INT_FMT_S32;
+
+   const unsigned x = pco_refs_are_equal(add->src[0], add->dest[0], true) ? 0U : 1U;
+   const pco_ref y = add->src[1U - x];
+   struct pco_volcanic_reg dst, src, inc, bound = pco_vreg(PCO_VOLCANIC_BANK_SC, 0);
+   if (!vmap_ref(vc, add->dest[0], &dst) || dst.bank != PCO_VOLCANIC_BANK_TEMP ||
+       !vmap_alu_ref(vc, cc, add->src[x], &src) || src.bank != PCO_VOLCANIC_BANK_TEMP)
+      return false;
+
+   uint32_t val = 0U;
+   uint32_t bound_val = 0U;
+   const bool bound_const = vref_const_val(cmp->src[1], &bound_val);
+   if (!bound_const) {
+      const struct vloop_bound *loop =
+         vc->loop_bound_depth ? &vc->loop_bounds[vc->loop_bound_depth - 1U] : NULL;
+      if (!loop || loop->cmp != cmp)
+         return false;
+      bound = pco_vreg(PCO_VOLCANIC_BANK_SLOT, loop->slot);
+   }
+
+   enum pco_volcanic_int_fmt inc_fmt = fmt;
+   uint8_t inc_elem = 0U;
+   if (vref_const_val(y, &val)) {
+      uint16_t sc = 0U;
+      const int sc32 = pco_volcanic_sc_lookup(val);
+      if (sc32 >= 0) {
+         inc = pco_vreg(PCO_VOLCANIC_BANK_SC, (uint16_t)sc32);
+      } else if (pco_volcanic_sc_lookup_u8(val, &sc, &inc_elem)) {
+         inc = pco_vreg(PCO_VOLCANIC_BANK_SC, sc);
+         inc_fmt = PCO_VOLCANIC_INT_FMT_U8;
+      } else {
+         return false;
+      }
+   } else if (!vmap_alu_ref(vc, cc, y, &inc) || inc.bank != PCO_VOLCANIC_BANK_TEMP) {
+      return false;
+   }
+
+   if (bound_const && bound_val != 0U) {
+      bound = vemit_alloc_slot(vc);
+      if (!vemit_limm(vc, bound_val, bound)) {
+         *fatal = true;
+         return false;
+      }
+   }
+
+   vc->p0_valid = false;
+   if (!vemit_int(vc, (struct pco_volcanic_int){
+          .op = op,
+          .alu_mode = PCO_VOLCANIC_INT_MODE_ALU,
+          .cc = cc,
+          .sf = PCO_VOLCANIC_SF_NONE,
+          .res_fmt = PCO_VOLCANIC_INT_ALU_ADD,
+          .dst_fmt = fmt,
+          .dest_mask = true,
+          .pred_out_en = true,
+          /* Test the 32-bit result. Without this, a carry is part of it. */
+          .carry_sel = true,
+          .dst0 = dst,
+          .dst1 = pco_vreg_none(),
+          .src0 = inc,
+          .src1 = src,
+          .src2 = pco_vreg(PCO_VOLCANIC_BANK_SC, 0),
+          .src3 = bound,
+          .src0_fmt = inc_fmt,
+          .src0_elem = inc_elem,
+          .src1_fmt = fmt,
+          .src2_fmt = PCO_VOLCANIC_INT_FMT_U8,
+          .src3_fmt = bound.bank == PCO_VOLCANIC_BANK_SC ? PCO_VOLCANIC_INT_FMT_U8 : fmt,
+       })) {
+      *fatal = true;
+      return false;
+   }
+   vc->elided_instr = cmp;
+   return true;
+}
+
 static bool vemit_pco_instr(struct vemit_ctx *vc, pco_instr *instr);
 
 static unsigned vtap_occ_bucket(unsigned temps)
@@ -14267,6 +14393,11 @@ static bool vemit_pco_instr(struct vemit_ctx *vc, pco_instr *instr)
       if (!vmap_ref(vc, instr->dest[0], &dst))
          return false;
       if (instr->op == PCO_OP_IADD32) {
+         bool fatal;
+         if (vtry_emit_add_test(vc, cc, instr, &fatal))
+            break;
+         if (fatal)
+            return false;
          if (!vemit_pco_iadd32(vc, cc, fmt, dst, instr))
             return false;
          break;
@@ -18624,6 +18755,204 @@ static bool vbrlt_try_begin_loop(struct vemit_ctx *vc, pco_block *prologue)
    return true;
 }
 
+static pco_instr *vclone_instr(pco_builder *b, const pco_instr *instr)
+{
+   pco_instr *copy =
+      pco_instr_create(b->func, instr->num_dests, instr->num_srcs);
+   copy->op = instr->op;
+   memcpy(copy->dest, instr->dest, instr->num_dests * sizeof(*copy->dest));
+   memcpy(copy->src, instr->src, instr->num_srcs * sizeof(*copy->src));
+   memcpy(copy->mod, instr->mod, sizeof(copy->mod));
+   copy->index = instr->index;
+   copy->live_temps = instr->live_temps;
+   memcpy(copy->live_temps_mask, instr->live_temps_mask,
+          sizeof(copy->live_temps_mask));
+   pco_builder_insert_instr(b, copy);
+   return copy;
+}
+
+/* Return the break out of the loop if `node` is "if (cond) break;". */
+static pco_instr *vloop_break_guard(const pco_loop *loop, pco_cf_node *node)
+{
+   if (!node || node->type != PCO_CF_NODE_TYPE_IF)
+      return NULL;
+   pco_if *guard = pco_cf_node_as_if(node);
+   if (!list_is_empty(&guard->else_body) || !list_is_empty(&guard->epilogue) ||
+       list_length(&guard->prologue) != 1U || list_length(&guard->then_body) != 1U)
+      return NULL;
+   pco_cf_node *then_node = pco_cf_node_head(&guard->then_body);
+   if (then_node->type != PCO_CF_NODE_TYPE_BLOCK)
+      return NULL;
+   pco_block *then_block = pco_cf_node_as_block(then_node);
+   if (list_length(&then_block->instrs) != 2U)
+      return NULL;
+   uint32_t adj = 0U;
+   pco_instr *mask = pco_first_instr(then_block);
+   pco_instr *br = pco_last_instr(then_block);
+   if (mask->op != PCO_OP_CNDSM || !vref_const_val(mask->src[1], &adj) ||
+       adj != 2U || br->op != PCO_OP_BR || !pco_instr_has_branch_cnd(br) ||
+       pco_instr_get_branch_cnd(br) != PCO_BRANCH_CND_ALLINST ||
+       br->target_cf_node != pco_cf_node_head((struct list_head *)&loop->epilogue))
+      return NULL;
+   return br;
+}
+
+/* Leave one branch per iteration in a loop that can't use CTRL.BRLT: the back
+ * branch falls out of the loop when a break at the end has masked all
+ * instances, and a short exit test at the top is repeated at the bottom.
+ */
+static pco_instr *vloop_test_at_bottom(pco_loop *loop, struct util_dynarray *br_targets)
+{
+   enum { MAX_REPEATED_INSTRS = 8 };
+
+   if (list_length(&loop->interlogue) != 1U || list_length(&loop->epilogue) != 1U ||
+       list_is_empty(&loop->body))
+      return NULL;
+   pco_block *interlogue = pco_cf_node_as_block(pco_cf_node_head(&loop->interlogue));
+   pco_cf_node *head = pco_cf_node_head(&loop->body);
+   pco_instr *back = pco_first_instr(interlogue);
+   if (list_length(&interlogue->instrs) != 1U || back->op != PCO_OP_BR ||
+       back->target_cf_node != head || head->type != PCO_CF_NODE_TYPE_BLOCK)
+      return NULL;
+
+   pco_cf_node *last = pco_cf_node_tail(&loop->body);
+   if (last->type == PCO_CF_NODE_TYPE_BLOCK &&
+       list_is_empty(&pco_cf_node_as_block(last)->instrs))
+      last = vbrlt_cf_sibling_prev(last);
+   pco_instr *br = vloop_break_guard(loop, last);
+   if (br) {
+      pco_block *test =
+         pco_cf_node_as_block(pco_cf_node_head(&pco_cf_node_as_if(last)->prologue));
+      pco_instr_delete(br);
+      return pco_last_instr(test);
+   }
+
+   pco_cf_node *guard = vbrlt_cf_sibling_next(head);
+   br = vloop_break_guard(loop, guard);
+   pco_cf_node *rest = br ? vbrlt_cf_sibling_next(guard) : NULL;
+   if (!rest || rest->type != PCO_CF_NODE_TYPE_BLOCK)
+      return NULL;
+
+   pco_block *head_block = pco_cf_node_as_block(head);
+   pco_block *test_block =
+      pco_cf_node_as_block(pco_cf_node_head(&pco_cf_node_as_if(guard)->prologue));
+   if (list_length(&head_block->instrs) + list_length(&test_block->instrs) >
+       MAX_REPEATED_INSTRS)
+      return NULL;
+   pco_foreach_instr_in_block (instr, head_block) {
+      if (!vbrlt_op_is_pure_uniform(instr->op))
+         return NULL;
+   }
+   pco_foreach_instr_in_block (instr, test_block) {
+      if (instr->op != PCO_OP_BCMP && instr->op != PCO_OP_TSTZ &&
+          !vbrlt_op_is_pure_uniform(instr->op))
+         return NULL;
+   }
+
+   pco_builder b = pco_builder_create(back->parent_func, pco_cursor_before_instr(back));
+   pco_foreach_instr_in_block (instr, head_block)
+      vclone_instr(&b, instr);
+   pco_instr *test = NULL;
+   pco_foreach_instr_in_block (instr, test_block)
+      test = vclone_instr(&b, instr);
+   vclone_instr(&b, pco_first_instr(br->parent_block));
+   back->target_cf_node = rest;
+   vadd_branch_target(br_targets, pco_cf_node_as_block(rest));
+   return test;
+}
+
+static bool vinstrs_conflict(const pco_instr *a, const pco_instr *b)
+{
+   for (unsigned d = 0; d < a->num_dests; ++d) {
+      if (vbrlt_instr_reads_reg(b, a->dest[d]) || vbrlt_instr_writes_reg(b, a->dest[d]))
+         return true;
+   }
+   for (unsigned s = 0; s < a->num_srcs; ++s) {
+      if (vbrlt_instr_writes_reg(b, a->src[s]))
+         return true;
+   }
+   return false;
+}
+
+/* Move the addition that feeds the exit test next to it. */
+static bool vloop_join_add_and_test(const pco_loop *loop, pco_instr *cmp)
+{
+   if (cmp->op != PCO_OP_BCMP)
+      return false;
+   pco_block *block = cmp->parent_block;
+   for (pco_instr *in = pco_prev_instr(cmp);; in = pco_prev_instr(in)) {
+      if (!in || in->parent_block != block) {
+         /* Only the straight-line code before the test always leads to it. */
+         pco_cf_node *node = block->cf_node.parent == &loop->cf_node
+                                ? pco_cf_node_tail((struct list_head *)&loop->body)
+                                : vbrlt_cf_sibling_prev(block->cf_node.parent);
+         if (block != cmp->parent_block || !node || node->type != PCO_CF_NODE_TYPE_BLOCK)
+            return false;
+         block = pco_cf_node_as_block(node);
+         in = pco_last_instr(block);
+         if (!in)
+            return false;
+      }
+      if (vadd_feeds_test(in, cmp)) {
+         for (pco_instr *next = pco_next_instr(in); next != cmp; next = pco_next_instr(next)) {
+            if (vinstrs_conflict(in, next))
+               return false;
+         }
+         list_del(&in->link);
+         list_addtail(&in->link, &cmp->link);
+         in->parent_block = cmp->parent_block;
+         return true;
+      }
+      if (vbrlt_instr_writes_reg(in, cmp->src[0]))
+         return false;
+   }
+}
+
+/* Put a uniform loop bound in a SLOT, for vtry_emit_add_test(). */
+static bool vloop_reserve_bound(struct vemit_ctx *vc, pco_loop *loop, const pco_instr *cmp)
+{
+   const pco_ref bound = cmp->src[1];
+   uint32_t val;
+   if (vref_const_val(bound, &val) || vc->loop_bound_depth >= ARRAY_SIZE(vc->loop_bounds))
+      return true;
+
+   const unsigned free_slots =
+      BITFIELD_MASK(vc->func_uses_setl ? 3U : 4U) & ~vc->brlt_slot_mask;
+   pco_cf_node *prev = vbrlt_cf_sibling_prev(&loop->cf_node);
+   bool has_continue = false;
+   if (util_bitcount(free_slots) < 3U || !prev || prev->type != PCO_CF_NODE_TYPE_BLOCK ||
+       !vbrlt_cf_list_safe(&loop->body, &has_continue) ||
+       vbrlt_cf_list_writes_reg(&loop->body, bound) ||
+       !vbrlt_ref_is_uniform_in_block(pco_cf_node_as_block(prev), NULL, bound, 4U))
+      return true;
+
+   enum pco_volcanic_int_fmt fmt;
+   struct pco_volcanic_reg reg;
+   const unsigned slot = ffs(free_slots) - 1U;
+   if (!vmap_tst_type_int_fmt(pco_instr_get_tst_type_main(cmp), &fmt))
+      return true;
+   if (!vmap_ref(vc, bound, &reg) ||
+       !vemit_int_add(vc, PCO_VOLCANIC_CC_ALWAYS, fmt,
+                      pco_vreg(PCO_VOLCANIC_BANK_SLOT, slot), reg, false, false,
+                      pco_vreg(PCO_VOLCANIC_BANK_SC, 0), false, false))
+      return false;
+   vc->brlt_slot_mask |= BITFIELD_BIT(slot);
+   vc->loop_bounds[vc->loop_bound_depth++] = (struct vloop_bound){
+      .cmp = cmp,
+      .back = pco_last_instr(pco_cf_node_as_block(pco_cf_node_head(&loop->interlogue))),
+      .slot = (uint8_t)slot,
+   };
+   return true;
+}
+
+/* Prepare a loop that can't use CTRL.BRLT. */
+static bool vloop_begin(struct vemit_ctx *vc, pco_loop *loop, struct util_dynarray *br_targets)
+{
+   pco_instr *test = vloop_test_at_bottom(loop, br_targets);
+   return !test || !vloop_join_add_and_test(loop, test) ||
+          vloop_reserve_bound(vc, loop, test);
+}
+
 static bool vbrlt_emit_prologue_load(struct vemit_ctx *vc)
 {
    assert(vc->brlt_depth > 0U);
@@ -19855,8 +20184,13 @@ bool pco_encode_volcanic_shader(pco_ctx *ctx, pco_shader *shader)
               block != vc.brlt_stack[vc.brlt_depth - 1U].guard_then_block)) {
             if (block->cf_node.flag == PCO_CF_NODE_FLAG_PROLOGUE &&
                 block->cf_node.parent &&
-                block->cf_node.parent->type == PCO_CF_NODE_TYPE_LOOP)
-               vbrlt_try_begin_loop(&vc, block);
+                block->cf_node.parent->type == PCO_CF_NODE_TYPE_LOOP &&
+                !vbrlt_try_begin_loop(&vc, block) &&
+                !vloop_begin(&vc, pco_cf_node_as_loop(block->cf_node.parent),
+                             &br_targets)) {
+               ok = false;
+               break;
+            }
          }
 
          const bool brlt_skip_block =
@@ -19937,6 +20271,10 @@ bool pco_encode_volcanic_shader(pco_ctx *ctx, pco_shader *shader)
                vc.brlt_depth--;
                vc.brlt_slot_mask &= ~BITFIELD_BIT(vc.brlt_stack[vc.brlt_depth].slot_idx);
             }
+            if (vc.loop_bound_depth &&
+                instr == vc.loop_bounds[vc.loop_bound_depth - 1U].back)
+               vc.brlt_slot_mask &=
+                  ~BITFIELD_BIT(vc.loop_bounds[--vc.loop_bound_depth].slot);
             if (prev && (vc.wf_tail_enabled || prev->parent_block == block) &&
                 prev->op == PCO_OP_BR_SKIP_NEXT) {
                memset(vc.slot_const, 0, sizeof(vc.slot_const));
@@ -20058,7 +20396,8 @@ bool pco_encode_volcanic_shader(pco_ctx *ctx, pco_shader *shader)
       }
    }
 
-   assert(vc.brlt_depth == 0U && vc.brlt_slot_mask == 0U);
+   assert(vc.brlt_depth == 0U && vc.loop_bound_depth == 0U &&
+          vc.brlt_slot_mask == 0U);
    if (ok && !vc.failed) {
       ok = vpatch_branches(&vc);
       if (!ok)

@@ -32482,8 +32482,12 @@ test_volcanic_loop_break_pred(pco_ctx *volcanic_ctx)
     *    - Predicated CNDSM (p0=0, adj=2, cc2 in {1,3}) without if CNDST/CNDEND.
     *    - Interlogue omits CNDEND 1; CNDST 1.
     *    - BR.ALLINST after CNDSM targets epilogue CNDEND 2 directly.
+    *    - The test is repeated at the bottom, and BR.ANYPET there goes to the
+    *      instruction after the first test's branch.
+    *    A loop with the test at the end only has that one, and no BR.ALLINST.
+    *    One packet adds to its counter and tests it.
     */
-   {
+   for (unsigned at_end = 0; at_end < 2; at_end++) {
       nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_COMPUTE,
                                                      pco_ctx_nir_options(volcanic_ctx),
                                                      "volcanic_loop_break_pred_nocont");
@@ -32499,19 +32503,18 @@ test_volcanic_loop_break_pred(pco_ctx *volcanic_ctx)
       nir_variable *acc = nir_local_variable_create(b.impl, glsl_uint_type(), "acc");
       nir_variable *idx = nir_local_variable_create(b.impl, glsl_uint_type(), "idx");
       nir_store_var(&b, acc, nir_imm_int(&b, 0), 1);
-      nir_store_var(&b, idx, nir_imm_int(&b, 0), 1);
+      nir_store_var(&b, idx, at_end ? tid : nir_imm_int(&b, 0), 1);
 
       nir_push_loop(&b);
       {
          nir_def *i = nir_load_var(&b, idx);
-         nir_push_if(&b, nir_uge(&b, i, bound));
-         {
-            nir_jump(&b, nir_jump_break);
-         }
-         nir_pop_if(&b, NULL);
+         if (!at_end)
+            nir_break_if(&b, nir_uge(&b, i, bound));
 
          nir_store_var(&b, acc, nir_iadd(&b, nir_load_var(&b, acc), nir_iadd(&b, i, tid)), 1);
          nir_store_var(&b, idx, nir_iadd_imm(&b, i, 1), 1);
+         if (at_end)
+            nir_break_if(&b, nir_uge_imm(&b, nir_iadd_imm(&b, i, 1), 1000));
       }
       nir_pop_loop(&b, NULL);
 
@@ -32529,9 +32532,18 @@ test_volcanic_loop_break_pred(pco_ctx *volcanic_ctx)
       unsigned cndst1 = 0, cndend1 = 0, cndend2 = 0, cndsm_pred = 0;
       bool br_targets_cndend2 = false;
       bool prev_was_cndsm = false;
+      int32_t rest = -1, back = -1;
+      unsigned add_tests = 0;
       for (unsigned off = 0; off < dw;) {
          enum pco_volcanic_family fam = pco_volcanic_classify_w0(w[off]);
          unsigned len = pco_volcanic_packet_len(w + off, dw - off);
+         struct pco_volcanic_int in;
+         if (pco_volcanic_decode_int(w + off, dw - off, &in, NULL) &&
+             in.pred_out_en && in.dest_mask) {
+            assert(in.res_fmt == PCO_VOLCANIC_INT_ALU_ADD && in.carry_sel);
+            assert(in.src3.bank == PCO_VOLCANIC_BANK_SLOT);
+            add_tests++;
+         }
          if (fam == PCO_VOLCANIC_FAM_COND) {
             struct pco_volcanic_cond cv;
             assert(pco_volcanic_decode_cond(w + off, dw - off, &cv, NULL));
@@ -32552,7 +32564,10 @@ test_volcanic_loop_break_pred(pco_ctx *volcanic_ctx)
          } else if (prev_was_cndsm && fam == PCO_VOLCANIC_FAM_CTRL) {
             struct pco_volcanic_ctrl ct;
             assert(pco_volcanic_decode_ctrl(w + off, dw - off, &ct, NULL));
+            if (ct.op == PCO_VOLCANIC_CTRL_BR && ct.bcc == 1U)
+               back = (int32_t)off + ((int32_t)((uint32_t)ct.imm << 2) >> 2);
             if (ct.op == PCO_VOLCANIC_CTRL_BR && ct.bcc == 2U) {
+               rest = (int32_t)(off + len);
                int32_t rel = (int32_t)((uint32_t)ct.imm << 2) >> 2;
                int32_t tgt = (int32_t)off + rel;
                assert(tgt >= 0 && (unsigned)tgt < dw);
@@ -32567,11 +32582,13 @@ test_volcanic_loop_break_pred(pco_ctx *volcanic_ctx)
          prev_was_cndsm = false;
          off += len;
       }
-      assert(cndsm_pred == 1U);
+      assert(cndsm_pred == (at_end ? 1U : 2U));
       assert(cndst1 == 0U);
       assert(cndend1 == 0U);
       assert(cndend2 == 1U);
-      assert(br_targets_cndend2);
+      assert(br_targets_cndend2 == !at_end);
+      assert(add_tests == at_end);
+      assert(back >= 0 && (at_end ? rest == -1 : back == rest));
       ralloc_free(b.shader);
    }
 
