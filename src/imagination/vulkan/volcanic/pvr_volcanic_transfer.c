@@ -2318,7 +2318,10 @@ void pvr_volcanic_finish_gpu_xfer(struct pvr_device *device, bool unquiesced)
          device, device->volcanic.blit_pipes[i].pipe, unquiesced);
       device->volcanic.blit_pipes[i].pipe = VK_NULL_HANDLE;
    }
+   vk_free(&device->vk.alloc, device->volcanic.blit_pipes);
+   device->volcanic.blit_pipes = NULL;
    device->volcanic.blit_pipe_count = 0U;
+   device->volcanic.blit_pipe_cap = 0U;
 
    for (uint32_t i = 0U; i < device->volcanic.fbcdc_b2i_pipe_count; i++) {
       pvr_volcanic_destroy_internal_pipeline(
@@ -2874,10 +2877,22 @@ static VkPipeline pvr_volcanic_get_gpu_blit_pipeline(struct pvr_device *device,
          d32_mod = vk_shader_module_from_nir(d32_nir);
          fs_mod = vk_shader_module_to_handle(&d32_mod);
       }
+      /* Command buffers use the pipelines, so grow instead of evicting. */
+      if (device->volcanic.blit_pipe_count == device->volcanic.blit_pipe_cap) {
+         const uint32_t cap = MAX2(device->volcanic.blit_pipe_cap * 2U, 16U);
+         struct pvr_volcanic_xfer_pipeline *pipes =
+            vk_realloc(&device->vk.alloc, device->volcanic.blit_pipes,
+                       cap * sizeof(*pipes), 8U,
+                       VK_SYSTEM_ALLOCATION_SCOPE_DEVICE);
+         if (pipes) {
+            device->volcanic.blit_pipes = pipes;
+            device->volcanic.blit_pipe_cap = cap;
+         }
+      }
       pipe = pvr_volcanic_get_cached_gfx_xfer_pipeline_locked(
          device, dst_fmt, fs_mod, device->volcanic.blit_pl,
          device->volcanic.blit_pipes, &device->volcanic.blit_pipe_count,
-         ARRAY_SIZE(device->volcanic.blit_pipes), samples, aspect, mode);
+         device->volcanic.blit_pipe_cap, samples, aspect, mode);
       ralloc_free(d32_nir);
    }
    simple_mtx_unlock(&device->volcanic.gpu_xfer_mtx);

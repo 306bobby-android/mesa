@@ -235,8 +235,9 @@ struct pvr_device {
       VkSampler blit_samplers[2];
       VkShaderModule blit_vs;
       VkShaderModule blit_fs;
-      struct pvr_volcanic_xfer_pipeline blit_pipes[64];
+      struct pvr_volcanic_xfer_pipeline *blit_pipes;
       uint32_t blit_pipe_count;
+      uint32_t blit_pipe_cap;
       VkPipelineLayout fbcdc_b2i_pl;
       struct pvr_volcanic_xfer_pipeline fbcdc_b2i_pipes[16];
       uint32_t fbcdc_b2i_pipe_count;
