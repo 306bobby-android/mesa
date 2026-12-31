@@ -10090,9 +10090,15 @@ static void pvr_volcanic_cmd_copy_buffer_image(
       uint64_t *rej_ptr = track_b2i_rej ? &b2i_rej : NULL;
 
       if (gpu_base_ok && img->fbcdc.bound) {
-         handled = to_image
-                      ? pvr_volcanic_try_gpu_fbcdc_b2i(cmd_buffer, buf, img, r)
-                      : pvr_volcanic_try_gpu_fbcdc_i2b(cmd_buffer, buf, img, r);
+         if (to_image) {
+            const uint32_t done = pvr_volcanic_try_gpu_fbcdc_b2i(
+               cmd_buffer, buf, img, r, regionCount - i);
+            handled = done > 0U;
+            if (handled)
+               i += done - 1U;
+         } else {
+            handled = pvr_volcanic_try_gpu_fbcdc_i2b(cmd_buffer, buf, img, r);
+         }
          if (!handled && track_b2i_rej)
             b2i_rej |= PVR_DIAG_B2I_REJ_PATH_FBCDC;
       } else if (to_image && img && img->has_bptc_shadow && gpu_xfer_en) {

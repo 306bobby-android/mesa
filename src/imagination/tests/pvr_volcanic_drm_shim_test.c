@@ -20374,7 +20374,10 @@ static int run_gpu_bptc_decode_child(void)
       }
       assert(cnt == 1);
    }
-   assert(dev->volcanic.twiddle_copy_pipe != VK_NULL_HANDLE);
+   bool has_twiddle_copy = false;
+   for (unsigned i = 0; i < ARRAY_SIZE(dev->volcanic.twiddle_copy_pipes); i++)
+      has_twiddle_copy |= dev->volcanic.twiddle_copy_pipes[i] != VK_NULL_HANDLE;
+   assert(has_twiddle_copy);
 
    /* Upload and readback of a TRANSFER_SRC image never leave the GPU. */
    assert(p_vkResetCommandBuffer(cmd, 0) == VK_SUCCESS);
@@ -37035,8 +37038,9 @@ static void check_fbcdc_b2i_helper_guard(void)
          .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
       };
       assert(p_vkBeginCommandBuffer(cb, &bi) == VK_SUCCESS);
+      /* Too unaligned to be sampled as an image. */
       const VkBufferImageCopy bic = {
-         .bufferOffset = 0U,
+         .bufferOffset = 4U,
          .bufferRowLength = 40U,
          .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0U, 0U, 1U },
          .imageOffset = { 5, 7, 0 },
@@ -37930,7 +37934,7 @@ static void check_d32s8_split_dual_fbcdc(void)
    assert(p_vkEndCommandBuffer(cb) == VK_SUCCESS);
 
    /* Must route through FBCDC copy pipelines, never the uncompressed D32S8 path. */
-   assert(pvr_dev->volcanic.fbcdc_b2i_pipe_count > 0U);
+   assert(pvr_dev->volcanic.fbcdc_extra_b2i_pipe_count > 0U);
    assert(pvr_dev->volcanic.fbcdc_i2i_pipe_count >= 2U);
    assert(pvr_dev->volcanic.fbcdc_i2b_pipe != VK_NULL_HANDLE);
    assert(pvr_dev->volcanic.fbcdc_stencil_i2b_pipe != VK_NULL_HANDLE);
@@ -38871,8 +38875,15 @@ static void check_fbcdc_int_transfer(void)
          .imageOffset = { 5, 7, 0 },
          .imageExtent = { 37U, 29U, 1U },
       };
+      /* The first is too unaligned to be sampled as an image. The others share
+       * one render.
+       */
+      VkBufferImageCopy uploads[3] = { buffer_copy, buffer_copy, buffer_copy };
+      uploads[0].bufferOffset = 4U;
+      uploads[2].imageOffset = (VkOffset3D){ 0, 40, 0 };
+      uploads[2].imageExtent = (VkExtent3D){ 64U, 16U, 1U };
       p_vkCmdCopyBufferToImage(cb, buffer, images[0], VK_IMAGE_LAYOUT_GENERAL,
-                               1U, &buffer_copy);
+                               3U, uploads);
       p_vkCmdCopyImageToBuffer(cb, images[0], VK_IMAGE_LAYOUT_GENERAL, buffer,
                                1U, &buffer_copy);
       const VkImageCopy copy = {
@@ -38897,7 +38908,7 @@ static void check_fbcdc_int_transfer(void)
          assert(sub->type != PVR_SUB_CMD_TYPE_TRANSFER);
          renders += sub->type == PVR_SUB_CMD_TYPE_GRAPHICS;
       }
-      assert(renders == (cases[i].same_layout ? 9U : 7U));
+      assert(renders == (cases[i].same_layout ? 10U : 8U));
 
       for (uint32_t j = 0U; j < 5U; j++) {
          p_vkDestroyImageView(device, views[j], NULL);
@@ -59648,7 +59659,8 @@ run_twiddle_vec_and_copy3d_128b_child(void)
    assert(sc->prof_xfer_w == 127U && sc->prof_xfer_h == 93U);
    assert(sc->prof_xfer_bytes == 127U * 93U * 4U);
 #endif
-   assert(pvr_volcanic_pipeline_from_handle(pvr_dev->volcanic.twiddle_copy_pipe)
+   /* 32-bit elements in tiles, to a twiddled image. */
+   assert(pvr_volcanic_pipeline_from_handle(pvr_dev->volcanic.twiddle_copy_pipes[6])
              ->compute.prof_hash == PVR_KICK_HASH_TWIDDLE_COPY);
 
    assert(p_vkResetCommandBuffer(cb, 0U) == VK_SUCCESS);

@@ -229,7 +229,6 @@ struct pvr_device {
          xfer_progs[PVR_VOLCANIC_XFER_PROG_COUNT];
       simple_mtx_t gpu_xfer_mtx;
       bool gpu_xfer_blit_ready;
-      bool gpu_xfer_comp_ready;
       VkDescriptorSetLayout blit_dsl;
       VkPipelineLayout blit_pl;
       VkSampler blit_samplers[2];
@@ -253,7 +252,8 @@ struct pvr_device {
       uint32_t fbcdc_i2i_pipe_count;
       VkPipelineLayout twiddle_copy_pl;
       VkShaderModule twiddle_copy_cs;
-      VkPipeline twiddle_copy_pipe;
+      /* Element size, tiled, and which sides are twiddled. */
+      VkPipeline twiddle_copy_pipes[24];
       VkPipelineLayout twiddle3d_b2i_pl;
       VkShaderModule twiddle3d_b2i_cs;
       VkPipeline twiddle3d_b2i_pipe;

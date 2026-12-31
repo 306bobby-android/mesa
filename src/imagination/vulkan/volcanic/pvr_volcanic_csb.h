@@ -289,6 +289,9 @@ struct pvr_volcanic_dce_indexed_draw_data {
    uint32_t first_instance;
 };
 
+/* STRIDE_IMAGE_WORD1.stride is 15 bits of texels, minus one. */
+#define PVR_VOLCANIC_MAX_TEX_STRIDE 32768U
+#define PVR_VOLCANIC_LINEAR_SURFACE_ALIGN 64U
 #define PVR_VOLCANIC_MAX_VIEWPORTS 16U
 #define PVR_VOLCANIC_MAX_PPP_DWORDS 115U
 

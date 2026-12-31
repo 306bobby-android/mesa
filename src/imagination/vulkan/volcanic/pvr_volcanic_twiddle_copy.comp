@@ -8,10 +8,9 @@
  * Callers verify src/dst BO ranges are strictly disjoint and each invocation
  * writes unique destination elements, so buffer references omit coherent.
  *
- * Push constant flags:
- *   bit 0: source is 2D Morton-twiddled (otherwise linear)
- *   bit 1: destination is 2D Morton-twiddled (otherwise linear)
- *   bit 2: 2x2 vectorized tile per invocation (aligned base & pitches)
+ * With TILED, an invocation copies a 64-byte tile that is contiguous in a
+ * twiddled surface: 4x4 32-bit, 4x2 64-bit or 2x2 128-bit elements. The first
+ * tile starts at the skew before the copied rectangle.
  */
 #version 450
 #extension GL_EXT_buffer_reference : require
@@ -19,11 +18,16 @@
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
-layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Src128 {
+layout(constant_id = 0) const bool SRC_TW = false;
+layout(constant_id = 1) const bool DST_TW = false;
+layout(constant_id = 2) const bool TILED = false;
+layout(constant_id = 3) const uint ELEM_BYTES = 4u;
+
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Src128 {
    uvec4 v;
 };
 
-layout(buffer_reference, std430, buffer_reference_align = 16) writeonly buffer Dst128 {
+layout(buffer_reference, std430, buffer_reference_align = 4) writeonly buffer Dst128 {
    uvec4 v;
 };
 
@@ -61,8 +65,8 @@ layout(push_constant) uniform PC {
    uint src_tw_h;
    uint dst_tw_w;
    uint dst_tw_h;
-   uint elem_bytes;
-   uint flags;
+   uint skew_x;
+   uint skew_y;
 } pc;
 
 uint part1by1(uint v)
@@ -109,110 +113,91 @@ uvec2 pixel_addr(uvec2 layer_va, uint x, uint y, uint row_pitch,
                  uint tw_w, uint tw_h, bool twiddled)
 {
    if (twiddled)
-      return add_mul(layer_va, twiddle_2d(x, y, tw_w, tw_h), pc.elem_bytes);
-   return add_mul(add_mul(layer_va, y, row_pitch), x, pc.elem_bytes);
+      return add_mul(layer_va, twiddle_2d(x, y, tw_w, tw_h), ELEM_BYTES);
+   return add_mul(add_mul(layer_va, y, row_pitch), x, ELEM_BYTES);
 }
 
 void copy_pixel(uvec2 src_layer, uvec2 dst_layer,
-                uint sx, uint sy, uint dx, uint dy,
-                bool src_tw, bool dst_tw)
+                uint sx, uint sy, uint dx, uint dy)
 {
    uvec2 sa = pixel_addr(src_layer, sx, sy, pc.src_row_pitch,
-                         pc.src_tw_w, pc.src_tw_h, src_tw);
+                         pc.src_tw_w, pc.src_tw_h, SRC_TW);
    uvec2 da = pixel_addr(dst_layer, dx, dy, pc.dst_row_pitch,
-                         pc.dst_tw_w, pc.dst_tw_h, dst_tw);
+                         pc.dst_tw_w, pc.dst_tw_h, DST_TW);
 
-   if (pc.elem_bytes == 16u) {
+   if (ELEM_BYTES == 16u) {
       Dst128(da).v = Src128(sa).v;
-   } else if (pc.elem_bytes == 8u) {
+   } else if (ELEM_BYTES == 8u) {
       Dst64(da).v = Src64(sa).v;
    } else {
       Dst32(da).v = Src32(sa).v;
    }
 }
 
-void copy_2x2_vec(uvec2 src_layer, uvec2 dst_layer,
-                  uint sx, uint sy, uint dx, uint dy,
-                  bool src_tw, bool dst_tw)
+void copy_tile(uvec2 src_layer, uvec2 dst_layer,
+               uint sx, uint sy, uint dx, uint dy)
 {
-   uvec2 sa00 = pixel_addr(src_layer, sx, sy, pc.src_row_pitch,
-                           pc.src_tw_w, pc.src_tw_h, src_tw);
-   uvec2 da00 = pixel_addr(dst_layer, dx, dy, pc.dst_row_pitch,
-                           pc.dst_tw_w, pc.dst_tw_h, dst_tw);
+   uvec2 sa = pixel_addr(src_layer, sx, sy, pc.src_row_pitch,
+                         pc.src_tw_w, pc.src_tw_h, SRC_TW);
+   uvec2 da = pixel_addr(dst_layer, dx, dy, pc.dst_row_pitch,
+                         pc.dst_tw_w, pc.dst_tw_h, DST_TW);
+   /* 16-byte steps of a linear tile: four rows of one, or two rows of two. */
+   const bool rows4 = ELEM_BYTES == 4u;
+   uvec4 v[4];
+   for (uint i = 0u; i < 4u; i++) {
+      uint off = SRC_TW ? i * 16u
+                 : rows4 ? i * pc.src_row_pitch
+                         : (i >> 1u) * pc.src_row_pitch + (i & 1u) * 16u;
+      v[i] = Src128(add_u32(sa, off)).v;
+   }
 
-   if (pc.elem_bytes == 4u) {
-      uvec4 pix;
-      if (src_tw) {
-         pix = Src128(sa00).v;
-      } else {
-         uvec2 r0 = Src64(sa00).v;
-         uvec2 r1 = Src64(add_u32(sa00, pc.src_row_pitch)).v;
-         pix = uvec4(r0, r1);
-      }
+   if (SRC_TW != DST_TW && ELEM_BYTES == 4u) {
+      /* Rows to 2x2 quads. The same swizzle goes back. */
+      uvec4 t[4] = v;
+      v[0] = uvec4(t[0].xy, t[1].xy);
+      v[1] = uvec4(t[0].zw, t[1].zw);
+      v[2] = uvec4(t[2].xy, t[3].xy);
+      v[3] = uvec4(t[2].zw, t[3].zw);
+   } else if (SRC_TW != DST_TW && ELEM_BYTES == 8u) {
+      uvec4 t = v[1];
+      v[1] = v[2];
+      v[2] = t;
+   }
 
-      if (dst_tw) {
-         Dst128(da00).v = pix;
-      } else {
-         Dst64(da00).v = pix.xy;
-         Dst64(add_u32(da00, pc.dst_row_pitch)).v = pix.zw;
-      }
-   } else if (pc.elem_bytes == 8u) {
-      uvec4 r0 = Src128(sa00).v;
-      uvec4 r1 = Src128(add_u32(sa00, src_tw ? 16u : pc.src_row_pitch)).v;
-      Dst128(da00).v = r0;
-      Dst128(add_u32(da00, dst_tw ? 16u : pc.dst_row_pitch)).v = r1;
-   } else {
-      uvec2 sa01 = add_u32(sa00, 16u);
-      uvec2 sa10 = add_u32(sa00, src_tw ? 32u : pc.src_row_pitch);
-      uvec2 sa11 = add_u32(sa10, 16u);
-      uvec2 da01 = add_u32(da00, 16u);
-      uvec2 da10 = add_u32(da00, dst_tw ? 32u : pc.dst_row_pitch);
-      uvec2 da11 = add_u32(da10, 16u);
-
-      uvec4 v00 = Src128(sa00).v;
-      uvec4 v01 = Src128(sa01).v;
-      uvec4 v10 = Src128(sa10).v;
-      uvec4 v11 = Src128(sa11).v;
-      Dst128(da00).v = v00;
-      Dst128(da01).v = v01;
-      Dst128(da10).v = v10;
-      Dst128(da11).v = v11;
+   for (uint i = 0u; i < 4u; i++) {
+      uint off = DST_TW ? i * 16u
+                 : rows4 ? i * pc.dst_row_pitch
+                         : (i >> 1u) * pc.dst_row_pitch + (i & 1u) * 16u;
+      Dst128(add_u32(da, off)).v = v[i];
    }
 }
 
 void main()
 {
-   bool src_tw = (pc.flags & 1u) != 0u;
-   bool dst_tw = (pc.flags & 2u) != 0u;
-   bool vec2x2 = (pc.flags & 4u) != 0u;
-
-   uint x = vec2x2 ? (gl_GlobalInvocationID.x << 1u) : gl_GlobalInvocationID.x;
-   uint y = vec2x2 ? (gl_GlobalInvocationID.y << 1u) : gl_GlobalInvocationID.y;
+   const uint tile_w = !TILED ? 1u : ELEM_BYTES == 16u ? 2u : 4u;
+   const uint tile_h = !TILED ? 1u : ELEM_BYTES == 4u ? 4u : 2u;
+   /* These wrap for elements before the rectangle, which fails the checks. */
+   uint x = gl_GlobalInvocationID.x * tile_w - (TILED ? pc.skew_x : 0u);
+   uint y = gl_GlobalInvocationID.y * tile_h - (TILED ? pc.skew_y : 0u);
    uint l = gl_GlobalInvocationID.z;
-
-   if (x >= pc.width || y >= pc.height || l >= pc.layers)
-      return;
 
    uvec2 src_layer = add_mul(pc.src_va, l, pc.src_layer_pitch);
    uvec2 dst_layer = add_mul(pc.dst_va, l, pc.dst_layer_pitch);
-   uint sx = pc.src_x0 + x;
-   uint sy = pc.src_y0 + y;
-   uint dx = pc.dst_x0 + x;
-   uint dy = pc.dst_y0 + y;
 
-   if (!vec2x2) {
-      copy_pixel(src_layer, dst_layer, sx, sy, dx, dy, src_tw, dst_tw);
+   if (TILED && x < pc.width && x + tile_w <= pc.width &&
+       y < pc.height && y + tile_h <= pc.height) {
+      copy_tile(src_layer, dst_layer, pc.src_x0 + x, pc.src_y0 + y,
+                pc.dst_x0 + x, pc.dst_y0 + y);
       return;
    }
 
-   if (x + 1u < pc.width && y + 1u < pc.height) {
-      copy_2x2_vec(src_layer, dst_layer, sx, sy, dx, dy, src_tw, dst_tw);
-      return;
+   for (uint j = 0u; j < tile_h; j++, y++) {
+      if (y >= pc.height)
+         continue;
+      for (uint i = 0u; i < tile_w; i++) {
+         if (x + i < pc.width)
+            copy_pixel(src_layer, dst_layer, pc.src_x0 + x + i, pc.src_y0 + y,
+                       pc.dst_x0 + x + i, pc.dst_y0 + y);
+      }
    }
-
-   copy_pixel(src_layer, dst_layer, sx, sy, dx, dy, src_tw, dst_tw);
-   if (x + 1u < pc.width)
-      copy_pixel(src_layer, dst_layer, sx + 1u, sy, dx + 1u, dy, src_tw, dst_tw);
-   if (y + 1u < pc.height)
-      copy_pixel(src_layer, dst_layer, sx, sy + 1u, dx, dy + 1u, src_tw, dst_tw);
 }

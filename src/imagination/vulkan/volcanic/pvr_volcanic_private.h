@@ -2661,11 +2661,12 @@ bool pvr_volcanic_try_gpu_fbcdc_i2b(
    struct pvr_buffer *buf,
    struct pvr_image *img,
    const VkBufferImageCopy2 *region);
-bool pvr_volcanic_try_gpu_fbcdc_b2i(
+uint32_t pvr_volcanic_try_gpu_fbcdc_b2i(
    struct pvr_volcanic_cmd_buffer *cmd_buffer,
    struct pvr_buffer *buf,
    struct pvr_image *img,
-   const VkBufferImageCopy2 *region);
+   const VkBufferImageCopy2 *regions,
+   uint32_t region_count);
 void pvr_volcanic_prof_xfer(struct pvr_volcanic_cmd_buffer *cmd_buffer,
                             uint32_t width,
                             uint32_t height,
