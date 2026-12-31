@@ -1477,6 +1477,9 @@ check_dxvk_device_and_xfb_streams(
    }, NULL, &route_stages[1].module) == VK_SUCCESS);
    VkGraphicsPipelineCreateInfo route_ci = pci;
    route_ci.pStages = route_stages;
+   VkPipelineRasterizationStateCreateInfo route_rs = *pci.pRasterizationState;
+   route_rs.rasterizerDiscardEnable = VK_FALSE;
+   route_ci.pRasterizationState = &route_rs;
    route_ci.pViewportState = &(VkPipelineViewportStateCreateInfo){
       .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
       .viewportCount = 2, .scissorCount = 2,

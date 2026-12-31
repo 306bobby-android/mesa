@@ -14925,6 +14925,43 @@ static VkResult pvr_volcanic_create_gpl_pipeline(
    return VK_SUCCESS;
 }
 
+/* Apps may leave invalid pointers to the state that is unused without
+ * rasterization.
+ */
+static VkGraphicsPipelineCreateInfo
+pvr_volcanic_clear_unused_state(const VkGraphicsPipelineCreateInfo *info)
+{
+   VkGraphicsPipelineCreateInfo out = *info;
+   const VkGraphicsPipelineLibraryCreateInfoEXT *gpl =
+      vk_find_struct_const(info->pNext, GRAPHICS_PIPELINE_LIBRARY_CREATE_INFO_EXT);
+   const VkPipelineLibraryCreateInfoKHR *libs =
+      vk_find_struct_const(info->pNext, PIPELINE_LIBRARY_CREATE_INFO_KHR);
+
+   /* The rasterization state itself is only valid in these cases. */
+   if ((libs && libs->libraryCount) ||
+       (gpl &&
+        (vk_graphics_pipeline_create_flags(info) & VK_PIPELINE_CREATE_2_LIBRARY_BIT_KHR) &&
+        !(gpl->flags & VK_GRAPHICS_PIPELINE_LIBRARY_PRE_RASTERIZATION_SHADERS_BIT_EXT)))
+      return out;
+
+   if (!info->pRasterizationState || !info->pRasterizationState->rasterizerDiscardEnable)
+      return out;
+
+   if (info->pDynamicState) {
+      for (uint32_t i = 0; i < info->pDynamicState->dynamicStateCount; i++) {
+         if (info->pDynamicState->pDynamicStates[i] ==
+             VK_DYNAMIC_STATE_RASTERIZER_DISCARD_ENABLE)
+            return out;
+      }
+   }
+
+   out.pViewportState = NULL;
+   out.pMultisampleState = NULL;
+   out.pDepthStencilState = NULL;
+   out.pColorBlendState = NULL;
+   return out;
+}
+
 VkResult PVR_PER_ARCH(CreateGraphicsPipelines)(
    VkDevice _device,
    VkPipelineCache pipelineCache,
@@ -14944,7 +14981,9 @@ VkResult PVR_PER_ARCH(CreateGraphicsPipelines)(
       cache = device->volcanic.mem_cache.cache;
 
    for (uint32_t i = 0; i < createInfoCount; i++) {
-      const VkGraphicsPipelineCreateInfo *info = &pCreateInfos[i];
+      const VkGraphicsPipelineCreateInfo used_info =
+         pvr_volcanic_clear_unused_state(&pCreateInfos[i]);
+      const VkGraphicsPipelineCreateInfo *info = &used_info;
       const int64_t pipeline_start_ns = os_time_get_nano();
       uint64_t stage_durations[8] = { 0 };
       struct pvr_diag_op_token diag_gfx_tok = { 0 };
