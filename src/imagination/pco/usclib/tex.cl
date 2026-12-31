@@ -284,15 +284,21 @@ usclib_volcanic_tex_state_address(uint2 tex_word1)
    return (uint2)(addr & 0xffffffff, addr >> 32);
 }
 
+/* Strided images have a single layer and part of their stride in these bits. */
 uint
-usclib_volcanic_tex_state_array_max(uint2 tex_word1)
+usclib_volcanic_tex_state_array_max(uint2 tex_word0, uint2 tex_word1)
 {
+   uint32_t word0[] = { tex_word0.x, tex_word0.y };
    uint32_t word1[] = { tex_word1.x, tex_word1.y };
+   struct VOLCANIC_TEXSTATE_IMAGE_WORD0 image_struct0;
    struct VOLCANIC_TEXSTATE_IMAGE_WORD1 image_struct1;
 
+   VOLCANIC_TEXSTATE_IMAGE_WORD0_unpack(word0, &image_struct0);
    VOLCANIC_TEXSTATE_IMAGE_WORD1_unpack(word1, &image_struct1);
 
-   return image_struct1.depth;
+   return image_struct0.textype == VOLCANIC_TEXSTATE_TEXTYPE_STRIDE
+             ? 0
+             : image_struct1.depth;
 }
 
 uint
@@ -317,21 +323,18 @@ usclib_volcanic_tex_state_size(uint2 tex_word0,
                                uint lod)
 {
    uint32_t word0[] = { tex_word0.x, tex_word0.y };
-   uint32_t word1[] = { tex_word1.x, tex_word1.y };
    uint32_t word2[] = { tex_word2.x, tex_word2.y };
    struct VOLCANIC_TEXSTATE_IMAGE_WORD0 image_struct0;
-   struct VOLCANIC_TEXSTATE_IMAGE_WORD1 image_struct1;
    struct VOLCANIC_TEXSTATE_IMAGE_WORD2 image_struct2;
 
    VOLCANIC_TEXSTATE_IMAGE_WORD0_unpack(word0, &image_struct0);
-   VOLCANIC_TEXSTATE_IMAGE_WORD1_unpack(word1, &image_struct1);
    VOLCANIC_TEXSTATE_IMAGE_WORD2_unpack(word2, &image_struct2);
 
    lod += image_struct2.baselevel;
 
    uint3 size_comps = (uint3)(image_struct0.width + 1,
                               image_struct0.height + 1,
-                              image_struct1.depth + 1);
+                              usclib_volcanic_tex_state_array_max(tex_word0, tex_word1) + 1);
 
    if (is_array)
       --num_comps;

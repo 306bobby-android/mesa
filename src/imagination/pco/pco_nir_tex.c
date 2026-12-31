@@ -911,7 +911,9 @@ static bool lower_tex(nir_builder *b, nir_tex_instr *tex, void *cb_data)
          nir_def *array_max =
             dev_info->ident.arch == PVR_DEVICE_ARCH_VOLCANIC
                ? usclib_volcanic_tex_state_array_max(
-                    b, nir_channels(b, tex_state, 0xc))
+                    b,
+                    nir_channels(b, tex_state, 0x3),
+                    nir_channels(b, tex_state, 0xc))
                : usclib_tex_state_array_max(b, tex_state);
          array_index = nir_iclamp(b, array_index, nir_imm_int(b, 0), array_max);
          if (is_cube_array)
@@ -1693,7 +1695,9 @@ volcanic_prep_formatless_store(nir_builder *b,
          nir_def *array_index = int_array_index;
          assert(array_index);
          nir_def *array_max =
-            usclib_volcanic_tex_state_array_max(b, nir_channels(b, tex_state, 0xc));
+            usclib_volcanic_tex_state_array_max(b,
+                                                nir_channels(b, tex_state, 0x3),
+                                                nir_channels(b, tex_state, 0xc));
          array_index = nir_iclamp(b, array_index, nir_imm_int(b, 0), array_max);
          nir_def *array_stride =
             nir_channel(b, tex_meta, PCO_IMAGE_META_LAYER_SIZE);
@@ -2505,7 +2509,9 @@ lower_image(nir_builder *b, nir_intrinsic_instr *intr, void *cb_data)
          nir_def *array_max =
             dev_info->ident.arch == PVR_DEVICE_ARCH_VOLCANIC
                ? usclib_volcanic_tex_state_array_max(
-                    b, nir_channels(b, tex_state, 0xc))
+                    b,
+                    nir_channels(b, tex_state, 0x3),
+                    nir_channels(b, tex_state, 0xc))
                : usclib_tex_state_array_max(b, tex_state);
          array_index = nir_iclamp(b, array_index, nir_imm_int(b, 0), array_max);
 
@@ -2738,7 +2744,9 @@ lower_image(nir_builder *b, nir_intrinsic_instr *intr, void *cb_data)
          nir_def *array_max =
             dev_info->ident.arch == PVR_DEVICE_ARCH_VOLCANIC
                ? usclib_volcanic_tex_state_array_max(
-                    b, nir_channels(b, tex_state, 0xc))
+                    b,
+                    nir_channels(b, tex_state, 0x3),
+                    nir_channels(b, tex_state, 0xc))
                : usclib_tex_state_array_max(b, tex_state);
          array_index = nir_iclamp(b, array_index, nir_imm_int(b, 0), array_max);
 
