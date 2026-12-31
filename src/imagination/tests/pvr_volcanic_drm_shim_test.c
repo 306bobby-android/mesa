@@ -5789,12 +5789,13 @@ static void check_async_gpu_transfer_and_pipelining(
     */
    const VkImageUsageFlags xfer_usage =
       VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+   /* These sizes are too far from a power of two to be twiddled. */
    struct transfer_test_image img_a =
       make_test_image(p_vkGetDeviceProcAddr, device, VK_FORMAT_R8G8B8A8_UNORM,
-                      (VkExtent3D){ 16, 8, 1 }, 1, 2, xfer_usage);
+                      (VkExtent3D){ 17, 9, 1 }, 1, 2, xfer_usage);
    struct transfer_test_image img_b =
       make_test_image(p_vkGetDeviceProcAddr, device, VK_FORMAT_R8G8B8A8_UNORM,
-                      (VkExtent3D){ 16, 8, 1 }, 1, 2,
+                      (VkExtent3D){ 17, 9, 1 }, 1, 2,
                       xfer_usage | VK_IMAGE_USAGE_STORAGE_BIT);
 
    VkCommandBuffer gpu_cb = VK_NULL_HANDLE;
@@ -5832,7 +5833,7 @@ static void check_async_gpu_transfer_and_pipelining(
       .bufferRowLength = pitch_texels,
       .bufferImageHeight = 8,
       .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
-      .imageExtent = { 16, 4, 1 },
+      .imageExtent = { 17, 4, 1 },
    };
    p_vkCmdCopyBufferToImage(gpu_cb, buf, img_a.image,
                             VK_IMAGE_LAYOUT_GENERAL, 1, &b2i_1d);
@@ -19893,7 +19894,7 @@ static void check_gpu_bptc_image_copy(PFN_vkGetDeviceProcAddr p_vkGetDeviceProcA
       [BC5_SRC] = { VK_FORMAT_BC5_UNORM_BLOCK, { 64, 64, 1 }, 1, 1, both },
       [NPOT_SRC] = { VK_FORMAT_BC7_UNORM_BLOCK, { 200, 104, 1 }, 8, 3, both },
       [NPOT_DST] = { VK_FORMAT_BC7_UNORM_BLOCK, { 100, 52, 1 }, 7, 3, both },
-      [RGBA32_SRC] = { VK_FORMAT_R32G32B32A32_UINT, { 16, 16, 1 }, 1, 1, both },
+      [RGBA32_SRC] = { VK_FORMAT_R32G32B32A32_UINT, { 17, 17, 1 }, 1, 1, both },
       [VOL_DST] = { VK_FORMAT_BC7_UNORM_BLOCK, { 32, 32, 4 }, 1, 1, both },
       [ALIAS_DST] = { VK_FORMAT_BC7_UNORM_BLOCK, { 64, 64, 1 }, 1, 1, both,
                       VK_IMAGE_CREATE_ALIAS_BIT },

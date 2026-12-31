@@ -18,6 +18,7 @@
 #include "util/simple_mtx.h"
 
 #define PVR_VOLCANIC_FBCDC_I2I_PIPE_CAP 40U
+#define PVR_VOLCANIC_FBCDC_MIN_TEXTURE_BYTES (256U * 1024U)
 /* Transfer modes from here on copy integers, one mode for each layout of the
  * channels. See pvr_volcanic_fbcdc_int_view().
  */
@@ -42,6 +43,7 @@ struct pvr_volcanic_fbcdc_pool {
    uint32_t slots_per_page;
    uint32_t page_size;
    uint32_t next_hint;
+   uint32_t used_count;
    struct pvr_bo *pages[PVR_VOLCANIC_FBCDC_MAX_PAGES];
    BITSET_DECLARE(used, VOLCANIC_FBCDC_DEFAULT_MAX_SLOTS);
 };
@@ -95,6 +97,8 @@ struct pvr_volcanic_fbcdc_table {
 struct pvr_volcanic_fbcdc_image {
    bool requested;
    bool bound;
+   /* Stays uncompressed if there are too few slots. */
+   bool optional;
    bool is_external;
    bool is_large;
    bool twiddled;

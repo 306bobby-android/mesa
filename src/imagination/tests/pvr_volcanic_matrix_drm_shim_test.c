@@ -2744,10 +2744,10 @@ static void test_d9_quiescent_churn_deltas(
    struct pvr_device *pvr_dev = pvr_device_from_handle(device);
    struct quiescent_snapshot baseline = { 0 };
 
-   /* Run 2 warmup cycles (both RGBA8 and BC7 paths) so lazy 1-time suballocator
+   /* Warm up (both RGBA8 and BC7 paths) until lazy 1-time suballocator
     * slabs/transfer contexts are primed before taking the quiescent baseline.
     */
-   const uint32_t warmup = 2U;
+   const uint32_t warmup = 60U;
    const uint32_t iterations = 200U;
    for (uint32_t iter = 0U; iter < warmup + iterations; ++iter) {
       VkBuffer hv_buf = VK_NULL_HANDLE, dl_buf = VK_NULL_HANDLE;

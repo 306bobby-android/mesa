@@ -276,6 +276,28 @@ pvr_volcanic_fbcdc_storage_supported(const struct pvr_device *device,
           pvr_volcanic_fbcdc_supports_gpu_transfer(image->vk.format);
 }
 
+/* Textures that are only copied to. Small ones don't gain enough for a slot. */
+static bool pvr_volcanic_fbcdc_wants_texture(const struct pvr_device *device,
+                                             const struct pvr_image *image)
+{
+   const VkImageUsageFlags usage = image->vk.usage;
+   const uint64_t width = image->vk.extent.width;
+   const uint64_t height = image->vk.extent.height;
+   const uint64_t padded = (uint64_t)util_next_power_of_two(width) *
+                           util_next_power_of_two(height);
+
+   return (usage & VK_IMAGE_USAGE_SAMPLED_BIT) &&
+          (usage & VK_IMAGE_USAGE_TRANSFER_DST_BIT) &&
+          !(usage & VK_IMAGE_USAGE_STORAGE_BIT) &&
+          !image->vk.external_handle_types &&
+          !vk_format_is_depth_or_stencil(image->vk.format) &&
+          pvr_volcanic_gpu_transfer_enabled(device) &&
+          pvr_volcanic_fbcdc_supports_gpu_transfer(image->vk.format) &&
+          width * height * vk_format_get_blocksize(image->vk.format) >=
+             PVR_VOLCANIC_FBCDC_MIN_TEXTURE_BYTES &&
+          padded * 4U <= width * height * 5U;
+}
+
 bool pvr_volcanic_fbcdc_setup_internal_image(const struct pvr_device *device,
                                              struct pvr_image *image,
                                              const VkImageCreateInfo *pCreateInfo)
@@ -285,10 +307,9 @@ bool pvr_volcanic_fbcdc_setup_internal_image(const struct pvr_device *device,
    if (!pvr_volcanic_fbcdc_is_enabled(device))
       return false;
 
-   const VkImageUsageFlags required_usage =
-      VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
-      VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
-   if (!(image->vk.usage & required_usage))
+   if (!(image->vk.usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT)) &&
+       !pvr_volcanic_fbcdc_wants_texture(device, image))
       return false;
 
    struct pvr_volcanic_draw_attr *da = device->volcanic.draw_attr;
@@ -462,6 +483,9 @@ bool pvr_volcanic_fbcdc_setup_internal_image(const struct pvr_device *device,
 
    image->fbcdc.requested = true;
    image->fbcdc.is_external = false;
+   image->fbcdc.optional =
+      !(image->vk.usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                           VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT));
    image->fbcdc.twiddled = true;
    image->fbcdc.lossy = false;
    image->fbcdc.split_ds = split_ds;
@@ -668,6 +692,7 @@ static VkResult pvr_volcanic_fbcdc_alloc_slot(
    assert(hw_slot < pool->max_slots);
 
    BITSET_SET(pool->used, chosen);
+   pool->used_count++;
    pool->next_hint = (chosen + 1U) % pool->max_slots;
 
    uint8_t *page_map = (uint8_t *)pool->pages[page_idx]->bo->map;
@@ -677,6 +702,20 @@ static VkResult pvr_volcanic_fbcdc_alloc_slot(
 
    simple_mtx_unlock(&table->mtx);
    return VK_SUCCESS;
+}
+
+/* Leave half of the slots to attachments. */
+static bool
+pvr_volcanic_fbcdc_has_spare_slots(struct pvr_volcanic_fbcdc_table *table,
+                                   bool is_large)
+{
+   const struct pvr_volcanic_fbcdc_pool *pool =
+      is_large ? &table->large_pool : &table->default_pool;
+
+   simple_mtx_lock(&table->mtx);
+   const bool spare = pool->used_count < pool->max_slots / 2U;
+   simple_mtx_unlock(&table->mtx);
+   return spare;
 }
 
 static void pvr_volcanic_fbcdc_free_slot(struct pvr_volcanic_fbcdc_table *table,
@@ -702,8 +741,10 @@ static void pvr_volcanic_fbcdc_free_slot(struct pvr_volcanic_fbcdc_table *table,
          const uint32_t slot_in_page =
             (uint32_t)((target_addr - base) / VOLCANIC_FBCDC_DESC_SIZE);
          const uint32_t bit = p * pool->slots_per_page + slot_in_page;
-         if (bit < pool->max_slots)
+         if (bit < pool->max_slots && BITSET_TEST(pool->used, bit)) {
             BITSET_CLEAR(pool->used, bit);
+            pool->used_count--;
+         }
          break;
       }
    }
@@ -1002,6 +1043,13 @@ VkResult pvr_volcanic_fbcdc_bind_image(struct pvr_device *device,
        p_atomic_read(&device->volcanic.fbcdc_table->has_storage_uab_layout)) {
       assert(image->planes[0].size <= image->total_size);
       image->fbcdc.storage = false;
+      return VK_SUCCESS;
+   }
+
+   if (image->fbcdc.optional &&
+       !pvr_volcanic_fbcdc_has_spare_slots(device->volcanic.fbcdc_table,
+                                           image->fbcdc.is_large)) {
+      assert(image->planes[0].size <= image->total_size);
       return VK_SUCCESS;
    }
 

@@ -70,6 +70,24 @@ static bool pvr_volcanic_needs_twiddled_depth(const struct pvr_image *image)
    return u_minify(width, image->vk.mip_levels - 1) < 8U;
 }
 
+/* The TPU and PBE are slower on rows, but a twiddled image is padded to powers
+ * of two. Images with mips are padded in either layout.
+ */
+static bool pvr_volcanic_prefers_twiddled(const struct pvr_image *image)
+{
+   if (image->vk.image_type != VK_IMAGE_TYPE_2D ||
+       image->vk.samples != VK_SAMPLE_COUNT_1_BIT ||
+       image->vk.external_handle_types ||
+       vk_format_is_depth_or_stencil(image->vk.format))
+      return false;
+
+   const uint64_t width = image->vk.extent.width;
+   const uint64_t height = image->vk.extent.height;
+   const uint64_t padded = (uint64_t)util_next_power_of_two(width) *
+                           util_next_power_of_two(height);
+   return image->vk.mip_levels > 1U || padded * 4U <= width * height * 5U;
+}
+
 static void pvr_image_init_memlayout(struct pvr_device *device,
                                      const VkImageCreateInfo *pCreateInfo,
                                      struct pvr_image *image)
@@ -87,6 +105,7 @@ static void pvr_image_init_memlayout(struct pvr_device *device,
                PVR_DEVICE_ARCH_VOLCANIC &&
                !vk_format_is_block_compressed(image->vk.format) &&
                !pvr_volcanic_needs_twiddled_depth(image) &&
+               !pvr_volcanic_prefers_twiddled(image) &&
                !(image->vk.create_flags & VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT) &&
                !(image->vk.array_layers > 1U &&
                  /* Strided images can't be fetched by layer, which attachment
