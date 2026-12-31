@@ -29,8 +29,10 @@
 #include "pvr_entrypoints.h"
 #include "pvr_formats.h"
 #include "pvr_macros.h"
+#include "pvr_nir_lower_ycbcr.h"
 #include "pvr_physical_device.h"
 #include "pvr_queue.h"
+#include "pvr_sampler.h"
 #include "pvr_volcanic_csb.h"
 #include "pvr_volcanic_diag_telemetry.h"
 #include "pvr_volcanic_private.h"
@@ -55,6 +57,7 @@
 #include "vk_pipeline_cache.h"
 #include "vk_pipeline_layout.h"
 #include "vk_util.h"
+#include "vk_ycbcr_conversion.h"
 
 #define PVR_VOLCANIC_GFX_CACHE_MAGIC        0x50564731U /* "PVG1" */
 #define PVR_VOLCANIC_GFX_AUX_CACHE_MAGIC    0x50564741U /* "PVGA" */
@@ -431,8 +434,65 @@ pvr_volcanic_hash_pipeline_layout(struct mesa_blake3 *ctx,
             lb->flags,
          };
          _mesa_blake3_update(ctx, lb_meta, sizeof(lb_meta));
+         for (uint32_t i = 0U;
+              lb->immutable_samplers && i < lb->immutable_sampler_count; i++) {
+            const struct pvr_sampler *sampler = lb->immutable_samplers[i];
+            const bool ycbcr_identity =
+               sampler && sampler->vk.ycbcr_conversion &&
+               sampler->vk.ycbcr_conversion->state.ycbcr_model ==
+                  VK_SAMPLER_YCBCR_MODEL_CONVERSION_YCBCR_IDENTITY;
+            _mesa_blake3_update(ctx, &ycbcr_identity, sizeof(ycbcr_identity));
+         }
       }
    }
+}
+
+static const struct vk_ycbcr_conversion_state *
+pvr_volcanic_lookup_ycbcr(const void *data,
+                          uint32_t set,
+                          uint32_t binding,
+                          uint32_t array_index)
+{
+   const struct vk_pipeline_layout *layout = data;
+   if (set >= layout->set_count || !layout->set_layouts[set])
+      return NULL;
+
+   const struct pvr_descriptor_set_layout *set_layout =
+      vk_to_pvr_descriptor_set_layout(layout->set_layouts[set]);
+   if (binding >= set_layout->binding_count)
+      return NULL;
+
+   const struct pvr_descriptor_set_layout_binding *b =
+      &set_layout->bindings[binding];
+   if (!b->immutable_samplers || !b->immutable_sampler_count)
+      return NULL;
+
+   const struct pvr_sampler *sampler =
+      b->immutable_samplers[MIN2(array_index, b->immutable_sampler_count - 1U)];
+   return sampler && sampler->vk.ycbcr_conversion
+             ? &sampler->vk.ycbcr_conversion->state
+             : NULL;
+}
+
+static VkResult
+pvr_volcanic_stage_to_nir(struct pvr_device *device,
+                          VkPipelineCreateFlags2KHR flags,
+                          const VkPipelineShaderStageCreateInfo *stage,
+                          const struct vk_pipeline_layout *layout,
+                          void *mem_ctx,
+                          nir_shader **nir_out)
+{
+   pco_ctx *ctx = device->pdevice->pco_ctx;
+   VkResult result = vk_pipeline_shader_stage_to_nir(&device->vk,
+                                                     flags,
+                                                     stage,
+                                                     pco_ctx_spirv_options(ctx),
+                                                     pco_ctx_nir_options(ctx),
+                                                     mem_ctx,
+                                                     nir_out);
+   if (result == VK_SUCCESS && *nir_out && layout)
+      nir_pvr_lower_ycbcr_tex(*nir_out, pvr_volcanic_lookup_ycbcr, layout);
+   return result;
 }
 
 static bool
@@ -7602,13 +7662,8 @@ static VkResult pvr_volcanic_compile_stage_nir(
    pco_shader *shader = NULL;
    VkResult result;
 
-   result = vk_pipeline_shader_stage_to_nir(&device->vk,
-                                            flags,
-                                            stage_info,
-                                            pco_ctx_spirv_options(ctx),
-                                            pco_ctx_nir_options(ctx),
-                                            mem_ctx,
-                                            &nir);
+   result = pvr_volcanic_stage_to_nir(device, flags, stage_info,
+                                            layout, mem_ctx, &nir);
    if (result != VK_SUCCESS)
       return result;
    if (!nir)
@@ -9166,6 +9221,7 @@ pvr_volcanic_load_stage_nir(struct pvr_device *device,
                             pco_ctx *ctx,
                             VkPipelineCreateFlags2KHR pipeline_flags,
                             const VkPipelineShaderStageCreateInfo *stage,
+                            const struct vk_pipeline_layout *layout,
                             const void *blob,
                             size_t blob_size,
                             void *mem_ctx)
@@ -9178,13 +9234,8 @@ pvr_volcanic_load_stage_nir(struct pvr_device *device,
    if (!stage)
       return NULL;
    nir_shader *nir = NULL;
-   VkResult res = vk_pipeline_shader_stage_to_nir(&device->vk,
-                                                  pipeline_flags,
-                                                  stage,
-                                                  pco_ctx_spirv_options(ctx),
-                                                  pco_ctx_nir_options(ctx),
-                                                  mem_ctx,
-                                                  &nir);
+   VkResult res = pvr_volcanic_stage_to_nir(device, pipeline_flags, stage,
+                                            layout, mem_ctx, &nir);
    return res == VK_SUCCESS ? nir : NULL;
 }
 
@@ -9195,7 +9246,7 @@ pvr_volcanic_rebuild_clamp_fs_pre_pp(const struct pvr_volcanic_pre_pp_src *src,
    void *tmp_ctx = ralloc_context(NULL);
    if (!tmp_ctx)
       return NULL;
-   nir_shader *nir = pvr_volcanic_load_stage_nir(src->device, src->ctx, 0, NULL,
+   nir_shader *nir = pvr_volcanic_load_stage_nir(src->device, src->ctx, 0, NULL, NULL,
                                                  src->fs_blob, src->fs_blob_size,
                                                  mem_ctx);
    if (!nir) {
@@ -9222,7 +9273,7 @@ pvr_volcanic_rebuild_gpl_vs_pre_pp(const struct pvr_volcanic_pre_pp_src *src,
       return NULL;
    nir_shader *vs_nir = pvr_volcanic_load_stage_nir(src->device, src->ctx,
                                                     src->pipeline_flags,
-                                                    src->vs_stage, NULL, 0,
+                                                    src->vs_stage, src->vs_layout, NULL, 0,
                                                     mem_ctx);
    if (!vs_nir) {
       ralloc_free(tmp_ctx);
@@ -9260,7 +9311,7 @@ pvr_volcanic_rebuild_gpl_fs_pre_pp(const struct pvr_volcanic_pre_pp_src *src,
       return NULL;
    nir_shader *fs_nir = pvr_volcanic_load_stage_nir(src->device, src->ctx,
                                                     src->pipeline_flags,
-                                                    src->fs_stage, NULL, 0,
+                                                    src->fs_stage, src->fs_layout, NULL, 0,
                                                     mem_ctx);
    if (!fs_nir) {
       ralloc_free(tmp_ctx);
@@ -9305,12 +9356,14 @@ pvr_volcanic_rebuild_linked_pre_pp(const struct pvr_volcanic_pre_pp_src *src,
    const bool has_fs = src->fs_stage || (src->fs_blob && src->fs_blob_size);
    nir_shader *vs_nir = has_vs
       ? pvr_volcanic_load_stage_nir(src->device, src->ctx, src->pipeline_flags,
-                                    src->vs_stage, src->vs_blob, src->vs_blob_size,
+                                    src->vs_stage, src->vs_layout,
+                                    src->vs_blob, src->vs_blob_size,
                                     src->is_fs ? tmp_ctx : mem_ctx)
       : NULL;
    nir_shader *fs_nir = has_fs
       ? pvr_volcanic_load_stage_nir(src->device, src->ctx, src->pipeline_flags,
-                                    src->fs_stage, src->fs_blob, src->fs_blob_size,
+                                    src->fs_stage, src->fs_layout,
+                                    src->fs_blob, src->fs_blob_size,
                                     src->is_fs ? mem_ctx : tmp_ctx)
       : NULL;
    if ((has_vs && !vs_nir) || (has_fs && !fs_nir)) {
@@ -11786,13 +11839,8 @@ static VkResult pvr_volcanic_gpl_compile_vs_lib(
       PVR_DIAG_OP_BEGIN(PVR_DIAG_OP_COMPILE);
    pvr_volcanic_diag_compile_begin_stage(vs_stage);
    nir_shader *vs_nir = NULL;
-   VkResult res = vk_pipeline_shader_stage_to_nir(&device->vk,
-                                                  pipeline->pipeline_flags,
-                                                  vs_stage,
-                                                  pco_ctx_spirv_options(ctx),
-                                                  pco_ctx_nir_options(ctx),
-                                                  mem_ctx,
-                                                  &vs_nir);
+   VkResult res = pvr_volcanic_stage_to_nir(device, pipeline->pipeline_flags, vs_stage,
+                                            stage_layout, mem_ctx, &vs_nir);
    if (res != VK_SUCCESS || !vs_nir) {
       pvr_volcanic_diag_compile_end_stage();
       PVR_DIAG_OP_END(diag_vs_tok);
@@ -12290,13 +12338,8 @@ static VkResult pvr_volcanic_gpl_compile_fs_lib(
       PVR_DIAG_OP_BEGIN(PVR_DIAG_OP_COMPILE);
    pvr_volcanic_diag_compile_begin_stage(fs_stage);
    nir_shader *fs_nir = NULL;
-   VkResult res = vk_pipeline_shader_stage_to_nir(&device->vk,
-                                                  pipeline->pipeline_flags,
-                                                  fs_stage,
-                                                  pco_ctx_spirv_options(ctx),
-                                                  pco_ctx_nir_options(ctx),
-                                                  mem_ctx,
-                                                  &fs_nir);
+   VkResult res = pvr_volcanic_stage_to_nir(device, pipeline->pipeline_flags, fs_stage,
+                                            stage_layout, mem_ctx, &fs_nir);
    if (res != VK_SUCCESS || !fs_nir) {
       pvr_volcanic_diag_compile_end_stage();
       PVR_DIAG_OP_END(diag_fs_tok);
@@ -13403,13 +13446,8 @@ static VkResult pvr_volcanic_gpl_serialize_stage_nir(
    nir_shader *nir = NULL;
    const bool stage_robust = pvr_volcanic_pipeline_robust_buffer_access(
       device, info ? info->pNext : NULL, stage_info->pNext);
-   VkResult res = vk_pipeline_shader_stage_to_nir(&device->vk,
-                                                  flags,
-                                                  stage_info,
-                                                  pco_ctx_spirv_options(ctx),
-                                                  pco_ctx_nir_options(ctx),
-                                                  mem_ctx,
-                                                  &nir);
+   VkResult res = pvr_volcanic_stage_to_nir(device, flags, stage_info,
+                                            info ? vk_pipeline_layout_from_handle(info->layout) : NULL, mem_ctx, &nir);
    if (res != VK_SUCCESS || !nir)
       return res != VK_SUCCESS ? res : vk_error(device, VK_ERROR_INITIALIZATION_FAILED);
 
@@ -15282,13 +15320,8 @@ VkResult PVR_PER_ARCH(CreateGraphicsPipelines)(
                                                        stage_info->pNext);
          nir_shader *nir = NULL;
          pvr_volcanic_diag_compile_begin_stage(stage_info);
-         result = vk_pipeline_shader_stage_to_nir(&device->vk,
-                                                  pipeline->pipeline_flags,
-                                                  stage_info,
-                                                  pco_ctx_spirv_options(ctx),
-                                                  pco_ctx_nir_options(ctx),
-                                                  mem_ctx,
-                                                  &nir);
+         result = pvr_volcanic_stage_to_nir(device, pipeline->pipeline_flags, stage_info,
+                                            pipeline->layout, mem_ctx, &nir);
          if (result == VK_SUCCESS && !nir)
             result = VK_ERROR_INITIALIZATION_FAILED;
          if (result != VK_SUCCESS) {
