@@ -256,7 +256,8 @@ usclib_volcanic_tex_state_levels(uint2 tex_word2)
 
    VOLCANIC_TEXSTATE_IMAGE_WORD2_unpack(word2, &image_struct2);
 
-   return image_struct2.num_mip_levels;
+   /* The field holds the last level. */
+   return image_struct2.num_mip_levels + 1;
 }
 
 uint
