@@ -159,6 +159,7 @@ static nir_def *lower_tex_query_lod(nir_builder *b,
                                     nir_def *coords,
                                     nir_def *smp_coeffs,
                                     pco_smp_params *params,
+                                    nir_def *tex_word2,
                                     pco_data *data,
                                     pco_ctx *ctx)
 {
@@ -189,6 +190,16 @@ static nir_def *lower_tex_query_lod(nir_builder *b,
             params->tex_state,
             params->smp_state,
             lod_dval_post_clamp);
+
+      data->common.uses.usclib = true;
+   } else if (ctx->dev_info->ident.arch == PVR_DEVICE_ARCH_VOLCANIC) {
+      /* The sampler counts levels from the image's, not the view's. */
+      nir_def *base = usclib_volcanic_tex_state_base_level(b, tex_word2);
+      /* A fused multiply by 255 is not exact. */
+      lod_dval_post_clamp =
+         nir_ffloor(b, nir_fadd_imm(b, lod_dval_post_clamp, 0.5f));
+      lod_dval_post_clamp =
+         nir_fsub(b, lod_dval_post_clamp, nir_u2f32(b, base));
 
       data->common.uses.usclib = true;
    }
@@ -967,12 +978,20 @@ static bool lower_tex(nir_builder *b, nir_tex_instr *tex, void *cb_data)
    nir_def *result;
    nir_intrinsic_instr *smp;
    switch (tex->op) {
-   case nir_texop_lod:
+   case nir_texop_lod: {
+      /* Only a load of exactly two components returns IMAGE_WORD2. */
+      nir_def *tex_word2 = nir_load_tex_meta_pco(b,
+                                                 2U,
+                                                 tex_elem,
+                                                 .desc_set = tex_desc_set,
+                                                 .binding = tex_binding);
       params.sample_coeffs = true;
       smp = pco_emit_nir_smp(b, &params);
       result =
-         lower_tex_query_lod(b, float_coords, &smp->def, &params, data, ctx);
+         lower_tex_query_lod(b, float_coords, &smp->def, &params, tex_word2,
+                             data, ctx);
       break;
+   }
 
    case nir_texop_txf:
    case nir_texop_txf_ms:
