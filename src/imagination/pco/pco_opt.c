@@ -933,12 +933,19 @@ static inline bool try_fwd_prop_instr(pco_instr **writes,
 
       /* Propagate the source. */
       pco_ref repl = parent_instr->src[0];
-      if (psrc->flr)
-         repl = pco_ref_flr(repl);
-      else if (psrc->abs)
-         repl = pco_ref_abs(repl);
+      if (!pco_ref_has_mods_set(repl)) {
+         pco_ref_xfer_mods(&repl, psrc, false);
+      } else {
+         if (psrc->elem || psrc->oneminus || psrc->clamp)
+            continue;
 
-      repl.neg ^= psrc->neg;
+         if (psrc->flr)
+            repl = pco_ref_flr(repl);
+         else if (psrc->abs)
+            repl = pco_ref_abs(repl);
+
+         repl.neg ^= psrc->neg;
+      }
 
       /* TODO: types? */
       *psrc = repl;
@@ -1012,12 +1019,8 @@ static inline bool pco_opt_prop_hw_comps(pco_shader *shader)
                continue;
 
             pco_ref _repl = repl_map[psrc->val];
-            if (psrc->flr)
-               _repl = pco_ref_flr(_repl);
-            else if (psrc->abs)
-               _repl = pco_ref_abs(_repl);
-
-            _repl.neg ^= psrc->neg;
+            assert(!pco_ref_has_mods_set(_repl));
+            pco_ref_xfer_mods(&_repl, psrc, false);
 
             /* TODO: types? */
             *psrc = _repl;
