@@ -25320,7 +25320,8 @@ static void clear_partial_attachments(struct pvr_volcanic_cmd_buffer *cmd,
 static void activate_clear_layers(struct pvr_volcanic_cmd_buffer *cmd,
                                   struct pvr_volcanic_sub_cmd *sub)
 {
-   if (cmd->status != VK_SUCCESS || sub->layers <= 1U || !sub->color_clear_mask)
+   if (cmd->status != VK_SUCCESS || sub->layers <= 1U ||
+       !(sub->color_clear_mask || sub->depth_clear || sub->stencil_clear))
       return;
 
    const VkClearRect rect = {
