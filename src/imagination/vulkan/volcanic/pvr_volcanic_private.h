@@ -328,6 +328,7 @@ struct pvr_volcanic_pipeline {
          bool alpha_to_one;
          bool sample_shading_enable;
          bool fs_sample_rate;
+         bool fs_needs_samples; /* Compiled for one sample, but depends on the count. */
          VkPrimitiveTopology topology;
          bool provoking_last;
          VkPolygonMode polygon_mode;

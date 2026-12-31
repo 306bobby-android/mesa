@@ -67,7 +67,7 @@
 #define PVR_VOLCANIC_GPL_PROLOG_CACHE_MAGIC    0x50564750U /* "PVGP" */
 #define PVR_VOLCANIC_GPL_EPILOG_CACHE_MAGIC    0x50564745U /* "PVGE" */
 #define PVR_VOLCANIC_GPL_DEPTH_LTO_CACHE_MAGIC 0x50564744U /* "PVGD" */
-#define PVR_VOLCANIC_CACHE_VERSION             58U
+#define PVR_VOLCANIC_CACHE_VERSION             59U
 
 /* Only the low 8 bits count, and the rest would spill into other PPP fields. */
 static VkStencilOpState pvr_volcanic_stencil_state(const VkStencilOpState *in)
@@ -11509,6 +11509,7 @@ static VkResult pvr_volcanic_gpl_merge_library(
                 sizeof(dst->graphics.fs_uncond_comp_masks));
          dst->graphics.fs_writes_memory = src->graphics.fs_writes_memory;
          dst->graphics.fs_sample_rate = src->graphics.fs_sample_rate;
+         dst->graphics.fs_needs_samples = src->graphics.fs_needs_samples;
          memcpy(dst->graphics.fs_desc_set_used, src->graphics.fs_desc_set_used,
                 sizeof(dst->graphics.fs_desc_set_used));
          memcpy(dst->graphics.fs_desc_set_in_memory,
@@ -11698,6 +11699,7 @@ struct pvr_volcanic_gpl_fs_cache_hdr {
    uint8_t fs_uncond_comp_masks[PVR_VOLCANIC_MAX_COLOR_ATTACHMENTS];
    bool fs_writes_memory;
    bool fs_sample_rate;
+   bool fs_needs_samples;
    bool fs_desc_set_used[PVR_MAX_DESCRIPTOR_SETS];
    bool fs_desc_set_in_memory[PVR_MAX_DESCRIPTOR_SETS];
    uint32_t fs_desc_set_sh_start[PVR_MAX_DESCRIPTOR_SETS];
@@ -12477,6 +12479,7 @@ static VkResult pvr_volcanic_gpl_compile_fs_lib(
                          sizeof(pipeline->graphics.fs_uncond_comp_masks));
                   pipeline->graphics.fs_writes_memory = hdr->fs_writes_memory;
                   pipeline->graphics.fs_sample_rate = hdr->fs_sample_rate;
+                  pipeline->graphics.fs_needs_samples = hdr->fs_needs_samples;
                   memcpy(pipeline->graphics.fs_desc_set_used, hdr->fs_desc_set_used,
                          sizeof(hdr->fs_desc_set_used));
                   memcpy(pipeline->graphics.fs_desc_set_in_memory,
@@ -12875,10 +12878,20 @@ static VkResult pvr_volcanic_gpl_compile_fs_lib(
     * enough TEMPs. It may also have to clamp depth. Only the linker knows
     * that, so let it compile again. Keeping the NIR of every shader takes a
     * lot of memory, so for depth only do that if the clamp can be dynamic.
+    * The sample count can be unknown until then too.
     */
+   if (!linking) {
+      nir_shader_gather_info(source_nir, nir_shader_get_entrypoint(source_nir));
+      pipeline->graphics.fs_needs_samples =
+         !info->pMultisampleState &&
+         (sdata->fs.uses.sample_locations ||
+          BITSET_TEST(source_nir->info.system_values_read, SYSTEM_VALUE_SAMPLE_MASK_IN) ||
+          (source_nir->info.outputs_written & BITFIELD64_BIT(FRAG_RESULT_SAMPLE_MASK)));
+   }
    const unsigned max_samples =
       PVR_GET_FEATURE_VALUE(&device->pdevice->dev_info, max_multisample, 4U);
    const bool may_relink =
+      pipeline->graphics.fs_needs_samples ||
       pipeline->graphics.fs_usc_temps > PCO_VOLCANIC_MAX_PIXEL_TEMPS / max_samples ||
       device->vk.enabled_features.extendedDynamicState3DepthClampEnable;
    if (!linking && (retain_lto || needs_prim_id || may_relink)) {
@@ -12946,6 +12959,7 @@ static VkResult pvr_volcanic_gpl_compile_fs_lib(
                 sizeof(hdr->fs_uncond_comp_masks));
          hdr->fs_writes_memory = pipeline->graphics.fs_writes_memory;
          hdr->fs_sample_rate = pipeline->graphics.fs_sample_rate;
+         hdr->fs_needs_samples = pipeline->graphics.fs_needs_samples;
          memcpy(hdr->fs_desc_set_used, pipeline->graphics.fs_desc_set_used,
                 sizeof(hdr->fs_desc_set_used));
          memcpy(hdr->fs_desc_set_in_memory, pipeline->graphics.fs_desc_set_in_memory,
@@ -13742,15 +13756,17 @@ static VkResult pvr_volcanic_gpl_finish_fast_link_fs(
                                ? pipeline->graphics.fout_rasterization_samples
                                : 1U;
    /* A tile store only writes the sample it runs for. */
-   const bool sample_rate =
+   bool sample_rate =
       samples > 1U &&
       (pipeline->graphics.fs_sample_rate || pipeline->graphics.sample_shading_enable ||
        pipeline->graphics.alpha_to_coverage ||
        pvr_volcanic_gpl_uses_tile_buffers(device, pipeline));
+   const bool needs_samples = samples > 1U && pipeline->graphics.fs_needs_samples;
    const bool temps_fit =
       !sample_rate ||
       pipeline->graphics.fs_usc_temps <= PCO_VOLCANIC_MAX_PIXEL_TEMPS / samples;
-   if (pipeline->graphics.lto_fs_nir_blob && (depth_clamp || !temps_fit)) {
+   if (pipeline->graphics.lto_fs_nir_blob &&
+       (depth_clamp || needs_samples || !temps_fit)) {
       vk_free2(&device->vk.alloc, allocator, pipeline->graphics.fs_binary_copy);
       pipeline->graphics.fs_binary_copy = NULL;
       pipeline->graphics.fs_fragcoord_vp_start = 0U;
@@ -13758,10 +13774,11 @@ static VkResult pvr_volcanic_gpl_finish_fast_link_fs(
       VkResult res = pvr_volcanic_gpl_compile_fs_lib(
          device, cache, false, pipeline, NULL, NULL,
          pipeline->graphics.fs_layout ? pipeline->graphics.fs_layout : pipeline->layout,
-         false, false, sample_rate ? samples : 1U, depth_clamp, allocator, mem_ctx,
-         NULL);
+         false, false, sample_rate || needs_samples ? samples : 1U, depth_clamp,
+         allocator, mem_ctx, NULL);
       if (res != VK_SUCCESS)
          return res;
+      sample_rate |= samples > 1U && pipeline->graphics.fs_sample_rate;
    }
    if (!pipeline->graphics.fs_binary_copy || !pipeline->graphics.fs_binary_size)
       return vk_error(device, VK_ERROR_INITIALIZATION_FAILED);

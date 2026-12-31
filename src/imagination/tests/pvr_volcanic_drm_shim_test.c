@@ -82,7 +82,7 @@ test_cache_find_all_magic(const uint8_t *blob, size_t blob_sz, uint32_t magic,
          uint32_t w0 = 0U, w1 = 0U;
          memcpy(&w0, blob + off, sizeof(w0));
          memcpy(&w1, blob + off + 4U, sizeof(w1));
-         if (w0 == magic && w1 == 58U) {
+         if (w0 == magic && w1 == 59U) {
             out_entries[n++] = (struct test_cache_entry){
                .data_size_off = data_sz_off,
                .data_off = off,
@@ -205,7 +205,7 @@ test_cache_build_truncated_entries(const uint8_t *blob, size_t blob_sz,
          uint32_t w0 = 0U, w1 = 0U;
          memcpy(&w0, blob + data_off, sizeof(w0));
          memcpy(&w1, blob + data_off + 4U, sizeof(w1));
-         if (w0 == magic && w1 == 58U) {
+         if (w0 == magic && w1 == 59U) {
             const uint32_t new_sz = data_sz > trunc_sz ? trunc_sz : data_sz / 2U;
             memcpy(buf + out_off, &type, sizeof(type));
             memcpy(buf + out_off + 4U, &key_sz, sizeof(key_sz));
@@ -5297,9 +5297,14 @@ static void check_color_write_enable(
       .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT,
       .graphicsPipelineLibrary = VK_TRUE,
    };
+   const VkPhysicalDeviceVulkan13Features gpl_feat13 = {
+      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
+      .pNext = (void *)&gpl_feat,
+      .dynamicRendering = VK_TRUE,
+   };
    const VkPhysicalDeviceColorWriteEnableFeaturesEXT cwe_feat = {
       .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COLOR_WRITE_ENABLE_FEATURES_EXT,
-      .pNext = (void *)&gpl_feat,
+      .pNext = (void *)&gpl_feat13,
       .colorWriteEnable = VK_TRUE,
    };
    const VkDeviceCreateInfo gpl_dci = {
@@ -5491,6 +5496,106 @@ static void check_color_write_enable(
    assert(pgcwe->graphics.dynamic_color_write_enable);
    assert(pgcwe->graphics.fs_meta_count == 1U);
    assert(pgcwe->graphics.is_translucent);
+
+   /* 6. A library without multisample state is linked for 1 and 4 samples, the
+    * second time from the cache. interpolateAtSample(v, 1) differs between them.
+    */
+   static const uint32_t at_sample_spv[] = {
+      0x07230203, 0x00010000, 0x000d000a, 0x00000015, 0x00000000, 0x00020011,
+      0x00000001, 0x00020011, 0x00000034, 0x0006000b, 0x00000001, 0x4c534c47,
+      0x6474732e, 0x3035342e, 0x00000000, 0x0003000e, 0x00000000, 0x00000001,
+      0x0007000f, 0x00000004, 0x00000004, 0x6e69616d, 0x00000000, 0x00000009,
+      0x0000000c, 0x00030010, 0x00000004, 0x00000007, 0x00040047, 0x00000009,
+      0x0000001e, 0x00000000, 0x00040047, 0x0000000c, 0x0000001e, 0x00000000,
+      0x00020013, 0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00030016,
+      0x00000006, 0x00000020, 0x00040017, 0x00000007, 0x00000006, 0x00000004,
+      0x00040020, 0x00000008, 0x00000003, 0x00000007, 0x0004003b, 0x00000008,
+      0x00000009, 0x00000003, 0x00040017, 0x0000000a, 0x00000006, 0x00000002,
+      0x00040020, 0x0000000b, 0x00000001, 0x0000000a, 0x0004003b, 0x0000000b,
+      0x0000000c, 0x00000001, 0x00040015, 0x0000000d, 0x00000020, 0x00000001,
+      0x0004002b, 0x0000000d, 0x0000000e, 0x00000001, 0x0004002b, 0x00000006,
+      0x00000010, 0x00000000, 0x0004002b, 0x00000006, 0x00000011, 0x3f800000,
+      0x00050036, 0x00000002, 0x00000004, 0x00000000, 0x00000003, 0x000200f8,
+      0x00000005, 0x0007000c, 0x0000000a, 0x0000000f, 0x00000001, 0x0000004d,
+      0x0000000c, 0x0000000e, 0x00050051, 0x00000006, 0x00000012, 0x0000000f,
+      0x00000000, 0x00050051, 0x00000006, 0x00000013, 0x0000000f, 0x00000001,
+      0x00070050, 0x00000007, 0x00000014, 0x00000012, 0x00000013, 0x00000010,
+      0x00000011, 0x0003003e, 0x00000009, 0x00000014, 0x000100fd, 0x00010038,
+   };
+   VkShaderModule at_mod = VK_NULL_HANDLE;
+   assert(g_vkCreateShaderModule(gdev, &(VkShaderModuleCreateInfo){
+      .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+      .codeSize = sizeof(at_sample_spv), .pCode = at_sample_spv,
+   }, NULL, &at_mod) == VK_SUCCESS);
+   const VkFormat at_fmt = VK_FORMAT_R8G8B8A8_UNORM;
+   const VkPipelineRenderingCreateInfo at_ri = {
+      .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
+      .colorAttachmentCount = 1U,
+      .pColorAttachmentFormats = &at_fmt,
+   };
+   VkGraphicsPipelineLibraryCreateInfoEXT at_lib = fs_lib_ci;
+   at_lib.pNext = (void *)&at_ri;
+   VkPipelineShaderStageCreateInfo at_st = fs_st;
+   at_st.module = at_mod;
+   VkGraphicsPipelineCreateInfo at_fs = fs_pci, at_pr = pr_pci;
+   at_fs.pNext = &at_lib;
+   at_fs.pStages = &at_st;
+   at_fs.pMultisampleState = NULL;
+   at_fs.renderPass = at_pr.renderPass = VK_NULL_HANDLE;
+   const VkPipelineColorBlendAttachmentState at_cba = { .colorWriteMask = 15U };
+   const VkPipelineColorBlendStateCreateInfo at_cb = {
+      .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
+      .attachmentCount = 1U, .pAttachments = &at_cba,
+   };
+   void *at_code[2][2] = { 0 };
+   uint32_t at_size[2][2] = { 0 };
+   for (unsigned pass = 0U; pass < 2U; pass++) {
+      VkPipeline at_libs[4] = { libs[0] };
+      assert(g_vkCreateGraphicsPipelines(gdev, gcache, 1, &at_pr, NULL, &at_libs[1]) == VK_SUCCESS);
+      assert(g_vkCreateGraphicsPipelines(gdev, gcache, 1, &at_fs, NULL, &at_libs[2]) == VK_SUCCESS);
+      for (unsigned s = 0U; s < 2U; s++) {
+         VkPipelineMultisampleStateCreateInfo at_ms = ms;
+         at_ms.rasterizationSamples = s ? VK_SAMPLE_COUNT_4_BIT : VK_SAMPLE_COUNT_1_BIT;
+         VkGraphicsPipelineLibraryCreateInfoEXT at_fo_lib = fo_lib_ci;
+         at_fo_lib.pNext = (void *)&at_ri;
+         VkGraphicsPipelineCreateInfo at_fo = fo_def_pci;
+         at_fo.pNext = &at_fo_lib;
+         at_fo.pColorBlendState = &at_cb;
+         at_fo.pMultisampleState = &at_ms;
+         at_fo.renderPass = VK_NULL_HANDLE;
+         assert(g_vkCreateGraphicsPipelines(gdev, gcache, 1, &at_fo, NULL, &at_libs[3]) == VK_SUCCESS);
+         VkPipeline at_pipe = VK_NULL_HANDLE;
+         assert(g_vkCreateGraphicsPipelines(gdev, gcache, 1, &(VkGraphicsPipelineCreateInfo){
+            .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+            .pNext = &(VkPipelineLibraryCreateInfoKHR){
+               .sType = VK_STRUCTURE_TYPE_PIPELINE_LIBRARY_CREATE_INFO_KHR,
+               .libraryCount = 4, .pLibraries = at_libs,
+            },
+            .layout = glayout,
+         }, NULL, &at_pipe) == VK_SUCCESS);
+         struct pvr_volcanic_pipeline *at_p = pvr_volcanic_pipeline_from_handle(at_pipe);
+         assert(at_p->graphics.fs_sample_rate == (s == 1U));
+         at_size[pass][s] = at_p->graphics.fs_binary_size;
+         at_code[pass][s] = malloc(at_size[pass][s]);
+         assert(at_code[pass][s]);
+         const struct pvr_suballoc_bo *at_bo = at_p->graphics.fs_shader_bo;
+         memcpy(at_code[pass][s], (const uint8_t *)at_bo->bo->bo->map + at_bo->offset,
+                at_size[pass][s]);
+         g_vkDestroyPipeline(gdev, at_pipe, NULL);
+         g_vkDestroyPipeline(gdev, at_libs[3], NULL);
+      }
+      g_vkDestroyPipeline(gdev, at_libs[2], NULL);
+      g_vkDestroyPipeline(gdev, at_libs[1], NULL);
+   }
+   assert(at_size[0][0] != at_size[0][1] ||
+          memcmp(at_code[0][0], at_code[0][1], at_size[0][0]) != 0);
+   for (unsigned s = 0U; s < 2U; s++) {
+      assert(at_size[0][s] == at_size[1][s] &&
+             memcmp(at_code[0][s], at_code[1][s], at_size[0][s]) == 0);
+      free(at_code[0][s]);
+      free(at_code[1][s]);
+   }
+   g_vkDestroyShaderModule(gdev, at_mod, NULL);
 
    g_vkDestroyPipeline(gdev, gpl_cwe, NULL);
    g_vkDestroyPipeline(gdev, gpl_def, NULL);
