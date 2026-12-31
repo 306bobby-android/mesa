@@ -1309,6 +1309,20 @@ find_trip_count(loop_info_state *state, unsigned execution_mode,
       }
       nir_const_value step_val = nir_scalar_as_const_value(alu_s);
 
+      /* The most iterations are left when the first tested value is 0. If the
+       * loop increments before the test, that is one step after the initial
+       * value, which can wrap around.
+       */
+      nir_alu_instr *cond_alu = nir_def_as_alu(cond.def);
+      if (!nir_scalar_is_const(initial_s) &&
+          (cond_alu->src[0].src.ssa == &step_alu->def ||
+           cond_alu->src[1].src.ssa == &step_alu->def)) {
+         const unsigned bit_size = alu_s.def->bit_size;
+         initial_val = nir_const_value_for_raw_uint(
+            -nir_const_value_as_uint(step_val, bit_size) & u_uintN_max(bit_size),
+            bit_size);
+      }
+
       int iterations;
       if (guessed_trip_count && terminator_ind.def != basic_ind.def) {
          /* TODO: expand to support additional step combinations where needed */

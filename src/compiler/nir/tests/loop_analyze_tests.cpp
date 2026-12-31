@@ -143,6 +143,7 @@ struct loop_builder_invert_param {
    nir_def *(*incr_instr)(nir_builder *,
                               nir_def *,
                               nir_def *);
+   bool use_unknown_init_value = false;
 };
 
 /**
@@ -166,7 +167,9 @@ loop_builder_invert(nir_builder *b, loop_builder_invert_param p)
     *          break;
     *    }
     */
-   nir_def *ssa_0 = nir_imm_int(b, p.init_value);
+   nir_def *ssa_0 = p.use_unknown_init_value
+                       ? nir_load_input(b, 1, 32, nir_imm_int(b, 0))
+                       : nir_imm_int(b, p.init_value);
    nir_def *ssa_1 = nir_imm_int(b, p.incr_value);
    nir_def *ssa_2 = nir_imm_int(b, p.cond_value);
 
@@ -640,6 +643,31 @@ INOT_COMPARE(ilt_imin_rev)
       EXPECT_EQ(0, loop->info->max_trip_count);                         \
       EXPECT_FALSE(loop->info->exact_trip_count_known);                 \
    }
+
+/* The increment before the test can wrap around, so the first tested value can
+ * be 0 whatever the step is.
+ */
+#define INEXACT_COUNT_TEST_INVERT_UNKNOWN_INIT(_incr_value, _cond_value, cond, count) \
+   TEST_F(nir_loop_analyze_test, inexact_count_invert_##cond##_unknown_init_step_##_incr_value##_limit_##_cond_value) \
+   {                                                                                  \
+      nir_loop *loop =                                                                \
+         loop_builder_invert(&b, {.init_value = 0, .incr_value = _incr_value,         \
+                                  .cond_value = _cond_value, .cond_instr = nir_##cond, \
+                                  .incr_instr = nir_iadd,                             \
+                                  .use_unknown_init_value = true});                   \
+                                                                                      \
+      nir_validate_shader(b.shader, "input");                                         \
+      nir_loop_analyze_impl(b.impl, nir_var_all, false);                              \
+                                                                                      \
+      ASSERT_NE((void *)0, loop->info);                                               \
+      EXPECT_EQ(count, loop->info->max_trip_count);                                   \
+      EXPECT_FALSE(loop->info->exact_trip_count_known);                               \
+   }
+
+INEXACT_COUNT_TEST_INVERT_UNKNOWN_INIT(1, 6, uge, 6)
+INEXACT_COUNT_TEST_INVERT_UNKNOWN_INIT(4, 6, uge, 2)
+INEXACT_COUNT_TEST_INVERT_UNKNOWN_INIT(100, 100, uge, 1)
+INEXACT_COUNT_TEST_INVERT_UNKNOWN_INIT(200, 100, uge, 1)
 
 #define INFINITE_LOOP_UNKNOWN_COUNT_TEST_INVERT(_init_value, _incr_value, _cond_value, cond, incr) \
    TEST_F(nir_loop_analyze_test, incr ## _ ## cond ## _infinite_loop_unknown_count_invert)   \
