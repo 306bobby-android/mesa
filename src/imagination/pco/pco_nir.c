@@ -4251,7 +4251,7 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
         nir->info.stage != MESA_SHADER_FRAGMENT &&
         nir->info.stage != MESA_SHADER_VERTEX) ||
        !nir->info.shared_size) {
-      if (is_volcanic && nir->info.stage == MESA_SHADER_COMPUTE)
+      if (is_volcanic)
          NIR_PASS(_, nir, pco_nir_opt_barrier_modes);
       else
          NIR_PASS(_, nir, nir_opt_barrier_modes);

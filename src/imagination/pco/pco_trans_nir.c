@@ -4211,7 +4211,6 @@ static pco_instr *trans_intr(trans_ctx *tctx, nir_intrinsic_instr *intr)
        * the drain and invalidates the texture cache.
        */
       if (tctx->pco_ctx->dev_info->ident.arch == PVR_DEVICE_ARCH_VOLCANIC &&
-          tctx->stage == MESA_SHADER_COMPUTE &&
           nir_intrinsic_memory_scope(intr) > SCOPE_WORKGROUP) {
          return pco_idf(&tctx->b, pco_ref_drc(PCO_DRC_0), pco_ref_null(),
                         .tex_inval = !(nir_intrinsic_memory_semantics(intr) &

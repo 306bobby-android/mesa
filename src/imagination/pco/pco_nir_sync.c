@@ -33,7 +33,7 @@ struct pco_barrier_ctx {
    bool is_volcanic;
    unsigned cnt_seq_offset;
    unsigned max_instances;
-   /* Device memory modes with coherent loads or stores (Volcanic compute). */
+   /* Device memory modes with coherent loads or stores (Volcanic). */
    nir_variable_mode coherent_modes;
 };
 
@@ -97,7 +97,7 @@ static bool gather_coherent_modes(nir_builder *b,
 }
 
 /**
- * \brief nir_opt_barrier_modes() for Volcanic compute shaders.
+ * \brief nir_opt_barrier_modes() for Volcanic.
  *
  * That pass drops the modes of accesses which are all dominated by the barrier,
  * as if it only had to order this invocation's own accesses. An acquire must
@@ -132,12 +132,14 @@ bool pco_nir_opt_barrier_modes(nir_shader *shader)
 
             nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
             if (intr->intrinsic != nir_intrinsic_barrier ||
-                nir_intrinsic_memory_scope(intr) < SCOPE_WORKGROUP)
+                nir_intrinsic_memory_scope(intr) < SCOPE_SUBGROUP)
                continue;
 
             struct saved_barrier barrier = {
                .intr = intr,
-               .modes = nir_intrinsic_memory_modes(intr) & coherent_modes,
+               .modes = nir_intrinsic_memory_modes(intr) & coherent_modes &
+                        (nir_intrinsic_memory_scope(intr) == SCOPE_SUBGROUP
+                            ? nir_var_image : ~0),
                .scope = nir_intrinsic_memory_scope(intr),
             };
             if (barrier.modes)
@@ -691,12 +693,15 @@ bool pco_nir_widen_image_barriers(nir_shader *shader)
 }
 
 /**
- * \brief Splits the cross-workgroup part out of a Volcanic compute barrier.
+ * \brief Splits the part that needs a flush out of a Volcanic barrier.
  *
  * Coherent accesses bypass or write through the MCU, but a store can still be
  * in flight when a later atomic lands, and image loads go through the texture
  * cache. Emit barriers that keep a memory scope above workgroup for those; they
  * become DMA.MEMBARRIERs. Every other barrier is limited to workgroup scope.
+ *
+ * Image stores can also be in flight when another lane of the same subgroup
+ * loads the texel. Workgroup scope is left to pco_nir_widen_image_barriers.
  *
  * \param[in] b NIR builder.
  * \param[in,out] intr Barrier, left with the modes that still need lowering.
@@ -711,21 +716,25 @@ static bool split_device_barrier(nir_builder *b,
                                  bool *invalidate)
 {
    const mesa_scope mem_scope = nir_intrinsic_memory_scope(intr);
-   if (mem_scope <= SCOPE_WORKGROUP)
+   const bool compute = b->shader->info.stage == MESA_SHADER_COMPUTE;
+   if (mem_scope < SCOPE_SUBGROUP || (compute && mem_scope == SCOPE_WORKGROUP))
       return false;
 
    const nir_variable_mode modes = nir_intrinsic_memory_modes(intr);
    const nir_memory_semantics sem = nir_intrinsic_memory_semantics(intr);
-   const nir_variable_mode device_modes = nir_var_image | BUFFER_MODES;
+   const nir_variable_mode device_modes =
+      compute && mem_scope > SCOPE_WORKGROUP ? nir_var_image | BUFFER_MODES
+                                             : nir_var_image;
 
-   nir_intrinsic_set_memory_scope(intr, SCOPE_WORKGROUP);
-   if (!(modes & ctx->coherent_modes) || !(sem & NIR_MEMORY_ACQ_REL))
-      return true;
+   nir_intrinsic_set_memory_scope(intr, MIN2(mem_scope, SCOPE_WORKGROUP));
+   if (!(modes & ctx->coherent_modes & device_modes) ||
+       !(sem & NIR_MEMORY_ACQ_REL))
+      return mem_scope > SCOPE_WORKGROUP;
 
    b->cursor = nir_before_instr(&intr->instr);
    nir_barrier(b,
                .execution_scope = SCOPE_NONE,
-               .memory_scope = mem_scope,
+               .memory_scope = MAX2(mem_scope, SCOPE_QUEUE_FAMILY),
                .memory_semantics = NIR_MEMORY_ACQ_REL,
                .memory_modes = modes & device_modes);
    nir_intrinsic_set_memory_modes(intr, modes & ~device_modes);
@@ -756,7 +765,7 @@ lower_barrier(nir_builder *b, nir_intrinsic_instr *intr, void *cb_data)
 
    bool progress = false;
    bool invalidate = false;
-   if (ctx->is_volcanic && info->stage == MESA_SHADER_COMPUTE) {
+   if (ctx->is_volcanic) {
       progress = split_device_barrier(b, intr, ctx, &invalidate);
       if (invalidate) {
          b->cursor = nir_after_instr(&intr->instr);
@@ -862,7 +871,7 @@ bool pco_nir_lower_barriers(nir_shader *shader,
       .max_instances = max_instances,
    };
 
-   if (is_volcanic && shader->info.stage == MESA_SHADER_COMPUTE)
+   if (is_volcanic)
       nir_shader_intrinsics_pass(shader,
                                  gather_coherent_modes,
                                  nir_metadata_all,
