@@ -10962,7 +10962,8 @@ static void pvr_volcanic_gpl_capture_vi(struct pvr_device *device,
    pipeline->graphics.vertex_attrib_count = 0U;
    pipeline->graphics.split_instances = false;
    pipeline->graphics.has_zero_divisor_instance = false;
-   if (info->pVertexInputState) {
+   if (info->pVertexInputState &&
+       !BITSET_TEST(pipeline->graphics.vi_dynamic_states, MESA_VK_DYNAMIC_VI)) {
       const VkPipelineVertexInputStateCreateInfo *vi = info->pVertexInputState;
       const VkPipelineVertexInputDivisorStateCreateInfo *divisors =
          vk_find_struct_const(vi->pNext, PIPELINE_VERTEX_INPUT_DIVISOR_STATE_CREATE_INFO);
@@ -14698,6 +14699,18 @@ static VkResult pvr_volcanic_gpl_link_lto(
    return result;
 }
 
+static VkResult
+pvr_volcanic_link_gpl_pipeline(struct pvr_device *device,
+                               struct vk_pipeline_cache *cache,
+                               bool has_app_cache,
+                               struct pvr_volcanic_pipeline *pipeline,
+                               bool capture_ir,
+                               bool request_lto,
+                               bool late_vi,
+                               const VkAllocationCallbacks *allocator,
+                               void *mem_ctx,
+                               bool *hit_app_cache_out);
+
 static VkResult pvr_volcanic_create_gpl_pipeline(
    struct pvr_device *device,
    struct vk_pipeline_cache *cache,
@@ -14865,11 +14878,43 @@ static VkResult pvr_volcanic_create_gpl_pipeline(
       return VK_SUCCESS;
    }
 
+   /* Linked by the draws, once the vertex input is known. */
+   if (BITSET_TEST(pipeline->graphics.vi_dynamic_states, MESA_VK_DYNAMIC_VI)) {
+      struct pvr_volcanic_vi_links *links =
+         vk_zalloc(&device->vk.alloc, sizeof(*links), 8, VK_SYSTEM_ALLOCATION_SCOPE_DEVICE);
+      if (!links)
+         return vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
+      simple_mtx_init(&links->lock, mtx_plain);
+      util_dynarray_init(&links->pipelines, NULL);
+      pipeline->graphics.vi_links = links;
+      pipeline->binary_encoded = true;
+      return VK_SUCCESS;
+   }
+
+   return pvr_volcanic_link_gpl_pipeline(device, cache, has_app_cache, pipeline,
+                                         capture_ir, request_lto, false, allocator,
+                                         mem_ctx, hit_app_cache_out);
+}
+
+/* late_vi: linking for a draw, so only compile what can't do without it. */
+static VkResult
+pvr_volcanic_link_gpl_pipeline(struct pvr_device *device,
+                               struct vk_pipeline_cache *cache,
+                               bool has_app_cache,
+                               struct pvr_volcanic_pipeline *pipeline,
+                               bool capture_ir,
+                               bool request_lto,
+                               bool late_vi,
+                               const VkAllocationCallbacks *allocator,
+                               void *mem_ctx,
+                               bool *hit_app_cache_out)
+{
    /* Executable pipeline link: choose LTO only when explicitly requested and
     * retained NIR is available; otherwise execute True Fast-Link with zero
     * VS/FS NIR/PCO shader recompilation.
     */
    const bool fail_on_compile =
+      !late_vi &&
       (pipeline->pipeline_flags &
        VK_PIPELINE_CREATE_2_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT) != 0;
    const bool static_rast_discard =
@@ -14884,7 +14929,7 @@ static VkResult pvr_volcanic_create_gpl_pipeline(
       (pipeline->graphics.lto_tcs_nir_blob && pipeline->graphics.lto_tes_nir_blob) ||
       pipeline->graphics.lto_gs_nir_blob != NULL;
    const bool depth_only_vs_lto =
-      depth_only_lto &&
+      depth_only_lto && !late_vi &&
       !has_pre_rast_compute_lto &&
       (pipeline->graphics.stage_mask & VK_SHADER_STAGE_VERTEX_BIT) != 0 &&
       pipeline->graphics.lto_vs_nir_blob != NULL &&
@@ -14992,6 +15037,147 @@ static VkResult pvr_volcanic_create_gpl_pipeline(
    return VK_SUCCESS;
 }
 
+struct pvr_volcanic_vi_key {
+   uint32_t attributes;
+   uint32_t bindings;
+   struct {
+      uint32_t format;
+      uint32_t offset;
+      uint32_t binding;
+   } attribs[PVR_VOLCANIC_MAX_VERTEX_ATTRIBS];
+   struct {
+      uint32_t stride;
+      uint32_t divisor;
+      uint32_t input_rate;
+   } binding[PVR_VOLCANIC_MAX_VERTEX_BINDINGS];
+};
+
+struct pvr_volcanic_vi_link {
+   struct pvr_volcanic_vi_key key;
+   struct pvr_volcanic_pipeline *pipeline;
+};
+
+static void
+pvr_volcanic_fill_vi_key(const struct pvr_volcanic_pipeline *base,
+                         const struct vk_vertex_input_state *vi,
+                         struct pvr_volcanic_vi_key *key)
+{
+   memset(key, 0, sizeof(*key));
+   u_foreach_bit (a, vi->attributes_valid) {
+      const uint32_t b = vi->attributes[a].binding;
+      /* The inputs are only known here if the vertex shader has been compiled. */
+      if (a >= PVR_VOLCANIC_MAX_VERTEX_ATTRIBS || b >= PVR_VOLCANIC_MAX_VERTEX_BINDINGS ||
+          (base->graphics.vs_gpl_decoupled && !base->graphics.vs_gpl_inputs[a].used))
+         continue;
+      key->attributes |= BITFIELD_BIT(a);
+      key->attribs[a].format = vi->attributes[a].format;
+      key->attribs[a].offset = vi->attributes[a].offset;
+      key->attribs[a].binding = b;
+      if (!(vi->bindings_valid & BITFIELD_BIT(b)))
+         continue;
+      key->bindings |= BITFIELD_BIT(b);
+      key->binding[b].stride =
+         base->graphics.dynamic_stride ? 0U : vi->bindings[b].stride;
+      key->binding[b].divisor = vi->bindings[b].divisor;
+      key->binding[b].input_rate = vi->bindings[b].input_rate;
+   }
+}
+
+static VkResult
+pvr_volcanic_create_vi_link(struct pvr_device *device,
+                            const struct pvr_volcanic_pipeline *base,
+                            const struct pvr_volcanic_vi_key *key,
+                            struct pvr_volcanic_pipeline **pipeline_out)
+{
+   struct pvr_volcanic_pipeline *pipeline =
+      vk_object_zalloc(&device->vk, NULL, sizeof(*pipeline), VK_OBJECT_TYPE_PIPELINE);
+   if (!pipeline)
+      return vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
+
+   pipeline->type = PVR_PIPELINE_TYPE_GRAPHICS;
+   pipeline->graphics.storage_image_unknown = true;
+   pipeline->pipeline_flags = base->pipeline_flags;
+   pipeline->target_info = base->target_info;
+   pipeline->graphics.prof_geom_hash = base->graphics.prof_geom_hash;
+   pipeline->graphics.prof_frag_hash = base->graphics.prof_frag_hash;
+   if (base->layout)
+      pipeline->layout = vk_pipeline_layout_ref(base->layout);
+
+   void *mem_ctx = ralloc_context(NULL);
+   VkResult result = mem_ctx ? pvr_volcanic_gpl_merge_library(device, pipeline, base, NULL)
+                             : vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
+   if (result == VK_SUCCESS) {
+      BITSET_COPY(pipeline->graphics.dynamic_states, base->graphics.dynamic_states);
+
+      u_foreach_bit (b, key->bindings) {
+         const uint32_t i = pipeline->graphics.vertex_binding_count++;
+         const bool instance = key->binding[b].input_rate == VK_VERTEX_INPUT_RATE_INSTANCE;
+         pipeline->graphics.vertex_bindings[i].binding = b;
+         pipeline->graphics.vertex_bindings[i].stride = key->binding[b].stride;
+         pipeline->graphics.vertex_bindings[i].input_rate = key->binding[b].input_rate;
+         pipeline->graphics.vertex_bindings[i].divisor = key->binding[b].divisor;
+         pipeline->graphics.split_instances |= instance && key->binding[b].divisor > 1U;
+         pipeline->graphics.has_zero_divisor_instance |=
+            instance && key->binding[b].divisor == 0U;
+      }
+      u_foreach_bit (a, key->attributes) {
+         const uint32_t i = pipeline->graphics.vertex_attrib_count++;
+         pipeline->graphics.vertex_attribs[i].location = a;
+         pipeline->graphics.vertex_attribs[i].binding = key->attribs[a].binding;
+         pipeline->graphics.vertex_attribs[i].offset = key->attribs[a].offset;
+         pipeline->graphics.vertex_attribs[i].format = key->attribs[a].format;
+      }
+
+      result = pvr_volcanic_link_gpl_pipeline(device, device->volcanic.mem_cache.cache,
+                                              false, pipeline, false, false, true, NULL,
+                                              mem_ctx, NULL);
+   }
+   ralloc_free(mem_ctx);
+
+   if (result != VK_SUCCESS) {
+      PVR_PER_ARCH(DestroyPipeline)(pvr_device_to_handle(device),
+                                    pvr_volcanic_pipeline_to_handle(pipeline), NULL);
+      return result;
+   }
+   *pipeline_out = pipeline;
+   return VK_SUCCESS;
+}
+
+/* The executable version of a pipeline with dynamic vertex input. */
+VkResult
+pvr_volcanic_pipeline_link_vi(struct pvr_device *device,
+                              const struct pvr_volcanic_pipeline *base,
+                              const struct vk_vertex_input_state *vi,
+                              const struct pvr_volcanic_pipeline **pipeline_out)
+{
+   struct pvr_volcanic_vi_links *links = base->graphics.vi_links;
+   struct pvr_volcanic_vi_link link = { 0 };
+   VkResult result = VK_SUCCESS;
+
+   pvr_volcanic_fill_vi_key(base, vi, &link.key);
+
+   simple_mtx_lock(&links->lock);
+   util_dynarray_foreach (&links->pipelines, struct pvr_volcanic_vi_link, it) {
+      if (!memcmp(&it->key, &link.key, sizeof(link.key))) {
+         *pipeline_out = it->pipeline;
+         goto out;
+      }
+   }
+   if (!util_dynarray_grow(&links->pipelines, struct pvr_volcanic_vi_link, 1)) {
+      result = vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
+      goto out;
+   }
+   (void)util_dynarray_pop(&links->pipelines, struct pvr_volcanic_vi_link);
+   result = pvr_volcanic_create_vi_link(device, base, &link.key, &link.pipeline);
+   if (result == VK_SUCCESS) {
+      util_dynarray_append(&links->pipelines, link);
+      *pipeline_out = link.pipeline;
+   }
+out:
+   simple_mtx_unlock(&links->lock);
+   return result;
+}
+
 /* Apps may leave invalid pointers to the state that is unused without
  * rasterization.
  */
@@ -15084,9 +15270,23 @@ VkResult PVR_PER_ARCH(CreateGraphicsPipelines)(
       const VkPipelineLibraryCreateInfoKHR *lib_info =
          vk_find_struct_const(info->pNext, PIPELINE_LIBRARY_CREATE_INFO_KHR);
       pvr_volcanic_prof_hash_shaders(device, pipeline, info, gpl_info, lib_info);
-      const bool is_gpl_or_linked =
+      bool is_gpl_or_linked =
          (pipeline->pipeline_flags & VK_PIPELINE_CREATE_2_LIBRARY_BIT_KHR) != 0 ||
          (lib_info && lib_info->libraryCount > 0U);
+      const VkGraphicsPipelineLibraryCreateInfoEXT all_subsets = {
+         .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_LIBRARY_CREATE_INFO_EXT,
+         .flags = VK_GRAPHICS_PIPELINE_LIBRARY_VERTEX_INPUT_INTERFACE_BIT_EXT |
+                  VK_GRAPHICS_PIPELINE_LIBRARY_PRE_RASTERIZATION_SHADERS_BIT_EXT |
+                  VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_SHADER_BIT_EXT |
+                  VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_OUTPUT_INTERFACE_BIT_EXT,
+      };
+      for (uint32_t d = 0U; !is_gpl_or_linked && info->pDynamicState &&
+                            d < info->pDynamicState->dynamicStateCount; d++) {
+         if (info->pDynamicState->pDynamicStates[d] == VK_DYNAMIC_STATE_VERTEX_INPUT_EXT) {
+            gpl_info = &all_subsets;
+            is_gpl_or_linked = true;
+         }
+      }
       if (is_gpl_or_linked) {
          mem_ctx = ralloc_context(NULL);
          if (!mem_ctx) {
@@ -16673,6 +16873,16 @@ void PVR_PER_ARCH(DestroyPipeline)(VkDevice _device,
       vk_free2(&device->vk.alloc, pAllocator, pipeline->compute.binary_copy);
       ralloc_free(pipeline->compute.nir_str);
    } else if (pipeline->type == PVR_PIPELINE_TYPE_GRAPHICS) {
+      struct pvr_volcanic_vi_links *links = pipeline->graphics.vi_links;
+      if (links) {
+         util_dynarray_foreach (&links->pipelines, struct pvr_volcanic_vi_link, link) {
+            PVR_PER_ARCH(DestroyPipeline)(
+               _device, pvr_volcanic_pipeline_to_handle(link->pipeline), NULL);
+         }
+         util_dynarray_fini(&links->pipelines);
+         simple_mtx_destroy(&links->lock);
+         vk_free(&device->vk.alloc, links);
+      }
       pvr_bo_suballoc_free(pipeline->graphics.vs_pds_primary.pvr_bo);
       pvr_bo_suballoc_free(pipeline->graphics.fs_pds_primary.pvr_bo);
       if (pipeline->graphics.fs_coeff_pds.pvr_bo)

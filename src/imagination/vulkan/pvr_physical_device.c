@@ -280,6 +280,7 @@ static void pvr_physical_device_get_supported_extensions(
       .EXT_tooling_info = true,
       .EXT_transform_feedback = true,
       .EXT_vertex_attribute_divisor = true,
+      .EXT_vertex_input_dynamic_state = is_volcanic,
       .EXT_zero_initialize_device_memory = true,
 #ifdef PVR_USE_WSI_PLATFORM
       .GOOGLE_display_timing =
@@ -684,6 +685,9 @@ static void pvr_physical_device_get_supported_features(
 
       /* VK_KHR_line_rasterization */
       .bresenhamLines = true,
+
+      /* VK_EXT_vertex_input_dynamic_state */
+      .vertexInputDynamicState = is_volcanic,
 
       /* VK_EXT_zero_initialize_device_memory */
       .zeroInitializeDeviceMemory = true,

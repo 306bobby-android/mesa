@@ -27,6 +27,7 @@
 #include "pvr_winsys.h"
 #include "pvr_volcanic_csb.h"
 #include "util/list.h"
+#include "util/simple_mtx.h"
 #include "util/u_dynarray.h"
 #include "vk_command_buffer.h"
 #include "vk_object.h"
@@ -363,6 +364,7 @@ struct pvr_volcanic_pipeline {
          VkViewport static_viewports[PVR_VOLCANIC_MAX_VIEWPORTS];
          bool primitive_restart;
          bool dynamic_stride;
+         struct pvr_volcanic_vi_links *vi_links; /* Only with dynamic vertex input. */
          BITSET_DECLARE(dynamic_states, MESA_VK_DYNAMIC_GRAPHICS_STATE_ENUM_MAX);
          bool split_instances;
          bool has_zero_divisor_instance;
@@ -1781,10 +1783,18 @@ struct pvr_volcanic_xfb_binding {
 #define PVR_VOLCANIC_XFB_MAP_SH (4 * PVR_XFB_MAX_BUFFERS)
 #define PVR_VOLCANIC_XFB_SH_COUNT (PVR_VOLCANIC_XFB_MAP_SH + 3)
 
+struct pvr_volcanic_vi_links {
+   simple_mtx_t lock;
+   struct util_dynarray pipelines;
+};
+
 struct pvr_volcanic_draw_state {
    struct pvr_query_pool *occlusion_pool;
    uint32_t occlusion_query;
    const struct pvr_volcanic_pipeline *gfx_pipeline;
+   /* What gfx_pipeline was linked from, with dynamic vertex input. */
+   const struct pvr_volcanic_pipeline *vi_base;
+   uint32_t vi_gen;
    const struct pvr_volcanic_framebuffer *framebuffer;
    const struct pvr_descriptor_set *gfx_desc_sets[PVR_MAX_DESCRIPTOR_SETS];
    uint32_t gfx_dynamic_offsets[PVR_MAX_DESCRIPTOR_SETS][PVR_MAX_DYNAMIC_BUFFERS];
@@ -2486,6 +2496,8 @@ struct pvr_volcanic_cmd_buffer {
     */
    uint32_t push_const_gen_next;
    uint32_t vertex_bindings_gen_next;
+   struct vk_vertex_input_state vi;
+   uint32_t vi_gen;
    struct pvr_volcanic_cmd_draw_caches *caches;
    uint32_t reset_dirty_flags;
 
@@ -3272,6 +3284,12 @@ VkResult pvr_volcanic_build_gs_shaders(
    void *mem_ctx,
    nir_shader **post_gs_vs_out,
    pco_data *post_gs_vs_data_out);
+
+VkResult pvr_volcanic_pipeline_link_vi(
+   struct pvr_device *device,
+   const struct pvr_volcanic_pipeline *base,
+   const struct vk_vertex_input_state *vi,
+   const struct pvr_volcanic_pipeline **pipeline_out);
 
 VkResult pvr_volcanic_get_gs_compact_pipelines(
    struct pvr_device *device,

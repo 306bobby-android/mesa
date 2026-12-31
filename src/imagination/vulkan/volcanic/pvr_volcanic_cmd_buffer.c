@@ -1410,6 +1410,7 @@ static void pvr_volcanic_cmd_buffer_reset_state_ex(
    cmd_buffer->compute_pipeline = NULL;
    cmd_buffer->prof_origin = 0U;
    cmd_buffer->draw.gfx_pipeline = NULL;
+   cmd_buffer->draw.vi_base = NULL;
    cmd_buffer->draw.occlusion_pool = NULL;
    cmd_buffer->render_pass = NULL;
    cmd_buffer->draw.framebuffer = NULL;
@@ -2912,6 +2913,7 @@ VkResult PVR_PER_ARCH(AllocateCommandBuffers)(
 
       cmd_buffer->device = device;
       cmd_buffer->status = VK_SUCCESS;
+      cmd_buffer->vk.dynamic_graphics_state.vi = &cmd_buffer->vi;
       list_inithead(&cmd_buffer->sub_cmds);
       list_inithead(&cmd_buffer->free_sub_cmds);
       list_inithead(&cmd_buffer->bo_list);
@@ -2979,6 +2981,18 @@ VkResult PVR_PER_ARCH(EndCommandBuffer)(VkCommandBuffer commandBuffer)
    return vk_command_buffer_end(&cmd_buffer->vk);
 }
 
+static void
+pvr_volcanic_vertex_bindings_changed(struct pvr_volcanic_cmd_buffer *cmd_buffer)
+{
+   uint32_t next_gen = ++cmd_buffer->vertex_bindings_gen_next;
+   if (unlikely(next_gen == 0U)) {
+      if (cmd_buffer->caches)
+         cmd_buffer->caches->last_vbo_pds.valid_gen = 0U;
+      next_gen = ++cmd_buffer->vertex_bindings_gen_next;
+   }
+   cmd_buffer->draw.vertex_bindings_gen = next_gen;
+}
+
 void PVR_PER_ARCH(CmdBindPipeline)(VkCommandBuffer commandBuffer,
                                    VkPipelineBindPoint pipelineBindPoint,
                                    VkPipeline _pipeline)
@@ -2988,8 +3002,64 @@ void PVR_PER_ARCH(CmdBindPipeline)(VkCommandBuffer commandBuffer,
 
    if (pipelineBindPoint == VK_PIPELINE_BIND_POINT_COMPUTE)
       cmd_buffer->compute_pipeline = pipeline;
-   else if (pipelineBindPoint == VK_PIPELINE_BIND_POINT_GRAPHICS)
+   else if (pipelineBindPoint == VK_PIPELINE_BIND_POINT_GRAPHICS) {
       cmd_buffer->draw.gfx_pipeline = pipeline;
+      cmd_buffer->draw.vi_base =
+         pipeline && pipeline->graphics.vi_links ? pipeline : NULL;
+   }
+}
+
+void PVR_PER_ARCH(CmdSetVertexInputEXT)(
+   VkCommandBuffer commandBuffer,
+   uint32_t vertexBindingDescriptionCount,
+   const VkVertexInputBindingDescription2EXT *pVertexBindingDescriptions,
+   uint32_t vertexAttributeDescriptionCount,
+   const VkVertexInputAttributeDescription2EXT *pVertexAttributeDescriptions)
+{
+   VK_FROM_HANDLE(pvr_volcanic_cmd_buffer, cmd_buffer, commandBuffer);
+
+   vk_common_CmdSetVertexInputEXT(commandBuffer,
+                                  vertexBindingDescriptionCount,
+                                  pVertexBindingDescriptions,
+                                  vertexAttributeDescriptionCount,
+                                  pVertexAttributeDescriptions);
+   cmd_buffer->vi_gen++;
+
+   /* Also the strides of pipelines where only those are dynamic. */
+   bool changed = false;
+   for (uint32_t i = 0U; i < vertexBindingDescriptionCount; i++) {
+      const uint32_t slot = pVertexBindingDescriptions[i].binding;
+      if (slot >= PVR_VOLCANIC_MAX_VERTEX_BINDINGS)
+         continue;
+      struct pvr_volcanic_vertex_binding_state *dst =
+         &cmd_buffer->draw.vertex_bindings[slot];
+      changed |= dst->stride != pVertexBindingDescriptions[i].stride;
+      dst->stride = pVertexBindingDescriptions[i].stride;
+   }
+   if (changed) {
+      cmd_buffer->reset_dirty_flags |= PVR_VOLCANIC_RESET_VERTEX_BINDINGS;
+      pvr_volcanic_vertex_bindings_changed(cmd_buffer);
+   }
+}
+
+/* Returns false if nothing can be drawn. */
+static bool
+pvr_volcanic_link_vertex_input(struct pvr_volcanic_cmd_buffer *cmd)
+{
+   struct pvr_volcanic_draw_state *draw = &cmd->draw;
+   if (!draw->vi_base ||
+       (draw->gfx_pipeline != draw->vi_base && draw->vi_gen == cmd->vi_gen))
+      return true;
+
+   VkResult result = pvr_volcanic_pipeline_link_vi(cmd->device, draw->vi_base,
+                                                   cmd->vk.dynamic_graphics_state.vi,
+                                                   &draw->gfx_pipeline);
+   if (result != VK_SUCCESS) {
+      cmd->status = result;
+      return false;
+   }
+   draw->vi_gen = cmd->vi_gen;
+   return true;
 }
 
 void PVR_PER_ARCH(CmdBindDescriptorSets2KHR)(
@@ -3490,15 +3560,8 @@ void PVR_PER_ARCH(CmdBindVertexBuffers2)(VkCommandBuffer commandBuffer,
          cmd_buffer->draw.vertex_bindings_mask |= (1U << slot);
       }
    }
-   if (any_changed) {
-      uint32_t next_gen = ++cmd_buffer->vertex_bindings_gen_next;
-      if (unlikely(next_gen == 0U)) {
-         if (cmd_buffer->caches)
-            cmd_buffer->caches->last_vbo_pds.valid_gen = 0U;
-         next_gen = ++cmd_buffer->vertex_bindings_gen_next;
-      }
-      cmd_buffer->draw.vertex_bindings_gen = next_gen;
-   }
+   if (any_changed)
+      pvr_volcanic_vertex_bindings_changed(cmd_buffer);
 }
 
 void PVR_PER_ARCH(CmdBindIndexBuffer2)(VkCommandBuffer commandBuffer,
@@ -22581,6 +22644,8 @@ static void record_direct_draw(struct pvr_volcanic_cmd_buffer *cmd, bool indexed
                                uint32_t count, uint32_t instances, uint32_t first,
                                int32_t vertex_offset, uint32_t first_instance)
 {
+   if (!pvr_volcanic_link_vertex_input(cmd))
+      return;
    pvr_volcanic_fbcdc_storage_draw(cmd);
    if (cmd->draw.gfx_pipeline && cmd->draw.gfx_pipeline->graphics.is_tess) {
       pvr_volcanic_record_tess_draw(cmd, indexed, count, instances, first,
@@ -22999,7 +23064,7 @@ static void pvr_volcanic_record_indirect(VkCommandBuffer commandBuffer,
                                          bool has_count_buffer, bool indexed)
 {
    VK_FROM_HANDLE(pvr_volcanic_cmd_buffer, cmd, commandBuffer);
-   if (!count)
+   if (!count || !pvr_volcanic_link_vertex_input(cmd))
       return;
    pvr_volcanic_fbcdc_storage_draw(cmd);
    enum pvr_diag_ind_reason rsn = PVR_DIAG_IND_OTHER;
@@ -23132,6 +23197,8 @@ void PVR_PER_ARCH(CmdDrawIndirectByteCountEXT)(VkCommandBuffer commandBuffer,
 {
    VK_FROM_HANDLE(pvr_volcanic_cmd_buffer, cmd, commandBuffer);
    const enum pvr_volcanic_draw_op op = PVR_VOLCANIC_DRAW_BYTE_COUNT;
+   if (!pvr_volcanic_link_vertex_input(cmd))
+      return;
    pvr_volcanic_fbcdc_storage_draw(cmd);
    for (struct pvr_volcanic_sub_cmd *sub = prepare_draw_op(cmd, op); sub;
         sub = sub->next_view) {
