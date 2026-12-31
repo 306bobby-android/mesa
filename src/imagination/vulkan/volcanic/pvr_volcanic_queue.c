@@ -8955,6 +8955,9 @@ static VkResult pvr_volcanic_queue_init(
                            DEVICE_QUEUE_GLOBAL_PRIORITY_CREATE_INFO);
    const VkQueueGlobalPriority global_priority =
       gp ? gp->globalPriority : VK_QUEUE_GLOBAL_PRIORITY_MEDIUM;
+   if (global_priority > VK_QUEUE_GLOBAL_PRIORITY_MEDIUM)
+      return VK_ERROR_NOT_PERMITTED;
+
    const enum pvr_winsys_ctx_priority ws_priority =
       pvr_volcanic_winsys_priority(global_priority);
 
