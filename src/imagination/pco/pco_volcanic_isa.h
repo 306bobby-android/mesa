@@ -369,6 +369,7 @@ struct pco_volcanic_int {
    enum pco_volcanic_int_res_fmt res_fmt; /* primary ALU op: 0=ADD,1=MUL,2=MAD,3=MOV/TEST */
    enum pco_volcanic_int_fmt dst_fmt;     /* {W0[11], W1[12], W2[18]}: U8..S64 */
    bool dest_mask;                        /* W1[20]: 1 for ALU dst0 write, 0 for pure ICMP */
+   bool dest_pair;                        /* W1[1], W1[28]: src1 to the register after dst0 */
    bool pred_out_en;                      /* W1[18]: 1 for ICMP writing p0 */
    bool sat;
    bool carry_sel;

@@ -4340,7 +4340,7 @@ static void volcanic_pick_hw_blend(const nir_shader *nir, pco_fs_data *fs,
    }
 }
 
-/* gl_FragCoord.xy is the sample position on Volcanic, go to the pixel center. */
+/* gl_FragCoord.xy is the pixel center without sample shading. */
 static bool center_fragcoord_xy(nir_builder *b, nir_intrinsic_instr *intr, UNUSED void *data)
 {
    if ((intr->intrinsic != nir_intrinsic_load_input &&
@@ -4349,9 +4349,10 @@ static bool center_fragcoord_xy(nir_builder *b, nir_intrinsic_instr *intr, UNUSE
        nir_intrinsic_component(intr) >= 2)
       return false;
 
-   b->cursor = nir_after_instr(&intr->instr);
-   nir_def *center = nir_fadd_imm(b, nir_ffloor(b, &intr->def), 0.5f);
-   nir_def_rewrite_uses_after(&intr->def, center);
+   assert(intr->def.num_components == 1);
+   b->cursor = nir_before_instr(&intr->instr);
+   nir_def_replace(&intr->def, nir_channel(b, nir_load_frag_coord_xy(b),
+                                           nir_intrinsic_component(intr)));
    return true;
 }
 

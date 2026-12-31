@@ -9655,6 +9655,23 @@ static void test_volcanic_blended_output_encoding(void)
    }
 }
 
+/* Word of the stock driver for reading the pixel center into r0 and r1. */
+static void test_volcanic_pixel_pos_encoding(void)
+{
+   const uint32_t stock[2] = { 0x4301e1e0, 0xd091a13a };
+   struct pco_volcanic_int pos = { 0 };
+   uint32_t words[4] = { 0 };
+   assert(pco_volcanic_decode_int(stock, ARRAY_SIZE(stock), &pos, NULL));
+   assert(pos.dest_mask && pos.dest_pair);
+   assert(pos.dst0.bank == PCO_VOLCANIC_BANK_TEMP && pos.dst0.index == 0);
+   assert(pos.src0.bank == PCO_VOLCANIC_BANK_SR &&
+          pos.src0.index == PCO_VOLCANIC_SR_POS_PIXEL_X);
+   assert(pos.src1.bank == PCO_VOLCANIC_BANK_SR &&
+          pos.src1.index == PCO_VOLCANIC_SR_POS_PIXEL_Y);
+   assert(pco_volcanic_encode_int(&pos, words) == ARRAY_SIZE(stock));
+   assert(!memcmp(words, stock, sizeof(stock)));
+}
+
 static void test_volcanic_blended_output(pco_ctx *ctx)
 {
    static const struct {
@@ -22742,6 +22759,7 @@ int main(void)
    test_volcanic_view_index(volcanic_ctx);
    test_volcanic_half_blend(volcanic_ctx);
    test_volcanic_blended_output_encoding();
+   test_volcanic_pixel_pos_encoding();
    test_volcanic_blended_output(volcanic_ctx);
    test_volcanic_3d_blend_and_bit_fixes(volcanic_ctx);
    test_volcanic_quad_derivatives(volcanic_ctx);
