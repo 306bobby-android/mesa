@@ -4217,7 +4217,7 @@ stage_access_needs_render_split(VkPipelineStageFlags2 src_stages,
  * the subpass wrote to the attachments.
  */
 static bool
-barrier_reaches_fragment_shader(const VkDependencyInfo *info)
+render_pass_barrier_may_split(const VkDependencyInfo *info)
 {
    VkPipelineStageFlags2 dst = VK_PIPELINE_STAGE_2_NONE;
 
@@ -4228,8 +4228,12 @@ barrier_reaches_fragment_shader(const VkDependencyInfo *info)
    for (uint32_t i = 0U; info && i < info->imageMemoryBarrierCount; i++)
       dst |= info->pImageMemoryBarriers[i].dstStageMask;
 
+   /* Indirect draws expanded on the CPU read their arguments before the render
+    * they are in starts.
+    */
    return vk_expand_dst_stage_flags2(dst) &
-          VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+          (VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+           VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT);
 }
 
 static bool
@@ -4774,7 +4778,7 @@ void PVR_PER_ARCH(CmdPipelineBarrier2)(
       if (had_gfx_work &&
           (cmd_buffer->in_dynamic_rendering ||
            (cmd_buffer->in_render_pass &&
-            barrier_reaches_fragment_shader(pDependencyInfo)))) {
+            render_pass_barrier_may_split(pDependencyInfo)))) {
          /* A load-op clear is a write even before the first draw. Only split
           * when the barrier can observe an active attachment or shader write.
           */
