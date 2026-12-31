@@ -361,11 +361,14 @@ static uint32_t pvr_volcanic_advanced_blend_key(const nir_lower_blend_rt *rt)
           (uint32_t)rt->overlap << 4 | (uint32_t)rt->blend_mode << 8;
 }
 
-/* robustImageAccess2 results are also valid for robustImageAccess. */
+/* robustImageAccess2 results are also valid for robustImageAccess, and for
+ * pipelines that ask for neither: with pipelineRobustness any of them may.
+ */
 static bool pvr_volcanic_robust_images(const struct vk_device *device)
 {
    return device->enabled_features.robustImageAccess ||
-          device->enabled_features.robustImageAccess2;
+          device->enabled_features.robustImageAccess2 ||
+          device->enabled_features.pipelineRobustness;
 }
 
 static void
