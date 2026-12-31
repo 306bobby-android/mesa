@@ -1351,6 +1351,96 @@ static pco_builder volcanic_schedule_test_builder(pco_ctx *ctx, const char *name
    return volcanic_test_entrypoint(shader);
 }
 
+static void test_volcanic_update_in_place(pco_ctx *ctx)
+{
+   /* ROTATE is q = q * a + q.yzx * k. In the others, a read of the old value
+    * can't move before the write: it depends on it, or a store is in between.
+    */
+   enum { ROTATE, DEPENDS, OVERWRITTEN, CASES };
+   for (unsigned c = 0; c < CASES; c++) {
+      pco_builder b = volcanic_schedule_test_builder(ctx, "update_in_place");
+      pco_shader *shader = b.func->parent_shader;
+      pco_ref q[3], n[3], a = pco_ref_hwreg(16, PCO_REG_CLASS_SHARED);
+      const pco_ref k = pco_ref_hwreg(3, PCO_REG_CLASS_VOLCANIC_CONST);
+      for (unsigned i = 0; i < 3; i++) {
+         q[i] = pco_ref_new_vreg(b.func);
+         n[i] = pco_ref_new_vreg(b.func);
+         pco_mbyp(&b, q[i], pco_ref_hwreg(17 + i, PCO_REG_CLASS_SHARED));
+      }
+      const unsigned vars = c == ROTATE ? 3 : 1;
+      for (unsigned i = 0; i < vars; i++) {
+         pco_ref m = pco_ref_new_ssa32(b.func);
+         pco_fmul(&b, m, q[(i + 1) % 3], k);
+         pco_fmad(&b, n[i], q[i], a, m);
+      }
+      if (c == DEPENDS) {
+         pco_ref m = pco_ref_new_ssa32(b.func);
+         pco_fmul(&b, m, q[1], a);
+         pco_fmad(&b, q[1], q[0], a, m);
+         pco_fadd(&b, q[2], q[0], q[1]);
+      } else if (c == OVERWRITTEN) {
+         pco_fadd(&b, q[2], q[0], a);
+         pco_fadd(&b, q[0], q[1], a);
+      }
+      for (unsigned i = 0; i < vars; i++)
+         pco_mbyp(&b, q[i], n[i]);
+      pco_ref sum = pco_ref_new_ssa32(b.func), sum2 = pco_ref_new_ssa32(b.func);
+      pco_fadd(&b, sum, q[0], q[1]);
+      pco_fadd(&b, sum2, sum, q[2]);
+      pco_st32(&b, sum2, pco_ref_drc(PCO_DRC_0), pco_ref_imm8(1),
+               pco_ref_hwreg_vec(20, PCO_REG_CLASS_SHARED, 2), pco_ref_null());
+      pco_end(shader);
+      pco_opt(shader);
+
+      /* Run it with a = 2 and q = (3, 5, 7). */
+      float vregs[8] = { 0 }, ssas[64] = { 0 }, stored = 0;
+      const float shareds[] = { 2, 3, 5, 7 };
+      unsigned copies = 0;
+      pco_foreach_instr_in_func (instr, b.func) {
+         float s[3] = { 0 };
+         for (unsigned i = 0; i < MIN2(instr->num_srcs, 3); i++) {
+            const pco_ref src = instr->src[i];
+            if (pco_ref_is_vreg(src))
+               s[i] = vregs[src.val];
+            else if (pco_ref_is_ssa(src))
+               s[i] = ssas[src.val];
+            else if (pco_ref_is_reg(src) &&
+                     pco_ref_get_reg_class(src) == PCO_REG_CLASS_VOLCANIC_CONST)
+               s[i] = 2;
+            else if (pco_ref_is_reg(src) && src.val >= 16 && src.val < 20)
+               s[i] = shareds[src.val - 16];
+         }
+         float res;
+         if (instr->op == PCO_OP_FMUL)
+            res = s[0] * s[1];
+         else if (instr->op == PCO_OP_FMAD)
+            res = s[0] * s[1] + s[2];
+         else if (instr->op == PCO_OP_FADD)
+            res = s[0] + s[1];
+         else if (instr->op == PCO_OP_MBYP)
+            res = s[0];
+         else {
+            if (instr->op == PCO_OP_ST32)
+               stored = s[0];
+            continue;
+         }
+         copies += instr->op == PCO_OP_MBYP && pco_ref_is_vreg(instr->src[0]);
+         if (pco_ref_is_vreg(instr->dest[0]))
+            vregs[instr->dest[0].val] = res;
+         else
+            ssas[instr->dest[0].val] = res;
+      }
+      const float expected[] = {
+         [ROTATE] = 16 + 24 + 20,
+         [DEPENDS] = 16 + 16 + 19,
+         [OVERWRITTEN] = 16 + 5 + 5,
+      };
+      test_check(stored == expected[c], "update in place keeps the result");
+      test_check((copies == 0) == (c == ROTATE), "update in place removes copies");
+      ralloc_free(shader->nir);
+   }
+}
+
 static void test_volcanic_dma_offset_lifetime(pco_ctx *ctx, const unsigned *widths, unsigned count)
 {
    pco_builder b = volcanic_schedule_test_builder(ctx, "volcanic_dma_offset_lifetime");
@@ -22441,6 +22531,7 @@ int main(void)
    /* DMA address preferences and Rogue keep the lowest free register. */
    test_volcanic_packed_regs(volcanic_ctx, true, true, 0, 7);
    test_volcanic_packed_regs(rogue_ctx, true, false, 0, 7);
+   test_volcanic_update_in_place(volcanic_ctx);
    test_volcanic_dma_offset_lifetime(volcanic_ctx, (unsigned[]){ 2, 4, 2 }, 3);
    test_volcanic_dma_offset_lifetime(volcanic_ctx, (unsigned[]){ 2, 4, 4, 4 }, 4);
    test_volcanic_dma_offset_lifetime(volcanic_ctx, (unsigned[]){ 1, 2, 8, 1, 2, 8 }, 6);

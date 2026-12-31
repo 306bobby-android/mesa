@@ -1270,6 +1270,165 @@ static bool pco_opt_vreg_mbyps(pco_shader *shader)
    return progress;
 }
 
+/* Can this be moved up past instructions that don't touch its operands? */
+static bool volcanic_op_is_movable(pco_instr *instr)
+{
+   if (!volcanic_op_allows_direct_vreg_dest(instr->op) || instr->num_dests != 1U ||
+       !pco_instr_has_default_exec(instr) || !list_is_empty(&instr->phi_srcs) ||
+       (pco_instr_has_rpt(instr) && pco_instr_get_rpt(instr) > 1) ||
+       (pco_instr_has_olchk(instr) && pco_instr_get_olchk(instr)) ||
+       (pco_instr_has_atom(instr) && pco_instr_get_atom(instr)) ||
+       (pco_instr_has_end(instr) && pco_instr_get_end(instr)) ||
+       !pco_ref_is_scalar(instr->dest[0]) ||
+       !(pco_ref_is_ssa(instr->dest[0]) || pco_ref_is_vreg(instr->dest[0])))
+      return false;
+
+   pco_foreach_instr_src (psrc, instr) {
+      if (pco_ref_is_ssa(*psrc) || pco_ref_is_vreg(*psrc) || pco_ref_is_imm(*psrc) ||
+          pco_ref_is_null(*psrc))
+         continue;
+      if (!pco_ref_is_reg(*psrc))
+         return false;
+      const enum pco_reg_class reg_class = pco_ref_get_reg_class(*psrc);
+      if (reg_class != PCO_REG_CLASS_CONST && reg_class != PCO_REG_CLASS_SHARED &&
+          reg_class != PCO_REG_CLASS_VOLCANIC_CONST)
+         return false;
+   }
+   return true;
+}
+
+static bool instr_reads_def(const pco_instr *instr, pco_ref def)
+{
+   pco_foreach_instr_src (psrc, instr) {
+      if ((pco_ref_is_ssa(def) ? pco_ref_is_ssa(*psrc) : pco_ref_is_vreg(*psrc)) &&
+          psrc->val == def.val)
+         return true;
+   }
+   return false;
+}
+
+static bool instr_writes_vreg(const pco_instr *instr, pco_ref vreg)
+{
+   pco_foreach_instr_dest_vreg (pdest, instr) {
+      if (pdest->val == vreg.val)
+         return true;
+   }
+   return false;
+}
+
+/**
+ * \brief Lets loops update their variables in place.
+ *
+ * In a loop like
+ *    new_x = x + y; new_y = y + x; x = new_x; y = new_y;
+ * new_x can't use the register of x while x is still read. Move those reads
+ * before the write, so that the copy isn't needed.
+ */
+static bool pco_volcanic_opt_update_in_place(pco_shader *shader)
+{
+   enum { MAX_READERS = 4 };
+   bool progress = false;
+
+   pco_foreach_func_in_shader (func, shader) {
+      if (!func->next_vreg)
+         continue;
+
+      struct def_info {
+         pco_instr *def;
+         unsigned defs, uses;
+      };
+      const unsigned num_ssas = func->next_ssa;
+      struct def_info *info =
+         rzalloc_array(NULL, struct def_info, num_ssas + func->next_vreg);
+
+      pco_foreach_instr_in_func (instr, func) {
+         pco_foreach_instr_dest (pdest, instr) {
+            if (!pco_ref_is_ssa(*pdest) && !pco_ref_is_vreg(*pdest))
+               continue;
+            struct def_info *i =
+               &info[pdest->val + (pco_ref_is_vreg(*pdest) ? num_ssas : 0U)];
+            i->def = instr;
+            i->defs++;
+         }
+         pco_foreach_instr_src (psrc, instr) {
+            if (pco_ref_is_ssa(*psrc) || pco_ref_is_vreg(*psrc))
+               info[psrc->val + (pco_ref_is_vreg(*psrc) ? num_ssas : 0U)].uses++;
+         }
+      }
+
+      pco_foreach_instr_in_func_safe (copy, func) {
+         if (copy->op != PCO_OP_MBYP || !volcanic_op_is_movable(copy) ||
+             !pco_ref_is_vreg(copy->dest[0]) ||
+             !(pco_ref_is_ssa(copy->src[0]) || pco_ref_is_vreg(copy->src[0])) ||
+             !pco_ref_is_scalar(copy->src[0]) || pco_ref_has_mods_set(copy->src[0]) ||
+             pco_ref_has_mods_set(copy->dest[0]))
+            continue;
+
+         const pco_ref var = copy->dest[0];
+         const struct def_info *i =
+            &info[copy->src[0].val + (pco_ref_is_vreg(copy->src[0]) ? num_ssas : 0U)];
+         pco_instr *prod = i->def;
+         if (i->defs != 1U || i->uses != 1U || prod->parent_block != copy->parent_block ||
+             prod == copy || !volcanic_op_is_movable(prod) ||
+             pco_ref_has_mods_set(prod->dest[0]) ||
+             pco_ref_get_bits(prod->dest[0]) != pco_ref_get_bits(var))
+            continue;
+
+         pco_instr *readers[MAX_READERS];
+         unsigned count = 0U;
+         bool ok = true;
+         pco_instr *scan;
+         for (scan = pco_next_instr(prod);
+              ok && scan && scan->parent_block == prod->parent_block && scan != copy;
+              scan = pco_next_instr(scan)) {
+            if (!pco_instr_has_default_exec(scan) || instr_writes_vreg(scan, var)) {
+               ok = false;
+               break;
+            }
+            if (!instr_reads_def(scan, var))
+               continue;
+            if (count == MAX_READERS || !volcanic_op_is_movable(scan)) {
+               ok = false;
+               break;
+            }
+
+            /* What it moves past: all from prod on, except for earlier readers. */
+            unsigned next_reader = 0U;
+            for (pco_instr *over = prod; ok && over != scan; over = pco_next_instr(over)) {
+               if (next_reader < count && readers[next_reader] == over) {
+                  next_reader++;
+                  continue;
+               }
+               pco_foreach_instr_dest (pdest, over) {
+                  if ((pco_ref_is_ssa(*pdest) || pco_ref_is_vreg(*pdest)) &&
+                      instr_reads_def(scan, *pdest))
+                     ok = false;
+               }
+               if (pco_ref_is_vreg(scan->dest[0]) &&
+                   (instr_reads_def(over, scan->dest[0]) ||
+                    instr_writes_vreg(over, scan->dest[0])))
+                  ok = false;
+            }
+            readers[count++] = scan;
+         }
+         if (!ok || scan != copy)
+            continue;
+
+         for (unsigned r = 0U; r < count; ++r) {
+            list_del(&readers[r]->link);
+            list_addtail(&readers[r]->link, &prod->link);
+         }
+         prod->dest[0] = var;
+         pco_instr_delete(copy);
+         progress = true;
+      }
+
+      ralloc_free(info);
+   }
+
+   return progress;
+}
+
 bool pco_opt(pco_shader *shader)
 {
    bool progress = false;
@@ -1297,6 +1456,7 @@ bool pco_opt(pco_shader *shader)
          PCO_PASS(progress, shader, pco_opt_back_prop);
          PCO_PASS(progress, shader, pco_opt_fwd_prop);
       }
+      PCO_PASS(progress, shader, pco_volcanic_opt_update_in_place);
    }
    ralloc_free(ctx.mem_ctx);
    return progress;
