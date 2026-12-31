@@ -2445,8 +2445,9 @@ volcanic_reduce_int64(nir_builder *b,
    const bool sub_sg = state->subgroup_size < state->hw_subgroup_size;
    if (sub_sg || !block_is_subgroup_uniform(b->shader, intr->instr.block, state)) {
       nir_def *elected =
-         sub_sg ? volcanic_is_task_elected(b)
-                : nir_ieq(b, lane, nir_first_invocation(b));
+         (sub_sg || b->shader->info.stage == MESA_SHADER_FRAGMENT)
+            ? volcanic_is_task_elected(b)
+            : nir_ieq(b, lane, nir_first_invocation(b));
       nir_def *init_base = sub_sg ? volcanic_task_base(b, state) : base;
       unsigned init_count = sub_sg ? state->hw_subgroup_size : state->subgroup_size;
       volcanic_init_invoc_var_range(b, var, init_base, init_count, identity, elected);
@@ -3437,7 +3438,9 @@ volcanic_lower_reduction_words(nir_builder *b,
       } else {
          init_scalar = reduction_op_init_val(reduction_op, b, 32U);
       }
-      is_elected = nir_ieq(b, invocation_id, nir_first_invocation(b));
+      is_elected = b->shader->info.stage == MESA_SHADER_FRAGMENT
+                      ? volcanic_is_task_elected(b)
+                      : nir_ieq(b, invocation_id, nir_first_invocation(b));
 
       nir_variable *init_iter =
          nir_local_variable_create(b->impl, glsl_uint_type(), "red_v4_init");
