@@ -783,7 +783,6 @@ pvr_get_image_format_properties(struct pvr_physical_device *pdevice,
    }
 
    if (tiling == VK_IMAGE_TILING_LINEAR) {
-      pImageFormatProperties->maxExtent.depth = 1;
       pImageFormatProperties->maxArrayLayers = 1;
       pImageFormatProperties->sampleCounts = VK_SAMPLE_COUNT_1_BIT;
    } else {
