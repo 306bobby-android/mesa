@@ -4952,6 +4952,13 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
           (!is_volcanic || writes_sample_mask || data->fs.uses.alpha_to_coverage))
          NIR_PASS(_, nir, pco_nir_lower_sample_mask_out);
       NIR_PASS(_, nir, pco_nir_pfo, &data->fs);
+      if (is_volcanic) {
+         /* Before the packs are lowered to conversions and shifts. */
+         NIR_PASS(_, nir, nir_opt_copy_prop);
+         NIR_PASS(_, nir, nir_opt_dce);
+         NIR_PASS(_, nir, pco_nir_half_samples);
+         NIR_PASS(_, nir, nir_opt_dce);
+      }
       NIR_PASS(_, nir, nir_lower_is_helper_invocation);
       NIR_PASS(_, nir, pco_nir_lower_fs_intrinsics, use_input_coverage);
    } else if (nir->info.stage == MESA_SHADER_VERTEX) {

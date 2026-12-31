@@ -20,6 +20,7 @@
 #include "pco.h"
 #include "pco_builder.h"
 #include "pco_internal.h"
+#include "pco_volcanic_isa.h"
 #include "util/macros.h"
 #include "util/u_dynarray.h"
 
@@ -356,10 +357,23 @@ static bool lower_pfo_store(nir_builder *b,
 
    nir_alu_type src_type = nir_intrinsic_src_type(intr);
    const unsigned rt = location - FRAG_RESULT_DATA0;
-   const uint32_t hw_blend =
+   uint32_t hw_blend =
       rt < ARRAY_SIZE(state->fs->hw_blend) ? state->fs->hw_blend[rt] : 0;
+   /* The write also converts from half floats, without the wait of a pack.
+    * Shaders that write the old value back for dropped fragments need it packed.
+    */
+   const bool convert = !hw_blend && !io_semantics.dual_source_blend_index &&
+                        rt < ARRAY_SIZE(state->fs->hw_blend) &&
+                        b->shader->options->lower_pack_half_2x16 &&
+                        format == PIPE_FORMAT_R8G8B8A8_UNORM &&
+                        !(state->fs->output_tile_buffers & BITFIELD_BIT(rt)) &&
+                        !state->fs->meta_present.color_write_enable &&
+                        !state->fs->uses.color_only_discard &&
+                        !b->shader->info.fs.early_fragment_tests;
+   if (convert)
+      hw_blend = PCO_VOLCANIC_BLEND_NONE | PCO_VOLCANIC_BLEND_ENABLE;
    /* The write clamps its result, but not the color going into the blend. */
-   if (hw_blend && format == PIPE_FORMAT_R8G8B8A8_UNORM)
+   if (hw_blend && !convert && format == PIPE_FORMAT_R8G8B8A8_UNORM)
       input = nir_fsat(b, input);
    nir_def *output =
       pack_to_format(b, input, src_type,

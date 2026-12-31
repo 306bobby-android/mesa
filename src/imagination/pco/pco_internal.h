@@ -1841,12 +1841,13 @@ typedef union PACKED _pco_smp_flags {
       bool integer : 1;
       bool dref : 1;
       unsigned wrt_subdw_bytes : 2;
+      bool f16 : 1; /* Two half floats per component. */
    };
 
-   uint16_t _;
+   uint32_t _;
 } pco_smp_flags;
-static_assert(sizeof(pco_smp_flags) == sizeof(uint16_t),
-              "sizeof(pco_smp_flags) != sizeof(uint16_t)");
+static_assert(sizeof(pco_smp_flags) == sizeof(uint32_t),
+              "sizeof(pco_smp_flags) != sizeof(uint32_t)");
 
 /* PCO IR passes. */
 bool pco_const_imms(pco_shader *shader);
@@ -1947,6 +1948,7 @@ bool pco_nir_lower_subgroups(nir_shader *shader,
                              unsigned hw_subgroup_size,
                              bool is_volcanic);
 bool pco_nir_lower_tex(nir_shader *shader, pco_data *data, pco_ctx *ctx);
+bool pco_nir_half_samples(nir_shader *shader);
 bool pco_nir_lower_variables(nir_shader *shader, bool inputs, bool outputs);
 bool pco_nir_lower_vk(nir_shader *shader, pco_data *data);
 

@@ -3189,7 +3189,8 @@ static pco_instr *lower_smp(trans_ctx *tctx,
       break;
 
    case nir_intrinsic_smp_pco:
-      /* Destination and chans should be correct. */
+      if (smp_flags.f16)
+         chans *= 2;
       break;
 
    case nir_intrinsic_smp_write_pco:
@@ -3385,6 +3386,7 @@ static pco_instr *lower_smp(trans_ctx *tctx,
    pco_instr_set_sb_mode(smp, sb_mode);
    pco_instr_set_array(smp, smp_flags.array);
    pco_instr_set_integer(smp, smp_flags.integer);
+   pco_instr_set_f16(smp, smp_flags.f16);
 
    if (wrt)
       pco_instr_set_mcu_cache_mode_st(smp, get_st_cache_mode(intr, tctx));

@@ -562,7 +562,7 @@ struct pco_volcanic_smp {
    bool nncoords;     /* W2[25]: true for non-normalized float coordinates */
    bool proj;         /* W2[14]: true for projective coordinate divide (u/q, v/q) */
    bool pplod;        /* W2[12]: true for per-pixel LOD appended after (u, v) */
-   bool wrt;          /* W1[3]: true for image write (smp.wrt) */
+   bool f16;          /* W1[3]: two half floats per result register */
    bool array;        /* W2[1]: true for arrayed texture lookup */
    bool dref;         /* W2[7]: compare depth before filtering */
    bool soo;          /* W2[15]: true for sample offset (texelFetchOffset / tg4Offset) */
@@ -604,6 +604,7 @@ struct pco_volcanic_tap {
 #define PCO_VOLCANIC_BLEND_A_DST(x)   ((uint32_t)(x) << 14)
 #define PCO_VOLCANIC_BLEND_A_OP(x)    ((uint32_t)(x) << 17)
 #define PCO_VOLCANIC_BLEND_F16        (1U << 20) /* RGBA16F output, else RGBA8 */
+#define PCO_VOLCANIC_BLEND_NONE       (1U << 21) /* only convert the color */
 #define PCO_VOLCANIC_BLEND_ENABLE     (1U << 31)
 
 struct pco_volcanic_psb_wr {

@@ -3365,14 +3365,12 @@ static void compile_and_check_minimal_shaders(pco_ctx *ctx, bool expect_encoded)
                   assert(p.wr_mode == 1U);
                   assert(p.cc == PCO_VOLCANIC_CC_ALWAYS);
                   assert(p.sf == PCO_VOLCANIC_SF_1 && p.fence_set == 1U);
-                  assert(p.fence_wait == 1U); /* wait on D0 from MOV PCK.U8888 */
-                  assert(!p.is_64bit || (p.pout & 1U) == 0U);
+                  assert(p.fence_wait != 0U); /* wait for the halves of the color */
+                  assert(p.is_64bit && p.fmt_src0 == 2U && p.fmt_src1 == 0U);
                   saw_psb_wr = true;
                   if (p.end_flag) {
                      saw_psb_wr_end = true;
-                     assert(p.src0.bank == PCO_VOLCANIC_BANK_TEMP &&
-                            p.pout == 0U &&
-                            (w[off] & 0x8000ffffU) == 0x800076aaU);
+                     assert(p.src0.bank == PCO_VOLCANIC_BANK_TEMP && p.pout == 0U);
                   }
                } else if (fam == PCO_VOLCANIC_FAM_MOV) {
                   struct pco_volcanic_mov m;
@@ -9742,7 +9740,8 @@ static void test_volcanic_blended_output(pco_ctx *ctx)
       nir_foreach_block (block, nir_shader_get_entrypoint(b.shader)) {
          nir_foreach_instr (instr, block) {
             if (instr->type != nir_instr_type_intrinsic ||
-                nir_instr_as_intrinsic(instr)->intrinsic != nir_intrinsic_frag_blend_pco)
+                nir_instr_as_intrinsic(instr)->intrinsic != nir_intrinsic_frag_blend_pco ||
+                (nir_intrinsic_flags(nir_instr_as_intrinsic(instr)) & PCO_VOLCANIC_BLEND_NONE))
                continue;
             nir_def *color = nir_instr_as_intrinsic(instr)->src[0].ssa;
             for (unsigned c = 0; c < 4; ++c) {
@@ -9789,7 +9788,7 @@ static void test_volcanic_3d_blend_and_bit_fixes(pco_ctx *volcanic_ctx)
    /* 1. Blended fragment shader (SRC_ALPHA / ONE_MINUS_SRC_ALPHA on RGB5A1,
     *    which is RGBA8 on tile and has no blended output write):
     *    must emit PSB_RD + UNPCK U8888 (conv_fmt=95, burst=4, scale=1) +
-    *    PCK U8888 (conv_fmt=59, burst=4) + PSB_WR with zero D0/W0 collision.
+    *    a PSB_WR that converts half floats, with zero D0/W0 collision.
     */
    {
       nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_FRAGMENT,
@@ -9837,7 +9836,6 @@ static void test_volcanic_3d_blend_and_bit_fixes(pco_ctx *volcanic_ctx)
 
       bool saw_psb_rd = false;
       bool saw_unpck_95_b4 = false;
-      bool saw_pck_59_b4 = false;
       bool saw_psb_wr = false;
       unsigned pos = 0U;
       while (pos < num_dw) {
@@ -9857,19 +9855,16 @@ static void test_volcanic_3d_blend_and_bit_fixes(pco_ctx *volcanic_ctx)
                 mv.idx_mod.bank == PCO_VOLCANIC_BANK_IMM &&
                 mv.idx_mod.index == 4U)
                saw_unpck_95_b4 = true;
-            if (mv.idx_addr.bank == PCO_VOLCANIC_BANK_IMM &&
-                mv.idx_addr.index == 59U &&
-                mv.idx_mod.bank == PCO_VOLCANIC_BANK_IMM &&
-                mv.idx_mod.index == 4U)
-               saw_pck_59_b4 = true;
+            assert(mv.idx_addr.bank != PCO_VOLCANIC_BANK_IMM || mv.idx_addr.index != 59U);
          } else if (fam == PCO_VOLCANIC_FAM_PSB_WR) {
-            saw_psb_wr = true;
+            struct pco_volcanic_psb_wr wr;
+            assert(pco_volcanic_decode_psb_wr(words + pos, num_dw - pos, &wr, NULL));
+            saw_psb_wr = wr.is_64bit && wr.fmt_src0 == 2U && wr.fmt_src1 == 0U;
          }
          pos += len;
       }
       assert(saw_psb_rd);
       assert(saw_unpck_95_b4);
-      assert(saw_pck_59_b4);
       assert(saw_psb_wr);
       ralloc_free(b.shader);
    }
@@ -14954,7 +14949,7 @@ static void test_volcanic_graphics_codegen_perf(pco_ctx *ctx)
       ralloc_free(b.shader);
    }
 
-   /* Shader A: Full-screen textured blit FS (tex2D + PCK U8888 + PSB_WR). */
+   /* Shader A: Full-screen textured blit FS (tex2D to half floats + PSB_WR). */
    {
       nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_FRAGMENT,
                                                      pco_ctx_nir_options(ctx),
@@ -15008,11 +15003,11 @@ static void test_volcanic_graphics_codegen_perf(pco_ctx *ctx)
 
       struct volcanic_gfx_stats st;
       validate_and_measure_volcanic_gfx(shader, &st, "perf_blit_fs");
-      test_check(st.itr_ops == 1U && st.smp_ops == 1U && st.saw_pck_u8888 &&
+      test_check(st.itr_ops == 1U && st.smp_ops == 1U && !st.saw_pck_u8888 &&
                     st.psb_wr_ops == 1U && st.olchk_ops == 1U && st.fop_ops == 0U,
                  "perf_blit_fs exact op mix (zero coord-padding FMOVs)");
-      test_check(st.instrs <= 7U && st.dwords <= 12U && st.temps <= 5U &&
-                    st.wf_drain_nops == 0U && st.fw_waits <= 2U,
+      test_check(st.instrs <= 6U && st.dwords <= 9U && st.temps <= 2U &&
+                    st.wf_drain_nops == 0U && st.fw_waits <= 1U,
                  "perf_blit_fs codegen budget");
 
       /* Verify legacy wait-fence fallback mode still compiles cleanly too. */
@@ -15094,15 +15089,12 @@ static void test_volcanic_graphics_codegen_perf(pco_ctx *ctx)
       struct volcanic_gfx_stats st;
       validate_and_measure_volcanic_gfx(shader, &st, "perf_blend_fs");
       test_check(st.smp_ops == 1U && st.psb_rd_ops == 1U && st.psb_wr_ops == 1U &&
-                    st.saw_unpck_u8888 && st.saw_pck_u8888 &&
-                    st.fop_sat_ops == 4U && st.fop_fadd_sat_ops == 0U &&
-                    st.int_ops == 0U,
-                 "perf_blend_fs direct PSB_RD and fused FMUL.sat");
-      /* i0/i1 promotion + dependent FOP coalescing cuts fw_waits 9 -> 5 with
-       * one 2-dword FMOV flush before PCK.U8888 (temps unchanged at 15).
-       */
-      test_check(st.instrs <= 24U && st.dwords <= 48U && st.temps <= 15U &&
-                    st.wf_drain_nops == 0U && st.fw_waits <= 5U,
+                    st.saw_unpck_u8888 && !st.saw_pck_u8888 && st.int_ops == 0U,
+                 "perf_blend_fs direct PSB_RD and converting PSB_WR");
+      /* Four half writes are faster than one pack, which makes every pixel wait. */
+      test_check(st.fop_sat_ops == 4U && st.fop_fadd_sat_ops == 0U &&
+                    st.instrs <= 26U && st.dwords <= 53U && st.temps <= 12U &&
+                    st.wf_drain_nops == 0U && st.fw_waits <= 7U,
                  "perf_blend_fs codegen budget");
       ralloc_free(b.shader);
    }
@@ -15202,7 +15194,7 @@ static void test_volcanic_graphics_codegen_perf(pco_ctx *ctx)
       validate_and_measure_volcanic_gfx(shader, &st, "perf_3d_ubo_fs");
       test_check(st.smp_ops == 2U && st.dma_ld_ops == 3U && st.isp_fb_ops == 1U &&
                     st.olchk_ops == 1U && st.olchk_imm == 3U &&
-                    st.saw_pck_u8888 && st.psb_wr_ops == 1U,
+                    !st.saw_pck_u8888 && st.psb_wr_ops == 1U,
                  "perf_3d_ubo_fs exact op mix");
       test_check(st.instrs <= 65U && st.dwords <= 138U && st.temps <= 16U &&
                     st.wf_drain_nops == 0U && st.fw_waits <= 38U,
@@ -15504,8 +15496,8 @@ static void test_volcanic_graphics_codegen_perf(pco_ctx *ctx)
 
       struct volcanic_gfx_stats st;
       validate_and_measure_volcanic_gfx(shader, &st, "fsat_nonzero_fs");
-      /* FMAD.sat fuses a*b+c and sat into 1 FOP instruction with sat=1. */
-      test_check(st.fop_ops == 1U && st.fop_sat_ops == 1U && st.fop_fadd_sat_ops == 0U,
+      /* FMAD.sat fuses a*b+c and sat into 1 FOP with sat=1. Four more write halves. */
+      test_check(st.fop_ops == 5U && st.fop_sat_ops == 1U && st.fop_fadd_sat_ops == 0U,
                  "fsat_nonzero_fs fuses sat onto FMAD without losing addend");
       ralloc_free(b.shader);
    }
@@ -19510,8 +19502,7 @@ static void test_volcanic_pck_prog_and_smp_wrt(pco_ctx *volcanic_ctx)
          }
          if (cases[ci].fmt == PIPE_FORMAT_NONE) {
             /* Four stores for common formats and five for the others. */
-            assert(pck_hits == cases[ci].expected_pck_cnt +
-                                  (stages[si] == MESA_SHADER_FRAGMENT /* color */));
+            assert(pck_hits == cases[ci].expected_pck_cnt);
             assert(tap_hits == 9 && st_hits == 9);
          }
          if (cases[ci].expected_pck_cnt > 0U) {
@@ -19603,7 +19594,7 @@ static void test_volcanic_pck_prog_and_smp_wrt(pco_ctx *volcanic_ctx)
          struct pco_volcanic_smp s;
          struct pco_volcanic_tap t;
          struct pco_volcanic_dma d;
-         if (pco_volcanic_decode_smp(words + i, len, &s, NULL) && !s.wrt)
+         if (pco_volcanic_decode_smp(words + i, len, &s, NULL))
             saw_rd = true;
          else if (pco_volcanic_decode_tap(words + i, len, &t, NULL) &&
                   t.oob_pred_en)

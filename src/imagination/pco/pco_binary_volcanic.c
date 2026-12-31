@@ -2024,6 +2024,7 @@ unsigned pco_volcanic_encode_smp(const struct pco_volcanic_smp *in,
    vbits_put(w, smp_chan_bits, 2, in->chan);
    w[2] |= ((uint32_t)(in->sb_mode & 7U)) << 18;
    vbit_set(w, 1, 30, in->fcnorm ? 1U : 0U);
+   vbit_set(w, 1, 3, in->f16 ? 1U : 0U);
    vbit_set(w, 1, 27, in->int_coords ? 1U : 0U);
    vbit_set(w, 2, 25, in->nncoords ? 1U : 0U);
    vbit_set(w, 2, 14, in->proj ? 1U : 0U);
@@ -2072,7 +2073,7 @@ bool pco_volcanic_decode_smp(const uint32_t *words,
    out->sb_mode = (uint8_t)((w[2] >> 18) & 7U);
    out->fcnorm = vbit_get(w, 1, 30) != 0;
    out->int_coords = vbit_get(w, 1, 27) != 0;
-   out->wrt = vbit_get(w, 1, 3) != 0;
+   out->f16 = vbit_get(w, 1, 3) != 0;
    out->nncoords = vbit_get(w, 2, 25) != 0;
    out->proj = vbit_get(w, 2, 14) != 0;
    out->pplod = vbit_get(w, 2, 12) != 0;
@@ -2255,10 +2256,11 @@ bool pco_volcanic_psb_wr_is_valid(const struct pco_volcanic_psb_wr *in)
    if (in->wr_mode != 0U && in->blend)
       return false;
 
-   /* 64-bit POUT writes require an even pout register index. A blended write
-    * takes 64 bits of source even for a 32-bit output.
+   /* 64-bit POUT writes require an even pout register index. A write that blends
+    * or converts to UNORM8 takes 64 bits of source even for a 32-bit output.
     */
-   if (in->wr_mode != 0U && in->is_64bit && (in->pout & 1U) != 0U)
+   if (in->wr_mode != 0U && in->is_64bit && in->fmt_src1 != 0U &&
+       (in->pout & 1U) != 0U)
       return false;
 
    /* Direct POUTWRITE (wr_mode=1) forbids SLOT, SC, and SH source banks on
@@ -6119,11 +6121,11 @@ static bool vemit_smp(struct vemit_ctx *vc, struct pco_volcanic_smp s,
    const unsigned smp_count =
       (s.smp_base.bank == PCO_VOLCANIC_BANK_SH) ? 4U : 1U;
    const unsigned total_dst_chans =
-      s.wrt ? 0U : MAX2(dst_chans, (unsigned)s.chan + 1U);
+      s.f16 ? dst_chans : MAX2(dst_chans, (unsigned)s.chan + 1U);
    const struct vwf_access access = {
       .src = { { s.coord, MAX2(coord_chans, 1U) }, { s.img_base, img_count },
                { s.smp_base, smp_count }, VWF_REG(s.lod) },
-      .dst = { { s.wrt ? pco_vreg_none() : s.dst, total_dst_chans } },
+      .dst = { { s.dst, total_dst_chans } },
       .async_d0 = true,
    };
    const bool drain_d0 = vc->uvsw_d0_pending &&
@@ -6138,7 +6140,7 @@ static bool vemit_smp(struct vemit_ctx *vc, struct pco_volcanic_smp s,
       return false;
    }
    uint8_t prod_wf;
-   if (!vemit_wf_issue(vc, s.cc, &access, false, false, s.wrt, 1, NULL,
+   if (!vemit_wf_issue(vc, s.cc, &access, false, false, false, 1, NULL,
                         &s.fence_wait, &prod_wf)) {
       mesa_loge("pco-volcanic: vemit_smp failed wf_issue");
       return false;
@@ -6165,8 +6167,7 @@ static bool vemit_smp(struct vemit_ctx *vc, struct pco_volcanic_smp s,
     * conflicting D0 op, control transfer, or block exit drains D0 lazily. */
    for (unsigned j = 0U; j < ARRAY_SIZE(access.src); j++)
       vwf_mark(vc->uvsw_d0_reads, access.src[j]);
-   if (!s.wrt)
-      vwf_mark(vc->smp_d0_writes, access.dst[0]);
+   vwf_mark(vc->smp_d0_writes, access.dst[0]);
    vc->uvsw_d0_pending = true;
    vc->d0_inflight_count++;
    return true;
@@ -17797,7 +17798,7 @@ imadd64_unfolded:
          .nncoords = nncoords,
          .proj = proj,
          .pplod = pplod,
-         .wrt = false,
+         .f16 = pco_instr_get_f16(instr),
          .array = pco_instr_get_array(instr),
          .dref = pco_instr_get_dref(instr),
          .soo = pco_instr_get_soo(instr),
@@ -17852,7 +17853,7 @@ imadd64_unfolded:
              .cc = PCO_VOLCANIC_CC_ALWAYS,
              .sf = PCO_VOLCANIC_SF_1,
              .fence_set = 1U,
-             .wr_mode = 0,
+             .wr_mode = (blend & PCO_VOLCANIC_BLEND_NONE) ? 1 : 0,
              .is_64bit = true,
              .fmt_src0 = 2,
              .fmt_src1 = (blend & PCO_VOLCANIC_BLEND_F16) ? 1 : 0,

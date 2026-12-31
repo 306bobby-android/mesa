@@ -3188,3 +3188,56 @@ bool pco_nir_batch_image_desc_loads(nir_shader *shader, const pco_data *data)
 
    return progress;
 }
+
+static bool half_sample(nir_builder *b, nir_intrinsic_instr *intr, UNUSED void *data)
+{
+   if (intr->intrinsic != nir_intrinsic_smp_pco || intr->def.num_components < 2)
+      return false;
+
+   pco_smp_flags flags = { ._ = nir_intrinsic_smp_flags_pco(intr) };
+   if (!flags.fcnorm || flags.dref || nir_def_is_unused(&intr->def))
+      return false;
+
+   nir_foreach_use_including_if (use, &intr->def) {
+      if (nir_src_is_if(use) || nir_src_use_instr(use)->type != nir_instr_type_alu)
+         return false;
+
+      const nir_alu_instr *alu = nir_instr_as_alu(nir_src_use_instr(use));
+      nir_scalar x, y;
+      if (alu->op == nir_op_pack_half_2x16) {
+         x = nir_get_scalar(alu->src[0].src.ssa, alu->src[0].swizzle[0]);
+         y = nir_get_scalar(alu->src[0].src.ssa, alu->src[0].swizzle[1]);
+      } else if (alu->op == nir_op_pack_half_2x16_split && alu->def.num_components == 1) {
+         x = nir_get_scalar(alu->src[0].src.ssa, alu->src[0].swizzle[0]);
+         y = nir_get_scalar(alu->src[1].src.ssa, alu->src[1].swizzle[0]);
+      } else {
+         return false;
+      }
+      if (x.def != &intr->def || y.def != &intr->def || x.comp % 2 || y.comp != x.comp + 1)
+         return false;
+   }
+
+   flags.f16 = true;
+   nir_intrinsic_set_smp_flags_pco(intr, flags._);
+   intr->def.num_components = DIV_ROUND_UP(intr->def.num_components, 2);
+   intr->num_components = intr->def.num_components;
+
+   b->cursor = nir_after_instr(&intr->instr);
+   nir_def *halves[2];
+   for (unsigned c = 0; c < intr->def.num_components; c++)
+      halves[c] = nir_channel(b, &intr->def, c);
+
+   /* A split pack has two uses. Leave it to dead code elimination. */
+   nir_foreach_use (use, &intr->def) {
+      nir_alu_instr *alu = nir_instr_as_alu(nir_src_use_instr(use));
+      if (alu->op != nir_op_mov && use == &alu->src[0].src)
+         nir_def_rewrite_uses(&alu->def, halves[alu->src[0].swizzle[0] / 2]);
+   }
+   return true;
+}
+
+/* Let samples return half floats when that's all that is used of them. */
+bool pco_nir_half_samples(nir_shader *shader)
+{
+   return nir_shader_intrinsics_pass(shader, half_sample, nir_metadata_control_flow, NULL);
+}
