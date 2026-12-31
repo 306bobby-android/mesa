@@ -11885,7 +11885,7 @@ pvr_volcanic_build_bgnd_mrt_usc(const struct pvr_volcanic_bgnd_mrt_rt *rts,
    }
 
    /* Emit tile-buffer writes before on-chip PSB_WRs so PSB_WR end_flag stays last.
-    * r0 holds coord_pack across both passes once packed; r4..r7 (bank 0) and
+    * r0 and r1 hold coord_pack across both passes once packed; r4..r7 (bank 0) and
     * r12..r15 (bank 1) ping-pong raw SMP/clear data and packed non-raw LOAD data;
     * r8..r11 and r16..r19 hold TILE_ST offsets in an 8-way ring (each
     * tile_buffer plane has a planar 4 KiB stride).
@@ -11956,9 +11956,10 @@ pvr_volcanic_build_bgnd_mrt_usc(const struct pvr_volcanic_bgnd_mrt_rt *rts,
                         return 0U;
                   }
                }
+               /* Later loads still need the coordinates in r0 and r1. */
                const uint8_t data_reg = rt->in_tile_buffer
                   ? (uint8_t)((bank ? 12U : 4U) + (slot & 3U))
-                  : 1U;
+                  : coord_packed ? 12U : 1U;
                const uint8_t off_reg = (uint8_t)((slot < 4U) ? (8U + slot) : (16U + (slot & 3U)));
                len = pco_volcanic_encode_ctrl(&(struct pco_volcanic_ctrl){
                   .op = PCO_VOLCANIC_CTRL_LIMM,
