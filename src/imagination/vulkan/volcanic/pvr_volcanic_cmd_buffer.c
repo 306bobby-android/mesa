@@ -15577,6 +15577,17 @@ pvr_volcanic_compute_last_vbo_safe_range(
    *ignore_first_instance_out = ignore_fi;
 }
 
+static bool
+pvr_volcanic_depth_minus_one_to_one(const struct pvr_volcanic_cmd_buffer *cmd)
+{
+   const struct pvr_volcanic_pipeline *pipe = cmd->draw.gfx_pipeline;
+   const struct vk_dynamic_graphics_state *dyn = &cmd->vk.dynamic_graphics_state;
+   return pvr_volcanic_pipe_is_dyn(pipe, MESA_VK_DYNAMIC_VP_DEPTH_CLIP_NEGATIVE_ONE_TO_ONE) &&
+                BITSET_TEST(dyn->set, MESA_VK_DYNAMIC_VP_DEPTH_CLIP_NEGATIVE_ONE_TO_ONE)
+             ? dyn->vp.depth_clip_negative_one_to_one
+             : pipe && pipe->graphics.depth_minus_one_to_one;
+}
+
 static void pvr_volcanic_emit_dce_draw_common(
    struct pvr_volcanic_cmd_buffer *cmd_buffer,
    struct pvr_volcanic_sub_cmd *sub_cmd,
@@ -16482,6 +16493,7 @@ static void pvr_volcanic_emit_dce_draw_common(
          (cmd_buffer->in_render_pass || cmd_buffer->expand_queue)
             ? cmd_buffer->render_area
             : sub_cmd->render_area;
+      const bool minus_one_to_one = pvr_volcanic_depth_minus_one_to_one(cmd_buffer);
       float viewports[PVR_VOLCANIC_MAX_VIEWPORTS][6];
       bool has_draw_bbox = false;
       uint16_t draw_min_x = 0U, draw_min_y = 0U, draw_max_x = 0U, draw_max_y = 0U;
@@ -16531,8 +16543,13 @@ static void pvr_volcanic_emit_dce_draw_common(
          a[1] = cull_all_tris ? 0.0f : cur_vp.width * 0.5f;
          a[2] = cull_all_tris ? -2.0f : cur_vp.y + cur_vp.height * 0.5f;
          a[3] = cull_all_tris ? 0.0f : cur_vp.height * 0.5f;
-         a[4] = cull_all_tris ? -2.0f : cur_vp.minDepth;
-         a[5] = cull_all_tris ? 0.0f : cur_vp.maxDepth - cur_vp.minDepth;
+         if (minus_one_to_one) {
+            a[4] = cull_all_tris ? -2.0f : (cur_vp.minDepth + cur_vp.maxDepth) * 0.5f;
+            a[5] = cull_all_tris ? 0.0f : (cur_vp.maxDepth - cur_vp.minDepth) * 0.5f;
+         } else {
+            a[4] = cull_all_tris ? -2.0f : cur_vp.minDepth;
+            a[5] = cull_all_tris ? 0.0f : cur_vp.maxDepth - cur_vp.minDepth;
+         }
 
          uint16_t eff_min_x = sc_inactive ? 0U : sc_min_x;
          uint16_t eff_max_x = sc_inactive ? (uint16_t)fb_w : sc_max_x;
@@ -20408,13 +20425,32 @@ static void set_attachmentless_samples(struct pvr_volcanic_cmd_buffer *cmd,
    }
 }
 
+/* The hardware sets the depth clip range once per job. */
+static struct pvr_volcanic_sub_cmd *
+match_depth_range(struct pvr_volcanic_cmd_buffer *cmd,
+                  struct pvr_volcanic_sub_cmd *subs)
+{
+   const bool minus_one_to_one = pvr_volcanic_depth_minus_one_to_one(cmd);
+   if (subs && subs->has_depth_range &&
+       subs->depth_minus_one_to_one != minus_one_to_one) {
+      pvr_volcanic_split_render(cmd);
+      subs = ensure_graphics_sub_cmd(cmd);
+   }
+   for (struct pvr_volcanic_sub_cmd *sub = subs; sub; sub = sub->next_view) {
+      sub->has_depth_range = true;
+      sub->depth_minus_one_to_one = minus_one_to_one;
+   }
+   return subs;
+}
+
 /* Like ensure_graphics_sub_cmd(), for the next draw. When the kick profiler
  * splits this render, a draw with another fragment shader gets a new job.
  */
 static struct pvr_volcanic_sub_cmd *
 ensure_draw_sub_cmd(struct pvr_volcanic_cmd_buffer *cmd)
 {
-   struct pvr_volcanic_sub_cmd *sub = ensure_graphics_sub_cmd(cmd);
+   struct pvr_volcanic_sub_cmd *sub =
+      match_depth_range(cmd, ensure_graphics_sub_cmd(cmd));
    struct pvr_device *device = cmd->device;
    if (sub)
       set_attachmentless_samples(cmd, sub);
@@ -20434,7 +20470,7 @@ ensure_draw_sub_cmd(struct pvr_volcanic_cmd_buffer *cmd)
    } else if (sub->prof_part && hash != sub->prof_part_hash &&
               !cmd->draw.occlusion_pool && !cmd->xfb.active) {
       pvr_volcanic_split_render(cmd);
-      sub = ensure_graphics_sub_cmd(cmd);
+      sub = match_depth_range(cmd, ensure_graphics_sub_cmd(cmd));
       if (!sub)
          return NULL;
    }
@@ -21819,7 +21855,7 @@ pvr_volcanic_record_tess_draw(struct pvr_volcanic_cmd_buffer *cmd,
       if (can_store) {
          if (pvr_volcanic_cmd_buffer_end_sub_cmd(cmd) != VK_SUCCESS)
             return;
-         gfx_sub = ensure_graphics_sub_cmd(cmd);
+         gfx_sub = match_depth_range(cmd, ensure_graphics_sub_cmd(cmd));
          if (!gfx_sub)
             return;
       }

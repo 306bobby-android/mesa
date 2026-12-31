@@ -1687,6 +1687,7 @@ static VkResult pvr_volcanic_srv_translate_render_cmds_ex(
       const struct pvr_volcanic_kmd_geom_stream_info *ginfo =
          submit_info->geometry.volcanic_info;
       geom.vdm_ctrl_stream_base = ginfo->vdm_ctrl_stream_base;
+      geom.ppp_ctrl = ginfo->ppp_ctrl;
       geom.tpu_border_colour_table =
          (ginfo->border_color_table_addr.addr >> 2U) & UINT64_C(0x3fffffffff);
       assert(ginfo->view_idx <= 0xffU);
@@ -1774,7 +1775,9 @@ static VkResult pvr_volcanic_srv_translate_render_cmds_ex(
    geom_cmd_out->ppp_dbias_base = frag_view.isp_dbias_base;
    geom_cmd_out->ppp_multisample_ctl = multisample_ctl;
    geom_cmd_out->dce_ctrl = 1U;
-   geom_cmd_out->ta_ctrl_flags = PVR_VOLCANIC_CMDTA_CTRL_FLAGS_DEFAULT;
+   /* Bit 0 is the only one that changes: clip depth to -w..w. */
+   geom_cmd_out->ta_ctrl_flags =
+      PVR_VOLCANIC_CMDTA_CTRL_FLAGS_DEFAULT | (geom.ppp_ctrl & 1U);
    geom_cmd_out->render_target_index_0 = geom.view_idx;
    geom_cmd_out->render_target_index_1 = geom.view_idx;
    geom_cmd_out->screen_pixel_max = meta->screen_pixel_max;

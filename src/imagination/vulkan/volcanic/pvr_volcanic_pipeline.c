@@ -10992,6 +10992,13 @@ static void pvr_volcanic_capture_viewports(
       views && !BITSET_TEST(dynamic, MESA_VK_DYNAMIC_VP_VIEWPORTS) && vp->pViewports;
    pipeline->graphics.has_static_scissor =
       scissors && !BITSET_TEST(dynamic, MESA_VK_DYNAMIC_VP_SCISSORS) && vp->pScissors;
+
+   const VkPipelineViewportDepthClipControlCreateInfoEXT *clip =
+      vp ? vk_find_struct_const(vp->pNext,
+                                PIPELINE_VIEWPORT_DEPTH_CLIP_CONTROL_CREATE_INFO_EXT)
+         : NULL;
+   pipeline->graphics.depth_minus_one_to_one = clip && clip->negativeOneToOne;
+
    if (pipeline->graphics.has_static_viewport)
       memcpy(pipeline->graphics.static_viewports, vp->pViewports,
              views * sizeof(VkViewport));
@@ -11295,6 +11302,7 @@ static VkResult pvr_volcanic_gpl_merge_library(
       dst->graphics.depth_bias_slope_factor = src->graphics.depth_bias_slope_factor;
       dst->graphics.depth_clamp_enable = src->graphics.depth_clamp_enable;
       dst->graphics.depth_clip_enable = src->graphics.depth_clip_enable;
+      dst->graphics.depth_minus_one_to_one = src->graphics.depth_minus_one_to_one;
       dst->graphics.has_static_viewport = src->graphics.has_static_viewport;
       dst->graphics.static_viewport_count = src->graphics.static_viewport_count;
       memcpy(dst->graphics.static_viewports, src->graphics.static_viewports,

@@ -227,6 +227,7 @@ static void pvr_physical_device_get_supported_extensions(
       .EXT_custom_border_color = true,
       .EXT_debug_marker = true,
       .EXT_depth_clamp_zero_one = true,
+      .EXT_depth_clip_control = is_volcanic,
       .EXT_depth_clip_enable = true,
       .EXT_descriptor_indexing = is_volcanic,
       .EXT_device_address_binding_report = is_volcanic,
@@ -527,7 +528,7 @@ static void pvr_physical_device_get_supported_features(
       .extendedDynamicState3ProvokingVertexMode = false,
       .extendedDynamicState3LineRasterizationMode = false,
       .extendedDynamicState3LineStippleEnable = false,
-      .extendedDynamicState3DepthClipNegativeOneToOne = false,
+      .extendedDynamicState3DepthClipNegativeOneToOne = is_volcanic,
       .extendedDynamicState3ViewportWScalingEnable = false,
       .extendedDynamicState3ViewportSwizzle = false,
       .extendedDynamicState3CoverageToColorEnable = false,
@@ -671,6 +672,9 @@ static void pvr_physical_device_get_supported_features(
       /* VK_EXT_4444_formats */
       .formatA4R4G4B4 = is_volcanic,
       .formatA4B4G4R4 = is_volcanic,
+
+      /* VK_EXT_depth_clip_control */
+      .depthClipControl = is_volcanic,
 
       /* VK_EXT_depth_clip_enable */
       .depthClipEnable = true,

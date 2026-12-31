@@ -5154,7 +5154,9 @@ static VkResult pvr_volcanic_submit_graphics_sub_cmd(
    struct pvr_volcanic_kmd_geom_stream_info geom_info = {
       .vdm_ctrl_stream_base = vdm_ctrl_stream_base,
       .border_color_table_addr = pvr_volcanic_border_color_table_addr(device),
-      .ppp_ctrl = (1U << 9) | (1U << 1), /* fixed_point_format=1 (16.8), wclampen=1 */
+      /* fixed_point_format=1 (16.8), wclampen=1, opengl */
+      .ppp_ctrl = (1U << 9) | (1U << 1) |
+                  (sub_cmd->depth_minus_one_to_one ? 1U : 0U),
       .te_psg = (1U << 17) |
                 (uint32_t)(rt_dataset->rgn_headers_stride / 4096U),
       .vdm_context_resume_task0_size = 0U,

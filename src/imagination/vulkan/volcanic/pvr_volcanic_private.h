@@ -342,6 +342,7 @@ struct pvr_volcanic_pipeline {
          float depth_bias_slope_factor;
          bool depth_clamp_enable;
          enum vk_mesa_depth_clip_enable depth_clip_enable;
+         bool depth_minus_one_to_one;
          bool depth_test_enable;
          bool depth_write_enable;
          VkCompareOp depth_compare_op;
@@ -1477,6 +1478,9 @@ struct pvr_volcanic_sub_cmd {
    struct util_dynarray transfer_ops;
    struct util_dynarray indirect_draws;
    pvr_dev_addr_t vis_test_base;
+   /* Depth clip range of all draws in this job, valid once there is one. */
+   bool has_depth_range;
+   bool depth_minus_one_to_one;
    struct util_dynarray query_ops;
    struct util_dynarray pre_timestamp_ops;
    struct util_dynarray post_timestamp_ops;
