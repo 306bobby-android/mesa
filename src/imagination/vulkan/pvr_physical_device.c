@@ -917,7 +917,7 @@ static bool pvr_physical_device_get_properties(
       },
 
       /* Rasterization Limits */
-      .subPixelPrecisionBits = 4U,
+      .subPixelPrecisionBits = is_volcanic ? 8U : 4U,
       .subTexelPrecisionBits = 8U,
       .mipmapPrecisionBits = 8U,
 
