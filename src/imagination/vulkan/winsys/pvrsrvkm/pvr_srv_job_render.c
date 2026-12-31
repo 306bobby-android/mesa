@@ -361,10 +361,12 @@ static uint32_t pvr_volcanic_get_te_aa(const struct pvr_device_info *dev_info,
       if (samples >= 8U)
          te_aa |= BITFIELD_BIT(1U);
    } else {
-      /* On 4-SPP ISP cores, 2x fits within one ISP pixel without TE tile
-       * splitting (x2 breaks 2x MSAA), while 4x halves TE tile height (y=1,
-       * matching 32x16 TE tile geometry) and 8x halves X (x=1).
+      /* All rates fit x2 on 4-SPP ISP cores. Without it the PPP culls small
+       * triangles that only hit some samples. 4x also halves the TE tile
+       * height (y) and 8x its width (x).
        */
+      if (samples >= 2U)
+         te_aa |= BITFIELD_BIT(0U);
       if (samples >= 4U)
          te_aa |= BITFIELD_BIT(2U);
       if (samples >= 8U)
