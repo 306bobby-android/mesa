@@ -54,8 +54,8 @@ static_assert(offsetof(struct pvr_volcanic_tess_draw_cmd, vtx_count) == 0U &&
 
 #define PVR_TESS_MAX_SHARED_BYTES 12288U
 
-static void
-pvr_tess_lower_compact_indirects(nir_shader *nir)
+void
+pvr_volcanic_lower_compact_indirects(nir_shader *nir)
 {
    struct set *compact_vars = _mesa_pointer_set_create(NULL);
    nir_foreach_variable_with_modes (var, nir, nir_var_shader_in | nir_var_shader_out) {
@@ -81,13 +81,17 @@ pvr_tess_preprocess_stage_io(nir_shader *nir, bool lower_out_to_temps)
    NIR_PASS(_, nir, nir_lower_var_copies);
    NIR_PASS(_, nir, nir_split_per_member_structs);
    NIR_PASS(_, nir, nir_lower_clip_cull_distance_to_vec4s);
-   pvr_tess_lower_compact_indirects(nir);
+   pvr_volcanic_lower_compact_indirects(nir);
    NIR_PASS(_, nir, nir_lower_io_to_scalar, nir_var_shader_in | nir_var_shader_out,
             NULL, NULL);
    NIR_PASS(_, nir, nir_lower_io,
             nir_var_shader_in | nir_var_shader_out,
             pvr_gs_type_size_vec4,
             nir_lower_io_lower_64bit_to_32);
+   /* Fold constant slot offsets into the location: slots are looked up by
+    * location, and the next stage may only read some of an array.
+    */
+   NIR_PASS(_, nir, nir_opt_constant_folding);
    NIR_PASS(_, nir, nir_opt_dce);
    nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
 }

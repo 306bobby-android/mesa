@@ -320,6 +320,25 @@ pvr_gs_add_type_slots(struct pvr_gs_slot_table *tbl,
    }
 }
 
+/* Compact arrays (e.g. merged gl_ClipDistance/gl_CullDistance) pack scalar
+ * elements consecutively from (location, location_frac), matching
+ * nir_lower_io().
+ */
+static void
+pvr_gs_add_compact_slots(struct pvr_gs_slot_table *tbl,
+                         const nir_variable *var,
+                         const struct glsl_type *type,
+                         enum glsl_interp_mode interp)
+{
+   const unsigned start = var->data.location_frac;
+   const unsigned end = start + glsl_get_length(type);
+   for (unsigned c = start; c < end; c = ROUND_DOWN_TO(c, 4U) + 4U) {
+      pvr_gs_add_slot(tbl, var->data.location + c / 4U,
+                      MIN2(end - ROUND_DOWN_TO(c, 4U), 4U),
+                      GLSL_TYPE_FLOAT, interp);
+   }
+}
+
 void
 pvr_gs_add_var_slots(struct pvr_gs_slot_table *tbl,
                      const nir_variable *var,
@@ -328,6 +347,12 @@ pvr_gs_add_var_slots(struct pvr_gs_slot_table *tbl,
    const struct glsl_type *elem_type = var->type;
    if (arrayed_io && glsl_type_is_array(elem_type))
       elem_type = glsl_get_array_element(elem_type);
+   if (var->data.compact && glsl_type_is_array(elem_type)) {
+      if (var->data.location != VARYING_SLOT_TESS_LEVEL_OUTER &&
+          var->data.location != VARYING_SLOT_TESS_LEVEL_INNER)
+         pvr_gs_add_compact_slots(tbl, var, elem_type, var->data.interpolation);
+      return;
+   }
    pvr_gs_add_type_slots(tbl, elem_type, var->data.location,
                          var->data.location_frac, var->data.interpolation,
                          false);
@@ -439,21 +464,7 @@ pvr_gs_collect_gs_out_slots(const nir_shader *gs_nir,
          btype = GLSL_TYPE_FLOAT;
       const unsigned num_slots = glsl_count_attribute_slots(var->type, false);
       if (var->data.compact && glsl_type_is_array(var->type)) {
-         /* Compact arrays (e.g. merged gl_ClipDistance/gl_CullDistance) pack
-          * scalar elements consecutively from (location, location_frac),
-          * matching nir_lower_io().
-          */
-         const unsigned start = var->data.location_frac;
-         const unsigned count = glsl_get_length(var->type);
-         for (unsigned off = 0U; off < count; ) {
-            const unsigned abs_c = start + off;
-            const gl_varying_slot sloc = loc + abs_c / 4U;
-            const unsigned comp_start = abs_c % 4U;
-            const unsigned chunk = MIN2(count - off, 4U - comp_start);
-            const uint8_t comps = (uint8_t)CLAMP(comp_start + chunk, 1U, 4U);
-            pvr_gs_add_slot(tbl, sloc, comps, btype, INTERP_MODE_SMOOTH);
-            off += chunk;
-         }
+         pvr_gs_add_compact_slots(tbl, var, var->type, INTERP_MODE_SMOOTH);
          continue;
       }
       const uint8_t comps = num_slots > 1U
@@ -1413,10 +1424,15 @@ pvr_volcanic_build_gs_shaders(struct pvr_device *device,
    NIR_PASS(_, gs_nir, nir_lower_var_copies);
    NIR_PASS(_, gs_nir, nir_split_per_member_structs);
    NIR_PASS(_, gs_nir, nir_lower_clip_cull_distance_to_vec4s);
+   pvr_volcanic_lower_compact_indirects(gs_nir);
    NIR_PASS(_, gs_nir, nir_lower_io,
             nir_var_shader_in | nir_var_shader_out,
             pvr_gs_type_size_vec4,
             nir_lower_io_lower_64bit_to_32);
+   /* Fold constant slot offsets into the location: slots are looked up by
+    * location, and the next stage may only read some of an array.
+    */
+   NIR_PASS(_, gs_nir, nir_opt_constant_folding);
    NIR_PASS(_, gs_nir, nir_opt_dce);
    nir_shader_gather_info(gs_nir, nir_shader_get_entrypoint(gs_nir));
    if (!gs_nir->xfb_info)
@@ -1456,10 +1472,15 @@ pvr_volcanic_build_gs_shaders(struct pvr_device *device,
    NIR_PASS(_, vs_nir, nir_lower_var_copies);
    NIR_PASS(_, vs_nir, nir_split_per_member_structs);
    NIR_PASS(_, vs_nir, nir_lower_clip_cull_distance_to_vec4s);
+   pvr_volcanic_lower_compact_indirects(vs_nir);
    NIR_PASS(_, vs_nir, nir_lower_io,
             nir_var_shader_in | nir_var_shader_out,
             pvr_gs_type_size_vec4,
             nir_lower_io_lower_64bit_to_32);
+   /* Fold constant slot offsets into the location: slots are looked up by
+    * location, and the next stage may only read some of an array.
+    */
+   NIR_PASS(_, vs_nir, nir_opt_constant_folding);
    NIR_PASS(_, vs_nir, nir_opt_dce);
    pco_lower_vertex_inputs(vs_nir, &vs_pvi_data);
    NIR_PASS(_, vs_nir, nir_opt_dce);

@@ -1451,8 +1451,13 @@ clone_clip_cull_stores(nir_builder *b, nir_intrinsic_instr *intr, void *data)
       return false;
 
    nir_deref_instr *deref = nir_src_as_deref(intr->src[0]);
-   if (!deref || deref->deref_type != nir_deref_type_array ||
-       !nir_deref_mode_is(deref, nir_var_shader_out))
+   if (!deref || !nir_deref_mode_is(deref, nir_var_shader_out))
+      return false;
+
+   /* Vertex shaders built to replay geometry store whole vectors. */
+   const bool vector = deref->deref_type == nir_deref_type_var &&
+                       glsl_type_is_vector_or_scalar(deref->type);
+   if (!vector && deref->deref_type != nir_deref_type_array)
       return false;
 
    nir_variable *var = nir_deref_instr_get_variable(deref);
@@ -1462,12 +1467,21 @@ clone_clip_cull_stores(nir_builder *b, nir_intrinsic_instr *intr, void *data)
 
    b->cursor = nir_after_instr(&intr->instr);
 
-   unsigned var_index = var->data.location - VARYING_SLOT_CLIP_DIST0;
-   nir_def *index =
-      nir_iadd_imm(b, deref->arr.index.ssa, var->data.location_frac);
-   index = nir_iadd_imm(b, index, var_index * 4);
-
    nir_variable *clone_var = data;
+   unsigned first = (var->data.location - VARYING_SLOT_CLIP_DIST0) * 4 +
+                    var->data.location_frac;
+
+   if (vector) {
+      u_foreach_bit (c, nir_intrinsic_write_mask(intr)) {
+         if (first + c >= glsl_get_length(clone_var->type))
+            break;
+         nir_store_array_var_imm(b, clone_var, first + c,
+                                 nir_channel(b, intr->src[1].ssa, c), 1);
+      }
+      return true;
+   }
+
+   nir_def *index = nir_iadd_imm(b, deref->arr.index.ssa, first);
    nir_store_array_var(b, clone_var, index, intr->src[1].ssa, 1);
 
    return true;

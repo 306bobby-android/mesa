@@ -2456,7 +2456,20 @@ void pco_link_nir(pco_ctx *ctx,
    pco_diag_set_substep(1U);
    pco_nir_link_multiview(producer, consumer, consumer_data);
    pco_diag_set_substep(2U);
-   pco_nir_link_clip_cull_vars(producer, consumer);
+   if (pco_nir_link_clip_cull_vars(producer, consumer)) {
+      /* Only arrays without indirects are split into elements, and outputs
+       * aren't allocated for whole arrays.
+       */
+      nir_shader *shaders[] = { producer, consumer };
+      for (unsigned i = 0; i < ARRAY_SIZE(shaders); i++) {
+         NIR_PASS(_, shaders[i], nir_opt_constant_folding);
+         NIR_PASS(_,
+                  shaders[i],
+                  nir_lower_indirect_derefs_to_if_else_trees,
+                  nir_var_shader_in | nir_var_shader_out,
+                  UINT32_MAX);
+      }
+   }
 
    pco_diag_set_substep(3U);
    nir_lower_io_array_vars_to_elements(producer, consumer);

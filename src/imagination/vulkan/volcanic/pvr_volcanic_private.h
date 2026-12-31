@@ -3150,6 +3150,8 @@ void pvr_gs_add_slot(struct pvr_gs_slot_table *tbl,
                      uint8_t comps,
                      enum glsl_base_type base_type,
                      enum glsl_interp_mode interp);
+void pvr_volcanic_lower_compact_indirects(nir_shader *nir);
+
 void pvr_gs_add_var_slots(struct pvr_gs_slot_table *tbl,
                           const nir_variable *var,
                           bool arrayed_io);
