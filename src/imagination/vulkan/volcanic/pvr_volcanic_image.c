@@ -298,7 +298,7 @@ VkResult PVR_PER_ARCH(CreateImageView)(VkDevice _device,
                       ? VOLCANIC_TEXSTATE_FORMAT_U8U8U8U8
                       : texformat,
       .textype = textype,
-      .num_mip_levels = MIN2(iview->vk.level_count, 15U),
+      .num_mip_levels = MIN2(iview->vk.level_count, 16U),
       .baselevel = MIN2(iview->vk.base_mip_level, 15U),
       .smpcnt = pvr_volcanic_smpcnt_from_samples(image->vk.samples),
       .fbc_mode = use_fbcdc ? image->fbcdc.tile_shape
