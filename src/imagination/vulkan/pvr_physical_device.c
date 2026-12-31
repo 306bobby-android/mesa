@@ -269,7 +269,8 @@ static void pvr_physical_device_get_supported_extensions(
       .EXT_shader_demote_to_helper_invocation = true,
       .EXT_shader_image_atomic_int64 = is_volcanic,
       .EXT_shader_replicated_composites = true,
-      .EXT_shader_subgroup_ballot = true,
+      /* Its masks have 64 bits in GLSL, but Volcanic subgroups are larger. */
+      .EXT_shader_subgroup_ballot = !is_volcanic,
       .EXT_shader_subgroup_vote = true,
       .EXT_shader_viewport_index_layer = false,
       .EXT_subgroup_size_control = true,
