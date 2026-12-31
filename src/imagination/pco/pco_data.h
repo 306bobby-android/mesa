@@ -451,6 +451,8 @@ typedef struct _pco_data {
       bool high_reg_pressure;
       bool uses_wait_scoreboard;
       bool quiet;
+      unsigned temp_headroom; /**< TEMPs to leave for the encoder at sample rate. */
+      unsigned link_samples; /**< Instances per pixel after linking, or 0. */
       unsigned reserved_temps; /**< Reserved TEMP[0..N-1] ABI handoff registers. */
       bool omit_ctrl_end; /**< Drain fences and fall through instead of CTRL.END. */
       bool olchk_pre_emitted; /**< Predecessor phase already emitted CTRL.OLCHK. */
@@ -467,6 +469,29 @@ typedef struct _pco_data {
       bool occ_retry_hard_limit; /**< Abort RA early when temp_limit cannot be met. */
    } volcanic;
 } pco_data;
+
+/* DOUTU holds 254 TEMPs, which the samples of a pixel share. */
+#define PCO_VOLCANIC_MAX_PIXEL_TEMPS 254U
+
+/**
+ * Whether the samples of a pixel can run as separate instances. They have the
+ * same instance number. A library doesn't know yet how it will be linked.
+ */
+static inline bool pco_volcanic_fs_per_sample(const pco_data *data)
+{
+   return data->fs.gpl_defer_epilogue ||
+          (data->fs.uses.sample_shading && data->fs.rasterization_samples > 1U);
+}
+
+/** Most TEMPs one fragment shader instance can use. */
+static inline unsigned pco_volcanic_fs_max_temps(const pco_data *data)
+{
+   const unsigned samples =
+      data->fs.uses.sample_shading ? data->fs.rasterization_samples : 1U;
+
+   return PCO_VOLCANIC_MAX_PIXEL_TEMPS /
+          MAX3(samples, data->volcanic.link_samples, 1U);
+}
 
 static inline unsigned pco_volcanic_compute_occ_bucket(unsigned temps)
 {

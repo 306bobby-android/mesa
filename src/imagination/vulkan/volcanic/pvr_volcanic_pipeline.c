@@ -9009,7 +9009,10 @@ static VkResult pvr_volcanic_upload_fragment_pds(
     * per pixel. Scale the per-invocation count before packing register pairs.
     */
    if (cdm_csf <= 5U && sample_rate && samples > 1U)
-      pds_temps = MIN2(pds_temps * samples, 254U);
+      pds_temps *= samples;
+   if (pds_temps > PCO_VOLCANIC_MAX_PIXEL_TEMPS)
+      return vk_errorf(device, VK_ERROR_FEATURE_NOT_PRESENT,
+                       "fragment shader needs %u temps per pixel", pds_temps);
 
    pvr_volcanic_emit_fragment_pds(dev_info,
                                   usc_exec_offset,
@@ -9435,7 +9438,8 @@ pvr_volcanic_rebuild_gpl_fs_pre_pp(const struct pvr_volcanic_pre_pp_src *src,
    nir_shader *fs_nir = pvr_volcanic_load_stage_nir(src->device, src->ctx,
                                                     src->pipeline_flags,
                                                     src->fs_stage, src->info,
-                                                    src->fs_layout, NULL, 0,
+                                                    src->fs_layout, src->fs_blob,
+                                                    src->fs_blob_size,
                                                     mem_ctx);
    if (!fs_nir) {
       ralloc_free(tmp_ctx);
@@ -9964,6 +9968,11 @@ pvr_volcanic_occ_retry_likely_miss(nir_shader *nir, unsigned tgt)
    return (unsigned)max_live_defs > tgt * 3U || avg_live_comps >= tgt * 2U;
 }
 
+static bool pvr_volcanic_fs_temps_fit(const pco_data *data)
+{
+   return data->common.temps <= pco_volcanic_fs_max_temps(data);
+}
+
 static pco_shader *
 pvr_volcanic_compile_fragment_with_retry(
    pco_ctx *ctx,
@@ -9998,7 +10007,8 @@ pvr_volcanic_compile_fragment_with_retry(
              orig_gpl_input_count * sizeof(orig_gpl_inputs[0]));
    }
 
-   if (pco_shader_encode_status(shader) != PCO_ENCODE_STATUS_OK) {
+   const bool temps_fit = pvr_volcanic_fs_temps_fit(pco_shader_data(shader));
+   if (pco_shader_encode_status(shader) != PCO_ENCODE_STATUS_OK || !temps_fit) {
       if (pco_shader_data(shader)->common.spill_info.count == 0U) {
          /* Non-spilling graphics stages omit spill_info; retry once with
           * spill_info reserved if RA required spilling.
@@ -10013,6 +10023,9 @@ pvr_volcanic_compile_fragment_with_retry(
          pco_data retry_data = { 0 };
          pvr_volcanic_save_draw_desc_data(&retry_data, pre_pp_data, mem_ctx);
          retry_data.common.spill_info.count = 3U;
+         /* The encoder adds up to 8 scratch TEMPs after allocation. */
+         if (!temps_fit)
+            retry_data.volcanic.temp_headroom = 8U;
          pco_postprocess_nir(ctx, pre_pp_nir, &retry_data);
          if (is_gpl)
             pvr_volcanic_setup_gpl_fs_data(pipeline, &retry_data, pre_pp_nir,
@@ -10027,7 +10040,8 @@ pvr_volcanic_compile_fragment_with_retry(
             pvr_volcanic_compile_sample_gated(ctx, pre_pp_nir, &retry_data,
                                               mem_ctx);
          if (retry_shader) {
-            if (pco_shader_encode_status(retry_shader) == PCO_ENCODE_STATUS_OK) {
+            if (pco_shader_encode_status(retry_shader) == PCO_ENCODE_STATUS_OK &&
+                pvr_volcanic_fs_temps_fit(pco_shader_data(retry_shader))) {
                ralloc_free(shader);
                *fs_nir_inout = pre_pp_nir;
                *fs_data = retry_data;
@@ -12286,6 +12300,10 @@ static VkResult pvr_volcanic_gpl_compile_vs_lib(
    return VK_SUCCESS;
 }
 
+/* Compile a fragment shader without its outputs, see
+ * pvr_volcanic_gpl_get_fs_epilogue(). With link_samples, compile the retained
+ * NIR of a library again, to run that many instances per pixel.
+ */
 static VkResult pvr_volcanic_gpl_compile_fs_lib(
    struct pvr_device *device,
    struct vk_pipeline_cache *cache,
@@ -12296,23 +12314,29 @@ static VkResult pvr_volcanic_gpl_compile_fs_lib(
    struct vk_pipeline_layout *stage_layout,
    bool retain_lto,
    bool capture_ir,
+   uint32_t link_samples,
    const VkAllocationCallbacks *allocator,
    void *mem_ctx,
    bool *hit_app_cache_out)
 {
    pco_ctx *ctx = device->pdevice->pco_ctx;
+   const bool linking = link_samples != 0U;
    const bool stage_robust =
-      pvr_volcanic_pipeline_robust_buffer_access(device, info->pNext, fs_stage->pNext);
+      linking ? pipeline->graphics.lto_fs_robust
+              : pvr_volcanic_pipeline_robust_buffer_access(device, info->pNext,
+                                                           fs_stage->pNext);
    const bool sample_shading =
-      pvr_volcanic_sample_shading_enabled(info->pMultisampleState);
-   const uint16_t samples =
-      (info->pMultisampleState && info->pMultisampleState->rasterizationSamples)
-         ? (uint16_t)info->pMultisampleState->rasterizationSamples
-         : 1U;
+      linking ? pipeline->graphics.sample_shading_enable
+              : pvr_volcanic_sample_shading_enabled(info->pMultisampleState);
+   uint16_t samples = 1U;
+   if (linking)
+      samples = (uint16_t)link_samples;
+   else if (info->pMultisampleState && info->pMultisampleState->rasterizationSamples)
+      samples = (uint16_t)info->pMultisampleState->rasterizationSamples;
 
    blake3_hash cache_key;
    const bool can_cache =
-      cache != NULL && !retain_lto && !capture_ir &&
+      cache != NULL && !retain_lto && !capture_ir && !linking &&
       !pvr_volcanic_stage_has_custom_sg(fs_stage) &&
       pvr_volcanic_stage_can_hash(fs_stage);
    if (can_cache) {
@@ -12464,8 +12488,17 @@ static VkResult pvr_volcanic_gpl_compile_fs_lib(
       PVR_DIAG_OP_BEGIN(PVR_DIAG_OP_COMPILE);
    pvr_volcanic_diag_compile_begin_stage(fs_stage);
    nir_shader *fs_nir = NULL;
-   VkResult res = pvr_volcanic_stage_to_nir(device, pipeline->pipeline_flags, fs_stage,
-                                            info, stage_layout, mem_ctx, &fs_nir);
+   VkResult res = VK_SUCCESS;
+   if (linking) {
+      fs_nir = pvr_volcanic_load_stage_nir(device, ctx, pipeline->pipeline_flags,
+                                           NULL, NULL, stage_layout,
+                                           pipeline->graphics.lto_fs_nir_blob,
+                                           pipeline->graphics.lto_fs_nir_size,
+                                           mem_ctx);
+   } else {
+      res = pvr_volcanic_stage_to_nir(device, pipeline->pipeline_flags, fs_stage,
+                                      info, stage_layout, mem_ctx, &fs_nir);
+   }
    if (res != VK_SUCCESS || !fs_nir) {
       pvr_volcanic_diag_compile_end_stage();
       PVR_DIAG_OP_END(diag_fs_tok);
@@ -12480,27 +12513,7 @@ static VkResult pvr_volcanic_gpl_compile_fs_lib(
       nir_find_variable_with_location(fs_nir, nir_var_system_value,
                                       SYSTEM_VALUE_PRIMITIVE_ID) ||
       pvr_volcanic_nir_uses_intrinsic(fs_nir, nir_intrinsic_load_primitive_id);
-   if (retain_lto || needs_prim_id) {
-      struct blob b;
-      blob_init(&b);
-      nir_serialize(&b, fs_nir, false);
-      if (b.out_of_memory) {
-         blob_finish(&b);
-         pvr_volcanic_diag_compile_end_stage();
-         PVR_DIAG_OP_END(diag_fs_tok);
-         return vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
-      }
-      res = pvr_volcanic_gpl_copy_blob(device, allocator, b.data, b.size,
-                                       &pipeline->graphics.lto_fs_nir_blob,
-                                       &pipeline->graphics.lto_fs_nir_size);
-      blob_finish(&b);
-      if (res != VK_SUCCESS) {
-         pvr_volcanic_diag_compile_end_stage();
-         PVR_DIAG_OP_END(diag_fs_tok);
-         return res;
-      }
-      pipeline->graphics.lto_fs_robust = stage_robust;
-   }
+   nir_shader *source_nir = linking ? NULL : nir_shader_clone(mem_ctx, fs_nir);
 
    pco_data fs_data = {
       .common = {
@@ -12585,6 +12598,7 @@ static VkResult pvr_volcanic_gpl_compile_fs_lib(
    const bool has_outputs = (next_abi_temp > 0U);
    fs_data.fs.gpl_defer_epilogue = has_outputs;
    fs_data.volcanic.reserved_temps = next_abi_temp;
+   fs_data.volcanic.link_samples = link_samples;
    fs_data.volcanic.omit_ctrl_end = has_outputs;
 
    bool fs_has_pre_lower = false;
@@ -12610,7 +12624,10 @@ static VkResult pvr_volcanic_gpl_compile_fs_lib(
       .ctx = ctx,
       .pipeline = pipeline,
       .pipeline_flags = pipeline->pipeline_flags,
+      .info = info,
       .fs_stage = fs_stage,
+      .fs_blob = linking ? pipeline->graphics.lto_fs_nir_blob : NULL,
+      .fs_blob_size = linking ? pipeline->graphics.lto_fs_nir_size : 0U,
       .fs_layout = stage_layout,
       .is_fs = true,
       .fs_robust = stage_robust,
@@ -12794,7 +12811,33 @@ static VkResult pvr_volcanic_gpl_compile_fs_lib(
    pipeline->graphics.fs_gpl_dual_src_comps = dual_src_comps;
    pipeline->graphics.fs_gpl_dual_src_type = dual_src_type;
 
-   if (can_cache && !needs_prim_id && !pipeline->graphics.fs_sg_shmem_count) {
+   /* If the linker has to run this shader for each sample, it may not have
+    * enough TEMPs. Only the linker knows that, so let it compile again.
+    */
+   const unsigned max_samples =
+      PVR_GET_FEATURE_VALUE(&device->pdevice->dev_info, max_multisample, 4U);
+   const bool may_relink =
+      pipeline->graphics.fs_usc_temps > PCO_VOLCANIC_MAX_PIXEL_TEMPS / max_samples;
+   if (!linking && (retain_lto || needs_prim_id || may_relink)) {
+      struct blob b;
+      blob_init(&b);
+      nir_serialize(&b, source_nir, false);
+      res = b.out_of_memory
+               ? vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY)
+               : pvr_volcanic_gpl_copy_blob(device, allocator, b.data, b.size,
+                                            &pipeline->graphics.lto_fs_nir_blob,
+                                            &pipeline->graphics.lto_fs_nir_size);
+      blob_finish(&b);
+      if (res != VK_SUCCESS) {
+         pvr_volcanic_diag_compile_end_stage();
+         PVR_DIAG_OP_END(diag_fs_tok);
+         return res;
+      }
+      pipeline->graphics.lto_fs_robust = stage_robust;
+   }
+
+   if (can_cache && !needs_prim_id && !may_relink &&
+       !pipeline->graphics.fs_sg_shmem_count) {
       const size_t total_size = sizeof(struct pvr_volcanic_gpl_fs_cache_hdr) + bin_size;
       uint8_t *blob_buf = ralloc_size(mem_ctx, total_size);
       if (blob_buf) {
@@ -13454,7 +13497,7 @@ static VkResult pvr_volcanic_gpl_get_fs_epilogue(
          epilog_data.fs.output_tile_buffers |= BITFIELD_BIT(loc_idx);
          /* A tile store only writes the sample it runs for. */
          if (pipeline->graphics.fout_rasterization_samples > 1U)
-            pipeline->graphics.fs_sample_rate = true;
+            epilog_data.fs.uses.sample_shading = true;
          epilog_data.fs.outputs[loc] = (pco_range){
             .start = rt_loc->pout_or_tb,
             .offset = rt_loc->offset_dw,
@@ -13592,6 +13635,26 @@ static VkResult pvr_volcanic_gpl_serialize_stage_nir(
    return res;
 }
 
+static bool
+pvr_volcanic_gpl_uses_tile_buffers(const struct pvr_device *device,
+                                   const struct pvr_volcanic_pipeline *pipeline)
+{
+   const uint32_t rt_count = MIN2(pipeline->graphics.color_attachment_count,
+                                  PVR_VOLCANIC_MAX_COLOR_ATTACHMENTS);
+   struct pvr_volcanic_mrt_layout mrt;
+   pvr_volcanic_alloc_mrt_layout(&device->pdevice->dev_info,
+                                 pipeline->graphics.color_formats, rt_count,
+                                 &mrt);
+   for (uint32_t a = 0U; a < rt_count; a++) {
+      const uint8_t loc = pipeline->graphics.color_attachment_locations[a];
+      if (loc < PVR_VOLCANIC_MAX_COLOR_ATTACHMENTS &&
+          (pipeline->graphics.fs_gpl_output_mask & BITFIELD_BIT(loc)) &&
+          mrt.rts[a].in_tile_buffer)
+         return true;
+   }
+   return false;
+}
+
 static VkResult pvr_volcanic_gpl_finish_fast_link_fs(
    struct pvr_device *device,
    struct vk_pipeline_cache *cache,
@@ -13605,6 +13668,29 @@ static VkResult pvr_volcanic_gpl_finish_fast_link_fs(
 
    if (!pipeline->graphics.fs_binary_copy || !pipeline->graphics.fs_binary_size)
       return vk_error(device, VK_ERROR_INITIALIZATION_FAILED);
+
+   const uint16_t samples = pipeline->graphics.fout_rasterization_samples
+                               ? pipeline->graphics.fout_rasterization_samples
+                               : 1U;
+   /* A tile store only writes the sample it runs for. */
+   const bool sample_rate =
+      samples > 1U &&
+      (pipeline->graphics.fs_sample_rate || pipeline->graphics.sample_shading_enable ||
+       pipeline->graphics.alpha_to_coverage ||
+       pvr_volcanic_gpl_uses_tile_buffers(device, pipeline));
+   if (sample_rate && pipeline->graphics.lto_fs_nir_blob &&
+       pipeline->graphics.fs_usc_temps > PCO_VOLCANIC_MAX_PIXEL_TEMPS / samples) {
+      vk_free2(&device->vk.alloc, allocator, pipeline->graphics.fs_binary_copy);
+      pipeline->graphics.fs_binary_copy = NULL;
+      pipeline->graphics.fs_fragcoord_vp_start = 0U;
+      pipeline->graphics.fs_fragcoord_vp_count = 0U;
+      VkResult res = pvr_volcanic_gpl_compile_fs_lib(
+         device, cache, false, pipeline, NULL, NULL,
+         pipeline->graphics.fs_layout ? pipeline->graphics.fs_layout : pipeline->layout,
+         false, false, samples, allocator, mem_ctx, NULL);
+      if (res != VK_SUCCESS)
+         return res;
+   }
 
    const uint32_t slc_align = pvr_get_slc_cache_line_size(&device->pdevice->dev_info);
    if (pipeline->graphics.fs_gpl_decoupled && pipeline->graphics.fs_gpl_has_outputs) {
@@ -13657,12 +13743,6 @@ static VkResult pvr_volcanic_gpl_finish_fast_link_fs(
    if (res != VK_SUCCESS)
       return res;
 
-   const uint16_t samples = pipeline->graphics.fout_rasterization_samples
-                               ? pipeline->graphics.fout_rasterization_samples
-                               : 1U;
-   const bool sample_rate =
-      (pipeline->graphics.fs_sample_rate || pipeline->graphics.sample_shading_enable ||
-       pipeline->graphics.alpha_to_coverage) && samples > 1U;
    if (!pvr_volcanic_fs_coeff_common_fits(pipeline->graphics.fs_usc_coeffs,
                                           sample_rate, samples))
       return vk_errorf(device,
@@ -14583,7 +14663,7 @@ static VkResult pvr_volcanic_create_gpl_pipeline(
          VkResult res = pvr_volcanic_gpl_compile_fs_lib(
             device, cache, has_app_cache, pipeline, info, &info->pStages[s],
             pipeline->graphics.fs_layout ? pipeline->graphics.fs_layout : pipeline->layout,
-            retain_lto, capture_ir, allocator, mem_ctx, hit_app_cache_out);
+            retain_lto, capture_ir, 0U, allocator, mem_ctx, hit_app_cache_out);
          if (s < 8U)
             stage_durations[s] = (uint64_t)MAX2(os_time_get_nano() - t0, 0);
          if (res != VK_SUCCESS)

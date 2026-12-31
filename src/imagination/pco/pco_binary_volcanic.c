@@ -15,6 +15,7 @@
 #include "pco_builder.h"
 #include "pco_internal.h"
 #include "pco_volcanic_isa.h"
+#include "hwdef/volcanic_hw_defs.h"
 #include "pvr_iface.h"
 #include "util/bitscan.h"
 #include "util/bitset.h"
@@ -8505,9 +8506,13 @@ static bool vemit_flat_inst_id(struct vemit_ctx *vc,
    return vemit_flat_id(vc, cc, dst, true);
 }
 
+static bool vemit_movi32_const(struct vemit_ctx *vc, uint32_t imm,
+                               struct pco_volcanic_reg *reg);
+
 /* Byte offset of the first spill slot of this instance:
  *    first instance of the task * spill size + instance * 4
  * The slots of an instance are 128 * 4 bytes apart, see emit_spill_addr_setup().
+ * Per-sample shaders have the slots of all instances once for each sample.
  */
 static bool vemit_spill_offset(struct vemit_ctx *vc,
                                enum pco_volcanic_cc cc,
@@ -8516,15 +8521,40 @@ static bool vemit_spill_offset(struct vemit_ctx *vc,
                                struct pco_volcanic_reg spill_size)
 {
    const struct pco_volcanic_reg sc0 = pco_vreg(PCO_VOLCANIC_BANK_SC, 0);
+   const bool per_sample = vc->shader->stage == MESA_SHADER_FRAGMENT &&
+                           pco_volcanic_fs_per_sample(&vc->shader->data);
    uint16_t sc4_idx = 0U;
    uint8_t sc4_elem = 0U;
 
-   return pco_volcanic_sc_lookup_u8(4U, &sc4_idx, &sc4_elem) &&
-          vemit_flat_id(vc, cc, dst, false) &&
+   if (!pco_volcanic_sc_lookup_u8(4U, &sc4_idx, &sc4_elem))
+      return false;
+
+   struct pco_volcanic_reg slots;
+   if (per_sample &&
+       (!vemit_movi32_const(vc,
+                            vc->shader->data.common.spilled_temps *
+                               VOLCANIC_MAX_INSTANCES_PER_TASK,
+                            &slots) ||
+        !vemit_int_add(vc, cc, PCO_VOLCANIC_INT_FMT_U32, tmp,
+                       sc0, false, false,
+                       pco_vreg(PCO_VOLCANIC_BANK_SR, PCO_VOLCANIC_SR_TASK_OFFSET),
+                       false, false) ||
+        !vemit_int_mul_or_mad_ext(vc, cc, PCO_VOLCANIC_INT_FMT_U32, tmp,
+                                  tmp, false, false, slots, false, false, -1,
+                                  false, sc0, false, false)))
+      return false;
+
+   return vemit_flat_id(vc, cc, dst, false) &&
           vemit_int_mul_or_mad_ext(vc, cc, PCO_VOLCANIC_INT_FMT_U32, dst,
                                    dst, false, false,
                                    spill_size, false, false, -1,
                                    false, sc0, false, false) &&
+          (!per_sample ||
+           vemit_int_mul_or_mad_ext(vc, cc, PCO_VOLCANIC_INT_FMT_U32, dst,
+                                    tmp, false, false,
+                                    pco_vreg(PCO_VOLCANIC_BANK_SC, sc4_idx),
+                                    false, false, (int)sc4_elem,
+                                    true, dst, false, false)) &&
           vemit_int_add(vc, cc, PCO_VOLCANIC_INT_FMT_U32, tmp,
                         sc0, false, false,
                         pco_vreg(PCO_VOLCANIC_BANK_SR, PCO_VOLCANIC_SR_INST_NUM),

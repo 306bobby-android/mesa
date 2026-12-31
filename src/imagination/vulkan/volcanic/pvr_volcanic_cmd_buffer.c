@@ -4998,6 +4998,17 @@ pvr_volcanic_write_slot_bo(struct pvr_volcanic_cmd_buffer *cmd_buffer,
    return true;
 }
 
+/* The samples of a pixel share an instance number, so scratch and spill memory
+ * has a part for each of them.
+ */
+static uint32_t
+pvr_volcanic_fs_instances(const struct pvr_volcanic_pipeline *pipe)
+{
+   return pipe->graphics.fs_sample_rate
+             ? MAX2(pipe->graphics.rasterization_samples, 1U)
+             : 1U;
+}
+
 static bool
 pvr_volcanic_write_instance_bo(struct pvr_volcanic_cmd_buffer *cmd_buffer,
                                struct pvr_volcanic_shared_scratch *shared,
@@ -14449,13 +14460,15 @@ pvr_volcanic_build_stage_sh_pds_slow(
    const uint32_t meta_start = fragment ? pipe->graphics.fs_meta_start : 0U;
    const uint32_t meta_count = fragment ? pipe->graphics.fs_meta_count : 0U;
    const uint32_t scratch_size =
-      fragment ? pipe->graphics.fs_scratch_size : pipe->graphics.vs_scratch_size;
+      fragment ? pipe->graphics.fs_scratch_size * pvr_volcanic_fs_instances(pipe)
+               : pipe->graphics.vs_scratch_size;
    const uint32_t scratch_start =
       fragment ? pipe->graphics.fs_scratch_start : pipe->graphics.vs_scratch_start;
    const uint32_t scratch_count =
       fragment ? pipe->graphics.fs_scratch_count : pipe->graphics.vs_scratch_count;
    const uint32_t spill_size =
-      fragment ? pipe->graphics.fs_spill_size : pipe->graphics.vs_spill_size;
+      fragment ? pipe->graphics.fs_spill_size * pvr_volcanic_fs_instances(pipe)
+               : pipe->graphics.vs_spill_size;
    const uint32_t spill_start =
       fragment ? pipe->graphics.fs_spill_start : pipe->graphics.vs_spill_start;
    const uint32_t spill_count =
@@ -15054,13 +15067,15 @@ static bool pvr_volcanic_build_stage_sh_pds(
    const uint32_t meta_start = fragment ? pipe->graphics.fs_meta_start : 0U;
    const uint32_t meta_count = fragment ? pipe->graphics.fs_meta_count : 0U;
    const uint32_t scratch_size =
-      fragment ? pipe->graphics.fs_scratch_size : pipe->graphics.vs_scratch_size;
+      fragment ? pipe->graphics.fs_scratch_size * pvr_volcanic_fs_instances(pipe)
+               : pipe->graphics.vs_scratch_size;
    const uint32_t scratch_start =
       fragment ? pipe->graphics.fs_scratch_start : pipe->graphics.vs_scratch_start;
    const uint32_t scratch_count =
       fragment ? pipe->graphics.fs_scratch_count : pipe->graphics.vs_scratch_count;
    const uint32_t spill_size =
-      fragment ? pipe->graphics.fs_spill_size : pipe->graphics.vs_spill_size;
+      fragment ? pipe->graphics.fs_spill_size * pvr_volcanic_fs_instances(pipe)
+               : pipe->graphics.vs_spill_size;
    const uint32_t spill_start =
       fragment ? pipe->graphics.fs_spill_start : pipe->graphics.vs_spill_start;
    const uint32_t spill_count =

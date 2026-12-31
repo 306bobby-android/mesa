@@ -858,9 +858,15 @@ static inline bool can_fwd_prop_src(const pco_instr *to_instr,
     * feature/arch-agnostic.
     */
 
+   /* A fast-link epilogue never writes the TEMPs that hold its inputs. */
+   const pco_data *data = &to_instr->parent_func->parent_shader->data;
+   const bool epilogue_input =
+      to_instr->parent_func->parent_shader->stage == MESA_SHADER_FRAGMENT &&
+      data->fs.gpl_epilogue;
+
    if (pco_ref_is_reg(*from) &&
        (pco_ref_get_reg_class(*from) == PCO_REG_CLASS_PIXOUT ||
-        pco_ref_get_reg_class(*from) == PCO_REG_CLASS_TEMP ||
+        (pco_ref_get_reg_class(*from) == PCO_REG_CLASS_TEMP && !epilogue_input) ||
         (to_instr->parent_func->parent_shader->stage == MESA_SHADER_VERTEX &&
          to_instr->parent_func->parent_shader->data.vs.gpl_prolog &&
          pco_ref_get_reg_class(*from) == PCO_REG_CLASS_VTXIN))) {

@@ -2717,6 +2717,22 @@ static pco_instr *trans_scratch(trans_ctx *tctx,
                base_addr[1],
                pco_ref_null());
 
+   if (tctx->stage == MESA_SHADER_FRAGMENT &&
+       tctx->pco_ctx->dev_info->ident.arch == PVR_DEVICE_ARCH_VOLCANIC &&
+       pco_volcanic_fs_per_sample(&tctx->shader->data)) {
+      pco_ref size = pco_ref_new_ssa32(tctx->func);
+      pco_movi32(&tctx->b, size, pco_ref_imm32(common->scratch));
+
+      pco_ref sample_offset = pco_ref_new_ssa32(tctx->func);
+      pco_imadd32(&tctx->b,
+                  sample_offset,
+                  pco_ref_hwreg(PCO_SR_SAMP_NUM, PCO_REG_CLASS_SPEC),
+                  size,
+                  offset_src,
+                  pco_ref_null());
+      offset_src = sample_offset;
+   }
+
    pco_ref addr_data_comps[3];
    pco_ref_new_ssa_addr_comps(tctx->func, addr_data_comps);
 

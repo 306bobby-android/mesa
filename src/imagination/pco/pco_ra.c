@@ -6209,10 +6209,17 @@ bool pco_ra(pco_shader *shader)
    pco_index(shader, false);
 
    unsigned max_temps = rogue_get_temps(shader->ctx->dev_info);
-   if (shader->ctx->dev_info &&
-       shader->ctx->dev_info->ident.arch == PVR_DEVICE_ARCH_VOLCANIC)
-      max_temps = MIN2(max_temps, 240U);
    unsigned opt_temps = rogue_get_optimal_temps(shader->ctx->dev_info);
+   if (shader->ctx->dev_info &&
+       shader->ctx->dev_info->ident.arch == PVR_DEVICE_ARCH_VOLCANIC) {
+      max_temps = MIN2(max_temps, 240U);
+      if (shader->stage == MESA_SHADER_FRAGMENT) {
+         max_temps = MIN2(max_temps,
+                          pco_volcanic_fs_max_temps(&shader->data) -
+                             shader->data.volcanic.temp_headroom);
+         opt_temps = MIN2(opt_temps, max_temps);
+      }
+   }
    bool alloc_max = PCO_DEBUG(RA_SKIP_OPT);
 
    /* If any vertex input registers are already used, round up to the nearest
