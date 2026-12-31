@@ -5098,8 +5098,14 @@ remat_load_const(nir_builder *b, nir_instr *instr, void *cb_data)
 
    nir_load_const_instr *nconst = nir_instr_as_load_const(instr);
 
-   if (list_is_singular(&nconst->def.uses))
-      return false;
+   if (list_is_singular(&nconst->def.uses)) {
+      /* ALU instructions can only take an immediate from their own block. */
+      nir_src *use = list_first_entry(&nconst->def.uses, nir_src, use_link);
+      if (nir_src_is_if(use) ||
+          nir_src_use_instr(use)->type != nir_instr_type_alu ||
+          nir_src_use_instr(use)->block == instr->block)
+         return false;
+   }
 
    const bool reuse_pooled = cb_data && *(const bool *)cb_data;
    if (reuse_pooled && nconst->def.num_components == 1 &&

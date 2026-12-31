@@ -32485,7 +32485,8 @@ test_volcanic_loop_break_pred(pco_ctx *volcanic_ctx)
     *    - The test is repeated at the bottom, and BR.ANYPET there goes to the
     *      instruction after the first test's branch.
     *    A loop with the test at the end only has that one, and no BR.ALLINST.
-    *    One packet adds to its counter and tests it.
+    *    One packet adds to the counter and tests it, with a constant bound in a
+    *    SLOT and a per-lane one in an INTERNAL.
     */
    for (unsigned at_end = 0; at_end < 2; at_end++) {
       nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_COMPUTE,
@@ -32541,7 +32542,8 @@ test_volcanic_loop_break_pred(pco_ctx *volcanic_ctx)
          if (pco_volcanic_decode_int(w + off, dw - off, &in, NULL) &&
              in.pred_out_en && in.dest_mask) {
             assert(in.res_fmt == PCO_VOLCANIC_INT_ALU_ADD && in.carry_sel);
-            assert(in.src3.bank == PCO_VOLCANIC_BANK_SLOT);
+            assert(in.src3.bank == (at_end ? PCO_VOLCANIC_BANK_SLOT :
+                                             PCO_VOLCANIC_BANK_INTERNAL));
             add_tests++;
          }
          if (fam == PCO_VOLCANIC_FAM_COND) {
@@ -32587,7 +32589,7 @@ test_volcanic_loop_break_pred(pco_ctx *volcanic_ctx)
       assert(cndend1 == 0U);
       assert(cndend2 == 1U);
       assert(br_targets_cndend2 == !at_end);
-      assert(add_tests == at_end);
+      assert(add_tests == 1U);
       assert(back >= 0 && (at_end ? rest == -1 : back == rest));
       ralloc_free(b.shader);
    }

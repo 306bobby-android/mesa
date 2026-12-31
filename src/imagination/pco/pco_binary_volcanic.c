@@ -2893,13 +2893,24 @@ struct vemit_ctx {
       uint8_t slot_idx;
       bool prologue_loaded;
    } brlt_stack[2];
-   /* Loops that hold their uniform bound in a SLOT for the exit test. */
+   /* Loops that hold their bound in a SLOT or, if it isn't uniform, INTERNAL
+    * for the exit test. An INTERNAL is loaded again if it was overwritten.
+    */
    unsigned loop_bound_depth;
    struct vloop_bound {
       const pco_instr *cmp;
       const pco_instr *back;
-      uint8_t slot;
+      struct pco_volcanic_reg reg;
+      bool lost;
    } loop_bounds[2];
+   /* INTERNAL 0 keeps this SH in a small innermost loop. If the body overwrites
+    * it, it is loaded again before the branch back.
+    */
+   struct {
+      const pco_instr *back; /* NULL if there is no such loop. */
+      uint16_t sh_idx;
+      bool lost;
+   } loop_sh;
    struct vslot_const_entry {
       bool valid;
       uint32_t val;
@@ -3135,6 +3146,12 @@ static inline void vemit_invalidate_block_caches(struct vemit_ctx *vc)
    vc->wgid_i0_valid = false;
    vc->elided_shift_sh_instr = NULL;
    vc->p0_valid = false;
+
+   if (vc->loop_sh.back && !vc->loop_sh.lost) {
+      vc->int_sh[0].valid = true;
+      vc->int_sh[0].sh_idx = vc->loop_sh.sh_idx;
+      vc->int_sh[0].cc = PCO_VOLCANIC_CC_EXEC_MASK;
+   }
 }
 
 static inline uint8_t vemit_slot_ctrl_fence_mask(const struct vemit_ctx *vc)
@@ -3555,10 +3572,28 @@ static bool vemit_uvsw_d0_conflict(const struct vemit_ctx *vc,
    return false;
 }
 
+static void vloop_lose_int(struct vemit_ctx *vc, unsigned idx)
+{
+   if (idx == 0U)
+      vc->loop_sh.lost = true;
+   for (unsigned l = 0U; l < vc->loop_bound_depth; ++l) {
+      const struct pco_volcanic_reg reg = vc->loop_bounds[l].reg;
+      if (reg.bank == PCO_VOLCANIC_BANK_INTERNAL && reg.index == idx)
+         vc->loop_bounds[l].lost = true;
+   }
+}
+
+static void vloop_lose_ints(struct vemit_ctx *vc)
+{
+   vloop_lose_int(vc, 0U);
+   vloop_lose_int(vc, 1U);
+}
+
 static bool vemit_drain_uvsw_d0(struct vemit_ctx *vc)
 {
    if (!vc->uvsw_d0_pending)
       return true;
+   vloop_lose_ints(vc);
    vc->shader->data.volcanic.ctrl_nops++;
    uint32_t words[4];
    unsigned len = pco_volcanic_encode_ctrl(&(struct pco_volcanic_ctrl){
@@ -3589,6 +3624,19 @@ static void vemit_wf_issue_wait(struct vemit_ctx *vc,
    vemit_clear_wait(vc, wait);
 }
 
+static bool vloop_holds_int(const struct vemit_ctx *vc, unsigned idx)
+{
+   if (idx == 0U && vc->loop_sh.back && !vc->loop_sh.lost)
+      return true;
+   for (unsigned l = 0U; l < vc->loop_bound_depth; ++l) {
+      const struct vloop_bound *loop = &vc->loop_bounds[l];
+      if (loop->reg.bank == PCO_VOLCANIC_BANK_INTERNAL && loop->reg.index == idx &&
+          !loop->lost)
+         return true;
+   }
+   return false;
+}
+
 static bool vemit_wf_issue(struct vemit_ctx *vc, enum pco_volcanic_cc cc,
                             const struct vwf_access *access, bool produces,
                             bool alu, bool store, uint8_t desched,
@@ -3597,6 +3645,9 @@ static bool vemit_wf_issue(struct vemit_ctx *vc, enum pco_volcanic_cc cc,
 {
    if (vemit_uvsw_d0_conflict(vc, access) && !vemit_drain_uvsw_d0(vc))
       return false;
+
+   if (desched || access->async_d0)
+      vloop_lose_ints(vc);
 
    for (unsigned i = 0; i < ARRAY_SIZE(access->dst); i++) {
       const struct vwf_range *dst = &access->dst[i];
@@ -3608,6 +3659,7 @@ static bool vemit_wf_issue(struct vemit_ctx *vc, enum pco_volcanic_cc cc,
             unsigned idx = dst->reg.index + k;
             if (idx == 0U)
                vc->wgid_i0_valid = false;
+            vloop_lose_int(vc, idx);
             if (idx < ARRAY_SIZE(vc->int_sh))
                vc->int_sh[idx].valid = false;
             if (!vc->in_int_promo_flush && idx < ARRAY_SIZE(vc->int_promo) &&
@@ -3839,6 +3891,8 @@ static bool vemit_ctrl(struct vemit_ctx *vc, struct pco_volcanic_ctrl c)
    if (c.op != PCO_VOLCANIC_CTRL_LIMM && c.op != PCO_VOLCANIC_CTRL_NOP &&
        c.op != PCO_VOLCANIC_CTRL_OLCHK && !vemit_flush_all_int_promo(vc))
       return false;
+   if (c.op == PCO_VOLCANIC_CTRL_NOP && c.fence_set)
+      vloop_lose_ints(vc);
    vc->shader->data.volcanic.ctrl_nops += c.op == PCO_VOLCANIC_CTRL_NOP;
    if (c.op == PCO_VOLCANIC_CTRL_LIMM && c.min_words == 0U && vc->limm_min_words)
       c.min_words = vc->limm_min_words;
@@ -4293,9 +4347,10 @@ vemit_pick_scratch_int(struct vemit_ctx *vc,
          if ((avoid0.bank == PCO_VOLCANIC_BANK_INTERNAL && avoid0.index == idx) ||
              (avoid1.bank == PCO_VOLCANIC_BANK_INTERNAL && avoid1.index == idx))
             continue;
-         if (pass == 0U && (vc->int_promo[idx].valid || vc->int_sh[idx].valid))
+         if (pass == 0U && (vc->int_promo[idx].valid || vc->int_sh[idx].valid ||
+                            vloop_holds_int(vc, idx)))
             continue;
-         if (pass == 1U && vc->int_promo[idx].valid)
+         if (pass == 1U && (vc->int_promo[idx].valid || vloop_holds_int(vc, idx)))
             continue;
          if (vc->int_promo[idx].valid)
             vemit_flush_int_promo(vc, idx);
@@ -6250,7 +6305,7 @@ static struct pco_volcanic_reg vemit_alloc_int(struct vemit_ctx *vc)
    for (uint16_t k = 0U; k < 2U; ++k) {
       uint16_t idx = (uint16_t)((vc->next_scratch_int + k) & 1U);
       assert(idx < 2U);
-      if (!vc->int_promo[idx].valid) {
+      if (!vc->int_promo[idx].valid && !vloop_holds_int(vc, idx)) {
          vc->next_scratch_int = (uint8_t)(idx + 1U);
          return pco_vreg(PCO_VOLCANIC_BANK_INTERNAL, idx);
       }
@@ -12246,8 +12301,22 @@ static bool vadd_feeds_test(const pco_instr *add, const pco_instr *cmp)
            pco_refs_are_equal(add->src[1], x, true));
 }
 
+static bool vloop_load_bound(struct vemit_ctx *vc, struct vloop_bound *loop)
+{
+   struct pco_volcanic_reg src;
+   const bool uniform = loop->reg.bank == PCO_VOLCANIC_BANK_SLOT;
+   if ((!uniform && !vemit_flush_int_promo(vc, loop->reg.index)) ||
+       !vmap_ref(vc, loop->cmp->src[1], &src) ||
+       !vemit_int_add(vc, uniform ? PCO_VOLCANIC_CC_ALWAYS : PCO_VOLCANIC_CC_EXEC_MASK,
+                      PCO_VOLCANIC_INT_FMT_U32, loop->reg, src, false, false,
+                      pco_vreg(PCO_VOLCANIC_BANK_SC, 0), false, false))
+      return false;
+   loop->lost = false;
+   return true;
+}
+
 /* Emit "x += y; p0 = x <op> bound" as one packet. The bound has to be zero, a
- * constant, or the SLOT of vloop_reserve_bound().
+ * constant, or in the register of vloop_reserve_bound().
  */
 static bool vtry_emit_add_test(struct vemit_ctx *vc,
                                enum pco_volcanic_cc cc,
@@ -12276,12 +12345,12 @@ static bool vtry_emit_add_test(struct vemit_ctx *vc,
    uint32_t val = 0U;
    uint32_t bound_val = 0U;
    const bool bound_const = vref_const_val(cmp->src[1], &bound_val);
+   struct vloop_bound *loop = NULL;
    if (!bound_const) {
-      const struct vloop_bound *loop =
-         vc->loop_bound_depth ? &vc->loop_bounds[vc->loop_bound_depth - 1U] : NULL;
+      loop = vc->loop_bound_depth ? &vc->loop_bounds[vc->loop_bound_depth - 1U] : NULL;
       if (!loop || loop->cmp != cmp)
          return false;
-      bound = pco_vreg(PCO_VOLCANIC_BANK_SLOT, loop->slot);
+      bound = loop->reg;
    }
 
    enum pco_volcanic_int_fmt inc_fmt = fmt;
@@ -12301,6 +12370,10 @@ static bool vtry_emit_add_test(struct vemit_ctx *vc,
       return false;
    }
 
+   if (loop && loop->lost && !vloop_load_bound(vc, loop)) {
+      *fatal = true;
+      return false;
+   }
    if (bound_const && bound_val != 0U) {
       bound = vemit_alloc_slot(vc);
       if (!vemit_limm(vc, bound_val, bound)) {
@@ -18908,40 +18981,37 @@ static bool vloop_join_add_and_test(const pco_loop *loop, pco_instr *cmp)
    }
 }
 
-/* Put a uniform loop bound in a SLOT, for vtry_emit_add_test(). */
+/* Hold a loop bound in a register that vtry_emit_add_test() can use. */
 static bool vloop_reserve_bound(struct vemit_ctx *vc, pco_loop *loop, const pco_instr *cmp)
 {
    const pco_ref bound = cmp->src[1];
    uint32_t val;
-   if (vref_const_val(bound, &val) || vc->loop_bound_depth >= ARRAY_SIZE(vc->loop_bounds))
+   bool has_continue = false;
+   if (vref_const_val(bound, &val) || vc->loop_bound_depth >= ARRAY_SIZE(vc->loop_bounds) ||
+       !pco_ref_is_reg(bound) || pco_ref_get_chans(bound) != 1U ||
+       !vbrlt_cf_list_safe(&loop->body, &has_continue) ||
+       vbrlt_cf_list_writes_reg(&loop->body, bound))
       return true;
 
    const unsigned free_slots =
       BITFIELD_MASK(vc->func_uses_setl ? 3U : 4U) & ~vc->brlt_slot_mask;
    pco_cf_node *prev = vbrlt_cf_sibling_prev(&loop->cf_node);
-   bool has_continue = false;
-   if (util_bitcount(free_slots) < 3U || !prev || prev->type != PCO_CF_NODE_TYPE_BLOCK ||
-       !vbrlt_cf_list_safe(&loop->body, &has_continue) ||
-       vbrlt_cf_list_writes_reg(&loop->body, bound) ||
-       !vbrlt_ref_is_uniform_in_block(pco_cf_node_as_block(prev), NULL, bound, 4U))
-      return true;
-
-   enum pco_volcanic_int_fmt fmt;
-   struct pco_volcanic_reg reg;
-   const unsigned slot = ffs(free_slots) - 1U;
-   if (!vmap_tst_type_int_fmt(pco_instr_get_tst_type_main(cmp), &fmt))
-      return true;
-   if (!vmap_ref(vc, bound, &reg) ||
-       !vemit_int_add(vc, PCO_VOLCANIC_CC_ALWAYS, fmt,
-                      pco_vreg(PCO_VOLCANIC_BANK_SLOT, slot), reg, false, false,
-                      pco_vreg(PCO_VOLCANIC_BANK_SC, 0), false, false))
-      return false;
-   vc->brlt_slot_mask |= BITFIELD_BIT(slot);
-   vc->loop_bounds[vc->loop_bound_depth++] = (struct vloop_bound){
+   struct vloop_bound entry = {
       .cmp = cmp,
       .back = pco_last_instr(pco_cf_node_as_block(pco_cf_node_head(&loop->interlogue))),
-      .slot = (uint8_t)slot,
+      .reg = pco_vreg(PCO_VOLCANIC_BANK_INTERNAL, 1U),
    };
+   if (util_bitcount(free_slots) >= 3U && prev && prev->type == PCO_CF_NODE_TYPE_BLOCK &&
+       vbrlt_ref_is_uniform_in_block(pco_cf_node_as_block(prev), NULL, bound, 4U))
+      entry.reg = pco_vreg(PCO_VOLCANIC_BANK_SLOT, ffs(free_slots) - 1U);
+   else if (pco_ref_get_reg_class(bound) != PCO_REG_CLASS_TEMP)
+      return true;
+
+   if (!vloop_load_bound(vc, &entry))
+      return false;
+   if (entry.reg.bank == PCO_VOLCANIC_BANK_SLOT)
+      vc->brlt_slot_mask |= BITFIELD_BIT(entry.reg.index);
+   vc->loop_bounds[vc->loop_bound_depth++] = entry;
    return true;
 }
 
@@ -18951,6 +19021,67 @@ static bool vloop_begin(struct vemit_ctx *vc, pco_loop *loop, struct util_dynarr
    pco_instr *test = vloop_test_at_bottom(loop, br_targets);
    return !test || !vloop_join_add_and_test(loop, test) ||
           vloop_reserve_bound(vc, loop, test);
+}
+
+static bool vloop_load_sh(struct vemit_ctx *vc)
+{
+   if (!vemit_sh_to_int(vc, PCO_VOLCANIC_CC_EXEC_MASK,
+                        pco_vreg(PCO_VOLCANIC_BANK_INTERNAL, 0),
+                        pco_vreg(PCO_VOLCANIC_BANK_SH, vc->loop_sh.sh_idx)))
+      return false;
+   vc->loop_sh.lost = false;
+   return true;
+}
+
+/* An integer multiply-add can't read an SH next to two TEMPs, so the SH is
+ * copied to an INTERNAL first. Do that once for the whole loop.
+ */
+static bool vloop_reserve_sh(struct vemit_ctx *vc, pco_loop *loop)
+{
+   const unsigned max_instrs = 24U;
+   unsigned count = 0U;
+   int sh_idx = -1;
+   bool has_continue = false;
+   if (vc->loop_sh.back || !vbrlt_cf_list_safe(&loop->body, &has_continue) || has_continue)
+      return true;
+
+   list_for_each_entry (pco_cf_node, node, &loop->body, link) {
+      /* Only look at what runs in every pass. */
+      if (node->type == PCO_CF_NODE_TYPE_LOOP)
+         return true;
+      if (node->type == PCO_CF_NODE_TYPE_IF) {
+         if (!vloop_break_guard(loop, node))
+            return true;
+         continue;
+      }
+      pco_foreach_instr_in_block (instr, pco_cf_node_as_block(node)) {
+         if (++count > max_instrs)
+            return true;
+         if (instr->op != PCO_OP_IMADD32 || sh_idx >= 0)
+            continue;
+         struct pco_volcanic_reg src[3];
+         if (!pco_ref_is_reg(instr->src[0]) || !pco_ref_is_reg(instr->src[1]) ||
+             !pco_ref_is_reg(instr->src[2]) ||
+             !vmap_ref(vc, instr->src[0], &src[0]) ||
+             !vmap_ref(vc, instr->src[1], &src[1]) ||
+             !vmap_ref(vc, instr->src[2], &src[2]) ||
+             src[2].bank != PCO_VOLCANIC_BANK_TEMP)
+            continue;
+         for (unsigned s = 0U; s < 2U; ++s) {
+            if (src[s].bank == PCO_VOLCANIC_BANK_SH &&
+                src[1U - s].bank == PCO_VOLCANIC_BANK_TEMP)
+               sh_idx = src[s].index;
+         }
+      }
+   }
+   if (sh_idx < 0)
+      return true;
+
+   vc->loop_sh.sh_idx = (uint16_t)sh_idx;
+   if (!vloop_load_sh(vc))
+      return false;
+   vc->loop_sh.back = pco_last_instr(pco_cf_node_as_block(pco_cf_node_head(&loop->interlogue)));
+   return true;
 }
 
 static bool vbrlt_emit_prologue_load(struct vemit_ctx *vc)
@@ -20184,12 +20315,14 @@ bool pco_encode_volcanic_shader(pco_ctx *ctx, pco_shader *shader)
               block != vc.brlt_stack[vc.brlt_depth - 1U].guard_then_block)) {
             if (block->cf_node.flag == PCO_CF_NODE_FLAG_PROLOGUE &&
                 block->cf_node.parent &&
-                block->cf_node.parent->type == PCO_CF_NODE_TYPE_LOOP &&
-                !vbrlt_try_begin_loop(&vc, block) &&
-                !vloop_begin(&vc, pco_cf_node_as_loop(block->cf_node.parent),
-                             &br_targets)) {
-               ok = false;
-               break;
+                block->cf_node.parent->type == PCO_CF_NODE_TYPE_LOOP) {
+               pco_loop *loop = pco_cf_node_as_loop(block->cf_node.parent);
+               if (!vloop_reserve_sh(&vc, loop) ||
+                   (!vbrlt_try_begin_loop(&vc, block) &&
+                    !vloop_begin(&vc, loop, &br_targets))) {
+                  ok = false;
+                  break;
+               }
             }
          }
 
@@ -20205,6 +20338,10 @@ bool pco_encode_volcanic_shader(pco_ctx *ctx, pco_shader *shader)
                const struct vbrlt_loop *st = &vc.brlt_stack[vc.brlt_depth - 1U];
                if (instr == st->idx_copy_instr || instr == st->idx_inc_instr)
                   continue;
+            }
+            if (instr == vc.loop_sh.back && vc.loop_sh.lost && !vloop_load_sh(&vc)) {
+               ok = false;
+               break;
             }
             pco_instr *skip_to = NULL;
             bool tap_fatal = false;
@@ -20271,10 +20408,14 @@ bool pco_encode_volcanic_shader(pco_ctx *ctx, pco_shader *shader)
                vc.brlt_depth--;
                vc.brlt_slot_mask &= ~BITFIELD_BIT(vc.brlt_stack[vc.brlt_depth].slot_idx);
             }
+            if (instr == vc.loop_sh.back)
+               vc.loop_sh.back = NULL;
             if (vc.loop_bound_depth &&
-                instr == vc.loop_bounds[vc.loop_bound_depth - 1U].back)
-               vc.brlt_slot_mask &=
-                  ~BITFIELD_BIT(vc.loop_bounds[--vc.loop_bound_depth].slot);
+                instr == vc.loop_bounds[vc.loop_bound_depth - 1U].back) {
+               const struct pco_volcanic_reg reg = vc.loop_bounds[--vc.loop_bound_depth].reg;
+               if (reg.bank == PCO_VOLCANIC_BANK_SLOT)
+                  vc.brlt_slot_mask &= ~BITFIELD_BIT(reg.index);
+            }
             if (prev && (vc.wf_tail_enabled || prev->parent_block == block) &&
                 prev->op == PCO_OP_BR_SKIP_NEXT) {
                memset(vc.slot_const, 0, sizeof(vc.slot_const));
@@ -20396,7 +20537,7 @@ bool pco_encode_volcanic_shader(pco_ctx *ctx, pco_shader *shader)
       }
    }
 
-   assert(vc.brlt_depth == 0U && vc.loop_bound_depth == 0U &&
+   assert(vc.brlt_depth == 0U && vc.loop_bound_depth == 0U && !vc.loop_sh.back &&
           vc.brlt_slot_mask == 0U);
    if (ok && !vc.failed) {
       ok = vpatch_branches(&vc);
