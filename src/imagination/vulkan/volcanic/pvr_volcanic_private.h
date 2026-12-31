@@ -752,6 +752,7 @@ struct pvr_volcanic_subpass {
    VkImageAspectFlags ds_resolve_aspects;
    VkResolveModeFlagBits depth_mode, stencil_mode;
    uint32_t input_attachment_count;
+   uint32_t ds_input_mask; /* Input attachments that are this subpass's depth/stencil. */
    bool merges_with_prev;
 };
 

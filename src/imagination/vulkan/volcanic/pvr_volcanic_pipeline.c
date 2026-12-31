@@ -474,10 +474,122 @@ pvr_volcanic_lookup_ycbcr(const void *data,
              : NULL;
 }
 
+static bool
+pvr_volcanic_pipeline_may_write_ds(const VkGraphicsPipelineCreateInfo *info)
+{
+   const VkPipelineDynamicStateCreateInfo *dyn = info->pDynamicState;
+   bool dyn_mask = false, dyn_op = false;
+   for (uint32_t i = 0U; dyn && i < dyn->dynamicStateCount; i++) {
+      switch (dyn->pDynamicStates[i]) {
+      case VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE:
+      case VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE:
+      case VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE:
+         return true;
+      case VK_DYNAMIC_STATE_STENCIL_WRITE_MASK:
+         dyn_mask = true;
+         break;
+      case VK_DYNAMIC_STATE_STENCIL_OP:
+         dyn_op = true;
+         break;
+      default:
+         break;
+      }
+   }
+
+   const VkPipelineDepthStencilStateCreateInfo *ds = info->pDepthStencilState;
+   if (!ds || (ds->depthTestEnable && ds->depthWriteEnable))
+      return true;
+   if (!ds->stencilTestEnable)
+      return false;
+
+   const VkStencilOpState *faces[] = { &ds->front, &ds->back };
+   for (unsigned f = 0U; f < ARRAY_SIZE(faces); f++) {
+      if ((dyn_mask || faces[f]->writeMask) &&
+          (dyn_op || faces[f]->failOp != VK_STENCIL_OP_KEEP ||
+           faces[f]->passOp != VK_STENCIL_OP_KEEP ||
+           faces[f]->depthFailOp != VK_STENCIL_OP_KEEP))
+         return true;
+   }
+   return false;
+}
+
+#define PVR_VOLCANIC_DS_INPUT_NO_INDEX BITFIELD64_BIT(32)
+
+/* Input attachment indices that read a depth/stencil attachment the pipeline
+ * may also write.
+ */
+static uint64_t
+pvr_volcanic_written_ds_inputs(const VkGraphicsPipelineCreateInfo *info)
+{
+   if (!info || !pvr_volcanic_pipeline_may_write_ds(info))
+      return 0ULL;
+
+   if (info->renderPass != VK_NULL_HANDLE) {
+      VK_FROM_HANDLE(pvr_volcanic_render_pass, pass, info->renderPass);
+      return info->subpass < pass->subpass_count
+                ? pass->subpasses[info->subpass].ds_input_mask
+                : 0ULL;
+   }
+
+   const VkRenderingInputAttachmentIndexInfo *idx =
+      vk_find_struct_const(info->pNext, RENDERING_INPUT_ATTACHMENT_INDEX_INFO);
+   const uint32_t *indices[] = {
+      idx ? idx->pDepthInputAttachmentIndex : NULL,
+      idx ? idx->pStencilInputAttachmentIndex : NULL,
+   };
+   uint64_t mask = 0ULL;
+   for (unsigned i = 0U; i < ARRAY_SIZE(indices); i++) {
+      if (!indices[i])
+         mask |= PVR_VOLCANIC_DS_INPUT_NO_INDEX;
+      else if (*indices[i] < 32U)
+         mask |= BITFIELD64_BIT(*indices[i]);
+   }
+   return mask;
+}
+
+/* The ISP stores a tile's depth/stencil once its tests finish, which can be
+ * before the shader samples the attachment. Tests wait for shaders that can
+ * discard, so discard helper invocations.
+ */
+static void
+pvr_volcanic_hold_ds_writes(nir_shader *nir, uint64_t ds_inputs)
+{
+   if (nir->info.fs.early_fragment_tests)
+      return;
+
+   bool reads_ds = false;
+   nir_foreach_variable_with_modes (var, nir, nir_var_uniform | nir_var_image) {
+      const struct glsl_type *type = glsl_without_array(var->type);
+      if (!glsl_type_is_image(type) && !glsl_type_is_texture(type) &&
+          !glsl_type_is_sampler(type))
+         continue;
+      const enum glsl_sampler_dim dim = glsl_get_sampler_dim(type);
+      if (dim != GLSL_SAMPLER_DIM_SUBPASS && dim != GLSL_SAMPLER_DIM_SUBPASS_MS)
+         continue;
+
+      if (var->data.index == NIR_VARIABLE_NO_INDEX) {
+         reads_ds |= (ds_inputs & PVR_VOLCANIC_DS_INPUT_NO_INDEX) != 0ULL;
+      } else if (var->data.index < 32U) {
+         const unsigned count = MIN2(MAX2(glsl_get_aoa_size(var->type), 1U),
+                                     32U - var->data.index);
+         reads_ds |= (ds_inputs & BITFIELD64_RANGE(var->data.index, count)) != 0ULL;
+      }
+   }
+   if (!reads_ds)
+      return;
+
+   nir_function_impl *impl = nir_shader_get_entrypoint(nir);
+   nir_builder b = nir_builder_at(nir_before_impl(impl));
+   nir_demote_if(&b, nir_load_helper_invocation(&b, 1));
+   nir->info.fs.uses_discard = true;
+   nir_progress(true, impl, nir_metadata_control_flow);
+}
+
 static VkResult
 pvr_volcanic_stage_to_nir(struct pvr_device *device,
                           VkPipelineCreateFlags2KHR flags,
                           const VkPipelineShaderStageCreateInfo *stage,
+                          const VkGraphicsPipelineCreateInfo *gfx_info,
                           const struct vk_pipeline_layout *layout,
                           void *mem_ctx,
                           nir_shader **nir_out)
@@ -490,8 +602,15 @@ pvr_volcanic_stage_to_nir(struct pvr_device *device,
                                                      pco_ctx_nir_options(ctx),
                                                      mem_ctx,
                                                      nir_out);
-   if (result == VK_SUCCESS && *nir_out && layout)
+   if (result != VK_SUCCESS || !*nir_out)
+      return result;
+   if (layout)
       nir_pvr_lower_ycbcr_tex(*nir_out, pvr_volcanic_lookup_ycbcr, layout);
+   if (stage->stage == VK_SHADER_STAGE_FRAGMENT_BIT) {
+      const uint64_t ds_inputs = pvr_volcanic_written_ds_inputs(gfx_info);
+      if (ds_inputs)
+         pvr_volcanic_hold_ds_writes(*nir_out, ds_inputs);
+   }
    return result;
 }
 
@@ -2645,6 +2764,8 @@ pvr_volcanic_hash_graphics_pipeline(struct pvr_device *device,
    }
 
    if (fs_stage) {
+      const uint64_t ds_inputs = pvr_volcanic_written_ds_inputs(info);
+      _mesa_blake3_update(&ctx, &ds_inputs, sizeof(ds_inputs));
       uint32_t fs_meta[4] = {
          fs_data->fs.rasterization_samples,
          (fs_data->fs.uses.alpha_to_coverage ? 1U : 0U) |
@@ -7663,7 +7784,7 @@ static VkResult pvr_volcanic_compile_stage_nir(
    VkResult result;
 
    result = pvr_volcanic_stage_to_nir(device, flags, stage_info,
-                                            layout, mem_ctx, &nir);
+                                            NULL, layout, mem_ctx, &nir);
    if (result != VK_SUCCESS)
       return result;
    if (!nir)
@@ -9221,6 +9342,7 @@ pvr_volcanic_load_stage_nir(struct pvr_device *device,
                             pco_ctx *ctx,
                             VkPipelineCreateFlags2KHR pipeline_flags,
                             const VkPipelineShaderStageCreateInfo *stage,
+                            const VkGraphicsPipelineCreateInfo *gfx_info,
                             const struct vk_pipeline_layout *layout,
                             const void *blob,
                             size_t blob_size,
@@ -9235,7 +9357,7 @@ pvr_volcanic_load_stage_nir(struct pvr_device *device,
       return NULL;
    nir_shader *nir = NULL;
    VkResult res = pvr_volcanic_stage_to_nir(device, pipeline_flags, stage,
-                                            layout, mem_ctx, &nir);
+                                            gfx_info, layout, mem_ctx, &nir);
    return res == VK_SUCCESS ? nir : NULL;
 }
 
@@ -9246,7 +9368,7 @@ pvr_volcanic_rebuild_clamp_fs_pre_pp(const struct pvr_volcanic_pre_pp_src *src,
    void *tmp_ctx = ralloc_context(NULL);
    if (!tmp_ctx)
       return NULL;
-   nir_shader *nir = pvr_volcanic_load_stage_nir(src->device, src->ctx, 0, NULL, NULL,
+   nir_shader *nir = pvr_volcanic_load_stage_nir(src->device, src->ctx, 0, NULL, NULL, NULL,
                                                  src->fs_blob, src->fs_blob_size,
                                                  mem_ctx);
    if (!nir) {
@@ -9273,7 +9395,8 @@ pvr_volcanic_rebuild_gpl_vs_pre_pp(const struct pvr_volcanic_pre_pp_src *src,
       return NULL;
    nir_shader *vs_nir = pvr_volcanic_load_stage_nir(src->device, src->ctx,
                                                     src->pipeline_flags,
-                                                    src->vs_stage, src->vs_layout, NULL, 0,
+                                                    src->vs_stage, src->info,
+                                                    src->vs_layout, NULL, 0,
                                                     mem_ctx);
    if (!vs_nir) {
       ralloc_free(tmp_ctx);
@@ -9311,7 +9434,8 @@ pvr_volcanic_rebuild_gpl_fs_pre_pp(const struct pvr_volcanic_pre_pp_src *src,
       return NULL;
    nir_shader *fs_nir = pvr_volcanic_load_stage_nir(src->device, src->ctx,
                                                     src->pipeline_flags,
-                                                    src->fs_stage, src->fs_layout, NULL, 0,
+                                                    src->fs_stage, src->info,
+                                                    src->fs_layout, NULL, 0,
                                                     mem_ctx);
    if (!fs_nir) {
       ralloc_free(tmp_ctx);
@@ -9356,13 +9480,13 @@ pvr_volcanic_rebuild_linked_pre_pp(const struct pvr_volcanic_pre_pp_src *src,
    const bool has_fs = src->fs_stage || (src->fs_blob && src->fs_blob_size);
    nir_shader *vs_nir = has_vs
       ? pvr_volcanic_load_stage_nir(src->device, src->ctx, src->pipeline_flags,
-                                    src->vs_stage, src->vs_layout,
+                                    src->vs_stage, src->info, src->vs_layout,
                                     src->vs_blob, src->vs_blob_size,
                                     src->is_fs ? tmp_ctx : mem_ctx)
       : NULL;
    nir_shader *fs_nir = has_fs
       ? pvr_volcanic_load_stage_nir(src->device, src->ctx, src->pipeline_flags,
-                                    src->fs_stage, src->fs_layout,
+                                    src->fs_stage, src->info, src->fs_layout,
                                     src->fs_blob, src->fs_blob_size,
                                     src->is_fs ? mem_ctx : tmp_ctx)
       : NULL;
@@ -11840,7 +11964,7 @@ static VkResult pvr_volcanic_gpl_compile_vs_lib(
    pvr_volcanic_diag_compile_begin_stage(vs_stage);
    nir_shader *vs_nir = NULL;
    VkResult res = pvr_volcanic_stage_to_nir(device, pipeline->pipeline_flags, vs_stage,
-                                            stage_layout, mem_ctx, &vs_nir);
+                                            info, stage_layout, mem_ctx, &vs_nir);
    if (res != VK_SUCCESS || !vs_nir) {
       pvr_volcanic_diag_compile_end_stage();
       PVR_DIAG_OP_END(diag_vs_tok);
@@ -12205,6 +12329,8 @@ static VkResult pvr_volcanic_gpl_compile_fs_lib(
       };
       blake3_hash sh;
       vk_pipeline_hash_shader_stage(pipeline->pipeline_flags, fs_stage, NULL, sh);
+      const uint64_t ds_inputs = pvr_volcanic_written_ds_inputs(info);
+      _mesa_blake3_update(&bctx, &ds_inputs, sizeof(ds_inputs));
       _mesa_blake3_update(&bctx, &magic, sizeof(magic));
       _mesa_blake3_update(&bctx, &version, sizeof(version));
       _mesa_blake3_update(&bctx, &bvnc, sizeof(bvnc));
@@ -12339,7 +12465,7 @@ static VkResult pvr_volcanic_gpl_compile_fs_lib(
    pvr_volcanic_diag_compile_begin_stage(fs_stage);
    nir_shader *fs_nir = NULL;
    VkResult res = pvr_volcanic_stage_to_nir(device, pipeline->pipeline_flags, fs_stage,
-                                            stage_layout, mem_ctx, &fs_nir);
+                                            info, stage_layout, mem_ctx, &fs_nir);
    if (res != VK_SUCCESS || !fs_nir) {
       pvr_volcanic_diag_compile_end_stage();
       PVR_DIAG_OP_END(diag_fs_tok);
@@ -13447,7 +13573,7 @@ static VkResult pvr_volcanic_gpl_serialize_stage_nir(
    const bool stage_robust = pvr_volcanic_pipeline_robust_buffer_access(
       device, info ? info->pNext : NULL, stage_info->pNext);
    VkResult res = pvr_volcanic_stage_to_nir(device, flags, stage_info,
-                                            info ? vk_pipeline_layout_from_handle(info->layout) : NULL, mem_ctx, &nir);
+                                            info, info ? vk_pipeline_layout_from_handle(info->layout) : NULL, mem_ctx, &nir);
    if (res != VK_SUCCESS || !nir)
       return res != VK_SUCCESS ? res : vk_error(device, VK_ERROR_INITIALIZATION_FAILED);
 
@@ -15321,7 +15447,7 @@ VkResult PVR_PER_ARCH(CreateGraphicsPipelines)(
          nir_shader *nir = NULL;
          pvr_volcanic_diag_compile_begin_stage(stage_info);
          result = pvr_volcanic_stage_to_nir(device, pipeline->pipeline_flags, stage_info,
-                                            pipeline->layout, mem_ctx, &nir);
+                                            info, pipeline->layout, mem_ctx, &nir);
          if (result == VK_SUCCESS && !nir)
             result = VK_ERROR_INITIALIZATION_FAILED;
          if (result != VK_SUCCESS) {

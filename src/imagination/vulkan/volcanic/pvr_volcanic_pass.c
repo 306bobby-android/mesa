@@ -799,8 +799,11 @@ VkResult PVR_PER_ARCH(CreateRenderPass2)(
          sp->input_attachment_count = sp_desc->inputAttachmentCount;
          for (uint32_t i = 0; i < sp->input_attachment_count; i++) {
             const uint32_t index = sp_desc->pInputAttachments[i].attachment;
-            if (index != VK_ATTACHMENT_UNUSED)
-               pass->attachments[index].last_subpass = s;
+            if (index == VK_ATTACHMENT_UNUSED)
+               continue;
+            pass->attachments[index].last_subpass = s;
+            if (index == sp->depth_stencil_attachment && i < 32U)
+               sp->ds_input_mask |= BITFIELD_BIT(i);
          }
          sp->merges_with_prev = false;
       }
