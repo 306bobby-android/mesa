@@ -17673,7 +17673,8 @@ vbo_pds_done:;
                       ? pvr_volcanic_restart_index(cmd_buffer->draw.index_type) : 0,
       .primitive_topology = pvr_volcanic_dce_topology(topology),
       .generate_prim_id = generate_prim_id,
-      .degen_cull_enable = true,
+      /* Vertices of degenerate primitives have to be captured too. */
+      .degen_cull_enable = !(pipe && pipe->graphics.has_xfb && cmd_buffer->xfb.active),
       .indirect_count_present = hw_count,
       .multi_draw_present = hw_multi,
       .arg_desc_count = arg_desc_count,
