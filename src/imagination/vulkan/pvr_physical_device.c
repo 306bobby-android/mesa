@@ -288,6 +288,7 @@ static void pvr_physical_device_get_supported_extensions(
                                                      &instance->drirc.options),
 #endif
       .IMG_filter_linear_2d = true,
+      .IMG_relaxed_line_rasterization = is_volcanic,
    };
 }
 
@@ -685,6 +686,9 @@ static void pvr_physical_device_get_supported_features(
 
       /* VK_KHR_line_rasterization */
       .bresenhamLines = true,
+
+      /* VK_IMG_relaxed_line_rasterization: allows less exact lines than ours. */
+      .relaxedLineRasterization = is_volcanic,
 
       /* VK_EXT_vertex_input_dynamic_state */
       .vertexInputDynamicState = is_volcanic,
