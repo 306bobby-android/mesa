@@ -653,7 +653,9 @@ struct pvr_volcanic_cs_cache_wire_header {
    uint8_t flags;
    uint8_t wgid_comps;
    uint8_t range_mask;
-   uint8_t desc_set_masks; /* low 4: static range, high 4: dynamic range */
+   uint8_t desc_set_static_mask;
+   uint8_t desc_set_dyn_mask;
+   uint8_t pad[3];
 };
 
 #define PVR_VOLCANIC_GFX_VALID_STAGE_MASK              \
@@ -941,9 +943,9 @@ pvr_volcanic_serialize_cs_cache_header(uint8_t *dst,
       if (!(hdr->desc_set_used_mask & BITFIELD_BIT(s)))
          continue;
       if (pvr_cache_range_nonzero(hdr->desc_set_ranges[s]))
-         wire.desc_set_masks |= (uint8_t)BITFIELD_BIT(s);
+         wire.desc_set_static_mask |= (uint8_t)BITFIELD_BIT(s);
       if (pvr_cache_range_nonzero(hdr->dynamic_desc_set_ranges[s]))
-         wire.desc_set_masks |= (uint8_t)BITFIELD_BIT(s + 4U);
+         wire.desc_set_dyn_mask |= (uint8_t)BITFIELD_BIT(s);
    }
 
    if (pvr_cache_range_nonzero(hdr->scratch_info))
@@ -961,10 +963,10 @@ pvr_volcanic_serialize_cs_cache_header(uint8_t *dst,
    pvr_cache_write_bytes(dst, &off, &wire, sizeof(wire));
 
    for (unsigned s = 0U; s < PVR_MAX_DESCRIPTOR_SETS; s++) {
-      if (wire.desc_set_masks & BITFIELD_BIT(s))
+      if (wire.desc_set_static_mask & BITFIELD_BIT(s))
          pvr_cache_write_bytes(dst, &off, &hdr->desc_set_ranges[s],
                                sizeof(pco_range));
-      if (wire.desc_set_masks & BITFIELD_BIT(s + 4U))
+      if (wire.desc_set_dyn_mask & BITFIELD_BIT(s))
          pvr_cache_write_bytes(dst, &off, &hdr->dynamic_desc_set_ranges[s],
                                sizeof(pco_range));
    }
@@ -1018,8 +1020,8 @@ pvr_volcanic_deserialize_cs_cache_entry(const uint8_t *data,
    if ((wire.desc_set_used_mask & ~PVR_VOLCANIC_CS_DESC_MASK_ALL) != 0U ||
        (wire.desc_set_in_memory_mask & ~wire.desc_set_used_mask) != 0U)
       return false;
-   const uint32_t static_mask = wire.desc_set_masks & 0x0fU;
-   const uint32_t dyn_mask = (wire.desc_set_masks >> 4) & 0x0fU;
+   const uint32_t static_mask = wire.desc_set_static_mask;
+   const uint32_t dyn_mask = wire.desc_set_dyn_mask;
    if ((static_mask & ~wire.desc_set_used_mask) != 0U ||
        (dyn_mask & ~wire.desc_set_used_mask) != 0U)
       return false;

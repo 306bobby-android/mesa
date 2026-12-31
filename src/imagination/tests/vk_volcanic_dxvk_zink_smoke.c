@@ -2797,7 +2797,7 @@ run_descriptor_indexing_tests(struct vk_ctx *c, struct render_target *rt,
       };
       c->GetDescriptorSetLayoutSupport(c->dev, &dlci, &lsup);
       CHECK_TRUE(lsup.supported == VK_TRUE &&
-                    vdc_sup.maxVariableDescriptorCount == 65527U,
+                    vdc_sup.maxVariableDescriptorCount == 1024U * 1024U - 9U,
                  "DI-1 variable descriptor count layout support");
 
       VkDescriptorSetLayout dsl;
@@ -6699,16 +6699,16 @@ main(int argc, char **argv)
               "honest identicalMemoryTypeRequirements==false");
    CHECK_TRUE(props13.maxInlineUniformTotalSize == 1024U,
               "maxInlineUniformTotalSize==1024");
-   CHECK_TRUE(props12.maxUpdateAfterBindDescriptorsInAllPools == 65536U,
-              "maxUpdateAfterBindDescriptorsInAllPools==65536");
-   CHECK_TRUE(props12.maxPerStageDescriptorUpdateAfterBindSamplers == 65536U,
-              "maxPerStageDescriptorUpdateAfterBindSamplers==65536");
-   CHECK_TRUE(props12.maxPerStageDescriptorUpdateAfterBindUniformBuffers == 65536U,
-              "maxPerStageDescriptorUpdateAfterBindUniformBuffers==65536");
-   CHECK_TRUE(props12.maxPerStageDescriptorUpdateAfterBindStorageBuffers == 65536U,
-              "maxPerStageDescriptorUpdateAfterBindStorageBuffers==65536");
-   CHECK_TRUE(props12.maxPerStageDescriptorUpdateAfterBindSampledImages == 65536U,
-              "maxPerStageDescriptorUpdateAfterBindSampledImages==65536");
+   CHECK_TRUE(props12.maxUpdateAfterBindDescriptorsInAllPools >= 500000U,
+              "maxUpdateAfterBindDescriptorsInAllPools >= 500000U");
+   CHECK_TRUE(props12.maxPerStageDescriptorUpdateAfterBindSamplers >= 500000U,
+              "maxPerStageDescriptorUpdateAfterBindSamplers >= 500000U");
+   CHECK_TRUE(props12.maxPerStageDescriptorUpdateAfterBindUniformBuffers >= 500000U,
+              "maxPerStageDescriptorUpdateAfterBindUniformBuffers >= 500000U");
+   CHECK_TRUE(props12.maxPerStageDescriptorUpdateAfterBindStorageBuffers >= 500000U,
+              "maxPerStageDescriptorUpdateAfterBindStorageBuffers >= 500000U");
+   CHECK_TRUE(props12.maxPerStageDescriptorUpdateAfterBindSampledImages >= 500000U,
+              "maxPerStageDescriptorUpdateAfterBindSampledImages >= 500000U");
 
    CHECK_TRUE(f2.features.depthClamp == VK_TRUE, "depthClamp");
    CHECK_TRUE(f2.features.fillModeNonSolid == VK_TRUE, "fillModeNonSolid");

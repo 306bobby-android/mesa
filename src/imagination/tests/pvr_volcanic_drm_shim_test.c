@@ -10689,15 +10689,15 @@ static int run_shim_test_cache(enum fence_mode mode,
          assert(props14.dynamicRenderingLocalReadMultisampledAttachments == VK_FALSE);
          assert(props14.identicalMemoryTypeRequirements == VK_FALSE);
          assert(props13.maxInlineUniformTotalSize == 4U * 256U);
-         assert(props12.maxUpdateAfterBindDescriptorsInAllPools == 65536U);
-         assert(props12.maxPerStageDescriptorUpdateAfterBindSamplers == 65536U);
-         assert(props12.maxPerStageDescriptorUpdateAfterBindUniformBuffers == 65536U);
-         assert(props12.maxPerStageDescriptorUpdateAfterBindStorageBuffers == 65536U);
-         assert(props12.maxPerStageDescriptorUpdateAfterBindSampledImages == 65536U);
-         assert(props12.maxPerStageDescriptorUpdateAfterBindStorageImages == 65536U);
-         assert(props12.maxDescriptorSetUpdateAfterBindSamplers == 65536U);
-         assert(props12.maxDescriptorSetUpdateAfterBindStorageImages == 65536U);
-         assert(props12.maxPerStageUpdateAfterBindResources == 65536U);
+         assert(props12.maxUpdateAfterBindDescriptorsInAllPools >= 500000U);
+         assert(props12.maxPerStageDescriptorUpdateAfterBindSamplers >= 500000U);
+         assert(props12.maxPerStageDescriptorUpdateAfterBindUniformBuffers >= 500000U);
+         assert(props12.maxPerStageDescriptorUpdateAfterBindStorageBuffers >= 500000U);
+         assert(props12.maxPerStageDescriptorUpdateAfterBindSampledImages >= 500000U);
+         assert(props12.maxPerStageDescriptorUpdateAfterBindStorageImages >= 500000U);
+         assert(props12.maxDescriptorSetUpdateAfterBindSamplers >= 500000U);
+         assert(props12.maxDescriptorSetUpdateAfterBindStorageImages >= 500000U);
+         assert(props12.maxPerStageUpdateAfterBindResources >= 500000U);
          assert(props2.properties.limits.maxPerStageDescriptorStorageImages >= 16U);
          assert(props2.properties.limits.maxDescriptorSetStorageImages >= 48U);
          assert(props2.properties.limits.maxPerStageResources >= 128U);
@@ -11803,7 +11803,7 @@ static int run_shim_test_cache(enum fence_mode mode,
       };
       p_vkGetDescriptorSetLayoutSupport(device, &vdc_dsl_ci, &vdc_lsup);
       assert(vdc_lsup.supported == VK_TRUE);
-      assert(vdc_sup.maxVariableDescriptorCount == 65535U);
+      assert(vdc_sup.maxVariableDescriptorCount == 1024U * 1024U - 1U);
 
       VkDescriptorSetLayout vdc_dsl = VK_NULL_HANDLE;
       assert(p_vkCreateDescriptorSetLayout(device, &vdc_dsl_ci, NULL, &vdc_dsl) == VK_SUCCESS);
@@ -11945,7 +11945,7 @@ static int run_shim_test_cache(enum fence_mode mode,
             };
             p_vkGetDescriptorSetLayoutSupport(device, &suab_dsl_ci, &suab_lsup);
             assert(suab_lsup.supported == VK_TRUE);
-            assert(suab_vsup.maxVariableDescriptorCount == 65535U);
+            assert(suab_vsup.maxVariableDescriptorCount == 1024U * 1024U - 1U);
 
             VkDescriptorSetLayout suab_dsl = VK_NULL_HANDLE;
             assert(p_vkCreateDescriptorSetLayout(device, &suab_dsl_ci, NULL, &suab_dsl) == VK_SUCCESS);
@@ -30177,7 +30177,7 @@ bgnd_mrt_cache_worker(void *opaque)
 
 static int run_mrt_cache_rec_cuts_child(void)
 {
-   assert(sizeof(struct pvr_volcanic_stage_desc_template) <= 256U);
+   assert(sizeof(struct pvr_volcanic_stage_desc_template) <= 280U);
 
    void *vk_lib = dlopen("libvulkan.so.1", RTLD_LAZY);
    assert(vk_lib != NULL);
@@ -62475,7 +62475,7 @@ run_dyn_patches_presort_and_merge_child(void)
    const char *bvnc = getenv("PVR_SHIM_DEVICE_BVNC");
    assert(bvnc != NULL);
    assert(setenv("MESA_SHADER_CACHE_DISABLE", "true", 1) == 0);
-   assert(sizeof(struct pvr_volcanic_stage_desc_template) == 216U);
+   assert(sizeof(struct pvr_volcanic_stage_desc_template) == 280U);
 
    void *vk_lib = dlopen("libvulkan.so.1", RTLD_LAZY);
    assert(vk_lib != NULL);
@@ -63848,8 +63848,8 @@ run_per_stage_push_and_dyn_set_gen_child(void)
    const char *bvnc = getenv("PVR_SHIM_DEVICE_BVNC");
    assert(bvnc != NULL);
    assert(setenv("MESA_SHADER_CACHE_DISABLE", "true", 1) == 0);
-   assert(sizeof(struct pvr_volcanic_stage_desc_template) == 216U);
-   assert(sizeof(struct pvr_volcanic_stage_desc_template) <= 256U);
+   assert(sizeof(struct pvr_volcanic_stage_desc_template) == 280U);
+   assert(sizeof(struct pvr_volcanic_stage_desc_template) <= 280U);
 
    void *vk_lib = dlopen("libvulkan.so.1", RTLD_LAZY);
    assert(vk_lib != NULL);
@@ -66393,7 +66393,7 @@ run_sh_cache_static_skip_child(void)
    assert(bvnc != NULL);
    assert(setenv("MESA_SHADER_CACHE_DISABLE", "true", 1) == 0);
    assert(sizeof(struct pvr_volcanic_stage_sh_cache) == 64U);
-   assert(sizeof(struct pvr_volcanic_stage_desc_template) == 216U);
+   assert(sizeof(struct pvr_volcanic_stage_desc_template) == 280U);
 
    void *vk_lib = dlopen("libvulkan.so.1", RTLD_LAZY);
    assert(vk_lib != NULL);
@@ -69156,7 +69156,7 @@ run_cs_sh_tmpl_cache_child(void)
    const char *bvnc = getenv("PVR_SHIM_DEVICE_BVNC");
    assert(bvnc != NULL);
    assert(setenv("PVR_VOLCANIC_BVNC", bvnc, 1) == 0);
-   assert(sizeof(struct pvr_volcanic_cs_sh_tmpl) == 312U);
+   assert(sizeof(struct pvr_volcanic_cs_sh_tmpl) == 360U);
 
    void *vk_lib = dlopen("libvulkan.so.1", RTLD_LAZY);
    assert(vk_lib != NULL);

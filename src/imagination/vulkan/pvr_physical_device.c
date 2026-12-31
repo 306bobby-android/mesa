@@ -816,19 +816,19 @@ static bool pvr_physical_device_get_properties(
       .maxSamplerAllocationCount = 4000U,
       .bufferImageGranularity = 1U,
       .sparseAddressSpaceSize = 0U, /* Requires sparseBinding */
-      .maxBoundDescriptorSets = 4U,
+      .maxBoundDescriptorSets = is_volcanic ? PVR_MAX_DESCRIPTOR_SETS : 4U,
       /* Volcanic descriptor sets are plain memory read by the shader, so the
        * only cap is the per-set bindless size already validated in
        * GetDescriptorSetLayoutSupport. */
       .maxPerStageDescriptorSamplers = is_volcanic ? PVR_VOLCANIC_MAX_BINDLESS_DESCRIPTORS : 16U,
-      .maxPerStageDescriptorUniformBuffers = 13,
+      .maxPerStageDescriptorUniformBuffers = is_volcanic ? PVR_VOLCANIC_MAX_BINDLESS_DESCRIPTORS : 13U,
       .maxPerStageDescriptorStorageBuffers = is_volcanic ? PVR_VOLCANIC_MAX_BINDLESS_DESCRIPTORS : 16U,
       .maxPerStageDescriptorSampledImages = is_volcanic ? PVR_VOLCANIC_MAX_BINDLESS_DESCRIPTORS : 16U,
       .maxPerStageDescriptorStorageImages = is_volcanic ? PVR_VOLCANIC_MAX_BINDLESS_DESCRIPTORS : 4U,
-      .maxPerStageDescriptorInputAttachments = 4,
+      .maxPerStageDescriptorInputAttachments = is_volcanic ? PVR_VOLCANIC_MAX_BINDLESS_DESCRIPTORS : 4U,
       .maxPerStageResources = is_volcanic ? PVR_VOLCANIC_MAX_BINDLESS_DESCRIPTORS : 57U,
       .maxDescriptorSetSamplers = is_volcanic ? PVR_VOLCANIC_MAX_BINDLESS_DESCRIPTORS : 3U * 16U,
-      .maxDescriptorSetUniformBuffers = 3U * 12U,
+      .maxDescriptorSetUniformBuffers = is_volcanic ? PVR_VOLCANIC_MAX_BINDLESS_DESCRIPTORS : 3U * 12U,
       .maxDescriptorSetUniformBuffersDynamic =
          PVR_MAX_DESCRIPTOR_SET_UNIFORM_DYNAMIC_BUFFERS,
       .maxDescriptorSetStorageBuffers = is_volcanic ? PVR_VOLCANIC_MAX_BINDLESS_DESCRIPTORS : 3U * 4U,
@@ -836,7 +836,7 @@ static bool pvr_physical_device_get_properties(
          PVR_MAX_DESCRIPTOR_SET_STORAGE_DYNAMIC_BUFFERS,
       .maxDescriptorSetSampledImages = is_volcanic ? PVR_VOLCANIC_MAX_BINDLESS_DESCRIPTORS : 3U * 16U,
       .maxDescriptorSetStorageImages = is_volcanic ? PVR_VOLCANIC_MAX_BINDLESS_DESCRIPTORS : 3U * 4U,
-      .maxDescriptorSetInputAttachments = 4U,
+      .maxDescriptorSetInputAttachments = is_volcanic ? PVR_VOLCANIC_MAX_BINDLESS_DESCRIPTORS : 4U,
 
       /* Vertex Shader Limits */
       .maxVertexInputAttributes = 16U,
@@ -1020,7 +1020,7 @@ static bool pvr_physical_device_get_properties(
             ? PVR_VOLCANIC_MAX_BINDLESS_DESCRIPTORS
             : 0U,
       .maxPerStageDescriptorUpdateAfterBindInputAttachments =
-         dev_info->ident.arch == PVR_DEVICE_ARCH_VOLCANIC ? 4U : 0U,
+         dev_info->ident.arch == PVR_DEVICE_ARCH_VOLCANIC ? PVR_VOLCANIC_MAX_BINDLESS_DESCRIPTORS : 0U,
       .maxPerStageUpdateAfterBindResources =
          dev_info->ident.arch == PVR_DEVICE_ARCH_VOLCANIC
             ? PVR_VOLCANIC_MAX_BINDLESS_DESCRIPTORS
@@ -1034,13 +1034,13 @@ static bool pvr_physical_device_get_properties(
             ? PVR_VOLCANIC_MAX_BINDLESS_DESCRIPTORS
             : 0U,
       .maxDescriptorSetUpdateAfterBindUniformBuffersDynamic =
-         dev_info->ident.arch == PVR_DEVICE_ARCH_VOLCANIC ? 8U : 0U,
+         dev_info->ident.arch == PVR_DEVICE_ARCH_VOLCANIC ? PVR_MAX_DESCRIPTOR_SET_UNIFORM_DYNAMIC_BUFFERS : 0U,
       .maxDescriptorSetUpdateAfterBindStorageBuffers =
          dev_info->ident.arch == PVR_DEVICE_ARCH_VOLCANIC
             ? PVR_VOLCANIC_MAX_BINDLESS_DESCRIPTORS
             : 0U,
       .maxDescriptorSetUpdateAfterBindStorageBuffersDynamic =
-         dev_info->ident.arch == PVR_DEVICE_ARCH_VOLCANIC ? 4U : 0U,
+         dev_info->ident.arch == PVR_DEVICE_ARCH_VOLCANIC ? PVR_MAX_DESCRIPTOR_SET_STORAGE_DYNAMIC_BUFFERS : 0U,
       .maxDescriptorSetUpdateAfterBindSampledImages =
          dev_info->ident.arch == PVR_DEVICE_ARCH_VOLCANIC
             ? PVR_VOLCANIC_MAX_BINDLESS_DESCRIPTORS
@@ -1050,7 +1050,7 @@ static bool pvr_physical_device_get_properties(
             ? PVR_VOLCANIC_MAX_BINDLESS_DESCRIPTORS
             : 0U,
       .maxDescriptorSetUpdateAfterBindInputAttachments =
-         dev_info->ident.arch == PVR_DEVICE_ARCH_VOLCANIC ? 4U : 0U,
+         dev_info->ident.arch == PVR_DEVICE_ARCH_VOLCANIC ? PVR_VOLCANIC_MAX_BINDLESS_DESCRIPTORS : 0U,
       .filterMinmaxSingleComponentFormats = false,
       .filterMinmaxImageComponentMapping = false,
       .framebufferIntegerColorSampleCounts = max_sample_bits,
