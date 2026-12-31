@@ -367,11 +367,26 @@ static uint32_t pvr_volcanic_advanced_blend_key(const nir_lower_blend_rt *rt)
 /* robustImageAccess2 results are also valid for robustImageAccess, and for
  * pipelines that ask for neither: with pipelineRobustness any of them may.
  */
-static bool pvr_volcanic_robust_images(const struct vk_device *device)
+static bool pvr_volcanic_robust_images(const struct vk_pipeline_layout *layout)
 {
-   return device->enabled_features.robustImageAccess ||
-          device->enabled_features.robustImageAccess2 ||
-          device->enabled_features.pipelineRobustness;
+   const struct vk_device *vk_dev = layout->base.device;
+   const struct pvr_device *device = container_of(vk_dev, struct pvr_device, vk);
+   const VkPipelineLayout copy_layouts[] = {
+      device->volcanic.fbcdc_b2i_pl,
+      device->volcanic.fbcdc_i2i_pl,
+      device->volcanic.fbcdc_i2b_pl,
+   };
+
+   /* Copies stay inside of their images. */
+   for (unsigned i = 0U; i < ARRAY_SIZE(copy_layouts); i++) {
+      if (copy_layouts[i] != VK_NULL_HANDLE &&
+          vk_pipeline_layout_from_handle(copy_layouts[i]) == layout)
+         return false;
+   }
+
+   return vk_dev->enabled_features.robustImageAccess ||
+          vk_dev->enabled_features.robustImageAccess2 ||
+          vk_dev->enabled_features.pipelineRobustness;
 }
 
 static void
@@ -384,7 +399,7 @@ pvr_volcanic_hash_pipeline_layout(struct mesa_blake3 *ctx,
       return;
 
    const bool null_descriptor = layout->base.device->enabled_features.nullDescriptor;
-   const bool robust_image_access2 = pvr_volcanic_robust_images(layout->base.device);
+   const bool robust_image_access2 = pvr_volcanic_robust_images(layout);
    const bool robust_gfx_ssbos =
       container_of(layout->base.device, struct pvr_device, vk)->volcanic.robust_gfx_ssbos;
    _mesa_blake3_update(ctx, &null_descriptor, sizeof(null_descriptor));
@@ -3479,7 +3494,7 @@ static void pvr_volcanic_init_descriptors_for_stages(
       layout->base.device->enabled_features.image2DViewOf3D;
    data->common.image_sliced_view_of_3d =
       layout->base.device->enabled_features.imageSlicedViewOf3D;
-   data->common.robust_image_access2 = pvr_volcanic_robust_images(layout->base.device);
+   data->common.robust_image_access2 = pvr_volcanic_robust_images(layout);
    /* Pre-passes for tessellation and geometry shaders are compute shaders, but
     * use the descriptors of graphics stages.
     */

@@ -5186,6 +5186,21 @@ static void init_alias_image(struct pvr_device *device,
    vk_image_init(&device->vk, &image->vk, &ici);
 }
 
+/* What pvr_volcanic_fbcdc_i2i.frag needs to find its texel. */
+static void set_copy_texel_scale(float src_uv[static 4],
+                                 const struct pvr_image *src,
+                                 uint32_t mip,
+                                 int32_t off_x,
+                                 int32_t off_y)
+{
+   const VkExtent3D ext = vk_image_mip_level_extent(&src->vk, mip);
+
+   src_uv[0] = (float)off_x / (float)ext.width;
+   src_uv[1] = (float)off_y / (float)ext.height;
+   src_uv[2] = 1.0f / (float)ext.width;
+   src_uv[3] = 1.0f / (float)ext.height;
+}
+
 static VkResult create_render_copy_view(struct pvr_device *device,
                                         const struct render_copy_surface *surf,
                                         VkImageAspectFlags aspect,
@@ -5310,7 +5325,7 @@ static bool render_copy_draw(struct pvr_volcanic_cmd_buffer *cmd_buffer,
    pvr_volcanic_write_descriptor_set(device, &set, &wds);
    cmd_buffer->draw.gfx_desc_sets[0] = &set;
 
-   const struct {
+   struct {
       float dst_ndc[4];
       float src_uv[4];
       int32_t off_x;
@@ -5326,6 +5341,7 @@ static bool render_copy_draw(struct pvr_volcanic_cmd_buffer *cmd_buffer,
       .off_x = (int32_t)(rect->src_x - rect->dst_x),
       .off_y = (int32_t)(rect->src_y - rect->dst_y),
    };
+   set_copy_texel_scale(pc.src_uv, src->image, src->mip, pc.off_x, pc.off_y);
    const VkPushConstantsInfoKHR pci = {
       .sType = VK_STRUCTURE_TYPE_PUSH_CONSTANTS_INFO_KHR,
       .layout = device->volcanic.fbcdc_i2i_pl,
@@ -8735,7 +8751,7 @@ fbcdc_i2i_resolve_color_formats(const struct pvr_image *src_img,
                                 const struct pvr_image *dst_img,
                                 VkFormat *src_view_fmt_out,
                                 VkFormat *dst_view_fmt_out,
-                                uint32_t *swiz_mode_out)
+                                bool *swap_rb_out)
 {
    if (!src_img || !dst_img || !src_img->vma || !src_img->vma->bo ||
        !dst_img->vma || !dst_img->vma->bo ||
@@ -8773,7 +8789,7 @@ fbcdc_i2i_resolve_color_formats(const struct pvr_image *src_img,
 
    *src_view_fmt_out = src_view_fmt;
    *dst_view_fmt_out = dst_view_fmt;
-   *swiz_mode_out = (src_mode != dst_mode) ? 1U : 0U;
+   *swap_rb_out = src_mode != dst_mode;
    return true;
 }
 
@@ -8788,10 +8804,10 @@ bool pvr_volcanic_can_gpu_fbcdc_i2i_color_in_pass(
 
    VkFormat src_view_fmt = VK_FORMAT_UNDEFINED;
    VkFormat dst_view_fmt = VK_FORMAT_UNDEFINED;
-   uint32_t swiz_mode = 0U;
+   bool swap_rb = false;
    if (!fbcdc_i2i_resolve_color_formats(src_img, dst_img,
                                         &src_view_fmt, &dst_view_fmt,
-                                        &swiz_mode))
+                                        &swap_rb))
       return false;
 
    if (dst_view_fmt != dst_att_fmt)
@@ -8812,10 +8828,10 @@ bool pvr_volcanic_emit_fbcdc_i2i_color_in_pass(
 
    VkFormat src_view_fmt = VK_FORMAT_UNDEFINED;
    VkFormat dst_view_fmt = VK_FORMAT_UNDEFINED;
-   uint32_t swiz_mode = 0U;
+   bool swap_rb = false;
    if (!fbcdc_i2i_resolve_color_formats(src_img, dst_img,
                                         &src_view_fmt, &dst_view_fmt,
-                                        &swiz_mode))
+                                        &swap_rb))
       return false;
 
    struct pvr_device *device = cmd_buffer->device;
@@ -8838,10 +8854,8 @@ bool pvr_volcanic_emit_fbcdc_i2i_color_in_pass(
       uint32_t swiz_mode;
    } pc = {
       .dst_ndc = { -1.0f, -1.0f, 2.0f, 2.0f },
-      .off_x = 0,
-      .off_y = 0,
-      .swiz_mode = swiz_mode,
    };
+   set_copy_texel_scale(pc.src_uv, src_img, 0U, 0, 0);
 
    const struct pvr_volcanic_draw_state saved_draw = cmd_buffer->draw;
    const struct vk_dynamic_graphics_state saved_dyn =
@@ -8862,6 +8876,10 @@ bool pvr_volcanic_emit_fbcdc_i2i_color_in_pass(
       .image = pvr_image_to_handle(src_img),
       .viewType = VK_IMAGE_VIEW_TYPE_2D,
       .format = src_view_fmt,
+      .components = {
+         .r = swap_rb ? VK_COMPONENT_SWIZZLE_B : VK_COMPONENT_SWIZZLE_IDENTITY,
+         .b = swap_rb ? VK_COMPONENT_SWIZZLE_R : VK_COMPONENT_SWIZZLE_IDENTITY,
+      },
       .subresourceRange = {
          .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
          .baseMipLevel = 0U,
@@ -9100,8 +9118,10 @@ bool pvr_volcanic_try_gpu_fbcdc_i2i(
       },
       .off_x = r->srcOffset.x - dx0,
       .off_y = r->srcOffset.y - dy0,
-      .swiz_mode = (src_mode != dst_mode) ? 1U : 0U,
    };
+   set_copy_texel_scale(pc.src_uv, src_img, r->srcSubresource.mipLevel,
+                        pc.off_x, pc.off_y);
+   const bool swap_rb = src_mode != dst_mode;
 
    const struct pvr_volcanic_draw_state saved_draw = cmd_buffer->draw;
    const struct vk_dynamic_graphics_state saved_dyn =
@@ -9132,6 +9152,10 @@ bool pvr_volcanic_try_gpu_fbcdc_i2i(
          .image = pvr_image_to_handle(src_img),
          .viewType = VK_IMAGE_VIEW_TYPE_2D,
          .format = src_view_fmt,
+         .components = {
+            .r = swap_rb ? VK_COMPONENT_SWIZZLE_B : VK_COMPONENT_SWIZZLE_IDENTITY,
+            .b = swap_rb ? VK_COMPONENT_SWIZZLE_R : VK_COMPONENT_SWIZZLE_IDENTITY,
+         },
          .subresourceRange = {
             .aspectMask = src_aspect,
             .baseMipLevel = r->srcSubresource.mipLevel,
