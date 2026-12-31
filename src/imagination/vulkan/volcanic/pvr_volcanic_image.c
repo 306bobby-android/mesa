@@ -502,8 +502,8 @@ VkResult PVR_PER_ARCH(CreateSampler)(VkDevice _device,
          pvr_volcanic_sampler_addr_mode(pCreateInfo->addressModeV);
       word.addrmode_w =
          pvr_volcanic_sampler_addr_mode(pCreateInfo->addressModeW);
-      /* The advertised -16 bias is one fixed-point step below the
-       * representable range. Saturate before packing the unsigned field.
+      /* The advertised biases of -16 and 16 are each one fixed-point step
+       * outside of the usable range.
        */
       const int32_t bias = util_signed_fixed(
          pCreateInfo->mipLodBias, VOLCANIC_TEXSTATE_DADJUST_FRACTIONAL_BITS);

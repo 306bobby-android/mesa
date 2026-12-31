@@ -44,7 +44,8 @@ SPDX-License-Identifier: MIT
   <enum name="DADJUST">
     <value name="MIN_UINT" value="0" />
     <value name="ZERO_UINT" value="4095" />
-    <value name="MAX_UINT" value="8191" />
+    <!-- 8191 fits as well, but disables the bias. -->
+    <value name="MAX_UINT" value="8190" />
     <value name="INTEGER_BITS" value="5" />
     <value name="FRACTIONAL_BITS" value="8" />
   </enum>

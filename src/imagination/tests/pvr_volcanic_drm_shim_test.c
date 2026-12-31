@@ -11230,7 +11230,7 @@ static int run_shim_test_cache(enum fence_mode mode,
       { -1.25f, 4095U - 320U },
       { 0.0f, 4095U },
       { 0.5f, 4095U + 128U },
-      { 16.0f, 8191U },
+      { 16.0f, 8190U },
    };
    for (unsigned i = 0; i < ARRAY_SIZE(bias_cases); i++) {
       VkSamplerCreateInfo ci = smp_ci;
