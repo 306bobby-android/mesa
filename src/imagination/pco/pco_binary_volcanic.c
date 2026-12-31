@@ -2233,6 +2233,15 @@ static const struct vbit_pos psbwr_mode_bits[2] = { {0,14}, {1,24} };
 static const struct vbit_pos psbwr_fmt0_bits[2] = { {2,11}, {2,12} };
 static const struct vbit_pos psbwr_fmt1_bits[2] = { {0,9}, {1,27} };
 static const struct vbit_pos psbwr_wmask_bits[2] = { {0,17}, {1,16} };
+/* In PCO_VOLCANIC_BLEND_* order. */
+static const struct vbit_pos psbwr_blend_bits[20] = {
+   {0,26}, {1,0},  {1,1},  {1,9},  /* RGB source factor */
+   {0,21}, {1,7},  {0,29}, {1,8},  /* RGB destination factor */
+   {1,11}, {1,14}, {1,21},         /* RGB operation */
+   {0,28}, {0,27}, {1,6},          /* alpha source factor */
+   {0,23}, {0,30}, {1,10},         /* alpha destination factor */
+   {1,13}, {1,15}, {1,20},         /* alpha operation */
+};
 
 bool pco_volcanic_psb_wr_is_valid(const struct pco_volcanic_psb_wr *in)
 {
@@ -2240,8 +2249,13 @@ bool pco_volcanic_psb_wr_is_valid(const struct pco_volcanic_psb_wr *in)
        in->fmt_src0 > 2 || in->fmt_src1 > 2)
       return false;
 
-   /* 64-bit POUT writes require an even pout register index. */
-   if (in->is_64bit && (in->pout & 1U) != 0U)
+   if (in->wr_mode != 0U && in->blend)
+      return false;
+
+   /* 64-bit POUT writes require an even pout register index. A blended write
+    * takes 64 bits of source even for a 32-bit output.
+    */
+   if (in->wr_mode != 0U && in->is_64bit && (in->pout & 1U) != 0U)
       return false;
 
    /* Direct POUTWRITE (wr_mode=1) forbids SLOT, SC, and SH source banks on
@@ -2286,6 +2300,8 @@ unsigned pco_volcanic_encode_psb_wr(const struct pco_volcanic_psb_wr *in,
    vbits_put(w, psbwr_src0_bits, 10, s0);
    vbits_put(w, psbwr_src1_bits, 10, s1);
    vbits_put(w, psbwr_pout_bits, 5, in->pout);
+   if (in->wr_mode == 0U)
+      vbits_put(w, psbwr_blend_bits, 20, in->blend & BITFIELD_MASK(20));
 
    return pco_volcanic_pack_elide(PCO_VOLCANIC_FAM_PSB_WR, w, 1, out);
 }
@@ -2316,6 +2332,8 @@ bool pco_volcanic_decode_psb_wr(const uint32_t *words,
    out->fmt_src1 = vbits_get(w, psbwr_fmt1_bits, 2);
    out->write_mask = vbits_get(w, psbwr_wmask_bits, 2);
    out->pout = vbits_get(w, psbwr_pout_bits, 5);
+   if (out->wr_mode == 0U)
+      out->blend = vbits_get(w, psbwr_blend_bits, 20);
 
    if (!vslot_decode(emi_src1_ranges, ARRAY_SIZE(emi_src1_ranges),
                      vbits_get(w, psbwr_src0_bits, 10), &out->src0) ||
@@ -6182,9 +6200,11 @@ static bool vemit_psb_wr(struct vemit_ctx *vc, struct pco_volcanic_psb_wr p)
    if (p.sf == PCO_VOLCANIC_SF_1 &&
        !vemit_prepare_desched_d0(vc, true, !mov_d0_handoff && !p.fence_wait))
       return false;
+   const unsigned src_words = p.is_64bit ? 2 : 1;
+   const unsigned dst_words = p.wr_mode == 0U ? 1 + p.fmt_src1 : src_words;
    const struct vwf_access access = {
-      .src = { { p.src0, p.is_64bit ? 2 : 1 }, { p.src1, p.is_64bit ? 2 : 1 } },
-      .dst = { { pco_vreg(PCO_VOLCANIC_BANK_POUT, p.pout), p.is_64bit ? 2 : 1 } },
+      .src = { { p.src0, src_words }, { p.src1, src_words } },
+      .dst = { { pco_vreg(PCO_VOLCANIC_BANK_POUT, p.pout), dst_words } },
    };
    if (vc->wf_batch_limit && mov_d0_handoff)
       p.fence_wait |= 1U;
@@ -6200,7 +6220,7 @@ static bool vemit_psb_wr(struct vemit_ctx *vc, struct pco_volcanic_psb_wr p)
    uint32_t start_dw = vemit_cur_dword(vc);
    if (!vemit_append_words(vc, w, len))
       return false;
-   if (p.wr_mode == 1U) {
+   if (p.wr_mode <= 1U) {
       vc->has_last_psb_wr = true;
       vc->last_psb_wr_dword = start_dw;
    }
@@ -17790,6 +17810,30 @@ imadd64_unfolded:
          return false;
       unsigned drc = pco_ref_get_drc(instr->src[0]);
       vc->drc_wait_fence_mask |= (uint8_t)(1U << (drc & 1U));
+      break;
+   }
+
+   case PCO_OP_PIXOUT_BLEND: {
+      const uint32_t blend = pco_ref_get_imm(instr->src[1]);
+      struct pco_volcanic_reg color;
+      if (!vmap_ref(vc, instr->src[0], &color) ||
+          color.bank != PCO_VOLCANIC_BANK_TEMP ||
+          !vemit_ensure_olchk(vc) ||
+          !vemit_psb_wr(vc, (struct pco_volcanic_psb_wr){
+             .cc = PCO_VOLCANIC_CC_ALWAYS,
+             .sf = PCO_VOLCANIC_SF_1,
+             .fence_set = 1U,
+             .wr_mode = 0,
+             .is_64bit = true,
+             .fmt_src0 = 2,
+             .fmt_src1 = (blend & PCO_VOLCANIC_BLEND_F16) ? 1 : 0,
+             .write_mask = 3,
+             .src0 = color,
+             .src1 = pco_vreg_none(),
+             .pout = (uint8_t)pco_ref_get_reg_index(instr->dest[0]),
+             .blend = blend & BITFIELD_MASK(20),
+          }))
+         return false;
       break;
    }
 

@@ -9561,6 +9561,8 @@ static void test_volcanic_half_blend(pco_ctx *ctx)
       pco_data data = { 0 };
       data.fs.z_replicate = ~0u;
       data.fs.output_formats[FRAG_RESULT_DATA0] = cases[i].format;
+      /* An output off chip blends in the shader. */
+      data.fs.output_tile_buffers = 1;
       data.fs.blend_opts.rt[0] = (nir_lower_blend_rt){
          .format = cases[i].format,
          .colormask = 0xf,
@@ -9613,11 +9615,147 @@ static void test_volcanic_half_blend(pco_ctx *ctx)
    }
 }
 
+/* Words of the stock driver for the same blend states. */
+static void test_volcanic_blended_output_encoding(void)
+{
+#define BLEND(rgb_src, rgb_dst, rgb_op, a_src, a_dst, a_op)                        \
+   (PCO_VOLCANIC_BLEND_RGB_SRC(rgb_src) | PCO_VOLCANIC_BLEND_RGB_DST(rgb_dst) |    \
+    PCO_VOLCANIC_BLEND_RGB_OP(rgb_op) | PCO_VOLCANIC_BLEND_A_SRC(a_src) |          \
+    PCO_VOLCANIC_BLEND_A_DST(a_dst) | PCO_VOLCANIC_BLEND_A_OP(a_op))
+   static const struct {
+      uint32_t blend;
+      bool f16;
+      uint32_t words[2];
+   } cases[] = {
+      { BLEND(1, 1, 0, 1, 1, 0), false, { 0x94b234aa } },
+      { BLEND(4, 5, 0, 1, 3, 0), false, { 0x70b234aa, 0x80010032 } },
+      { BLEND(4, 5, 0, 1, 3, 0), true, { 0x70b236aa, 0x80010032 } },
+      { BLEND(10, 1, 0, 1, 1, 0), false, { 0x10b234aa, 0x80010231 } },
+      { BLEND(1, 8, 0, 1, 1, 0), false, { 0x149234aa, 0x80010130 } },
+      { BLEND(1, 1, 0, 6, 1, 0), false, { 0x0cb234aa, 0x80010070 } },
+      { BLEND(1, 1, 0, 1, 6, 0), false, { 0x543234aa, 0x80010430 } },
+      { BLEND(1, 1, 1, 1, 1, 0), false, { 0x14b234aa, 0x80010830 } },
+      { BLEND(1, 1, 0, 1, 1, 2), false, { 0x14b234aa, 0x80018030 } },
+      { BLEND(1, 1, 3, 1, 1, 0), false, { 0x14b234aa, 0x80014830 } },
+      { BLEND(1, 1, 4, 1, 1, 0), false, { 0x14b234aa, 0x80210030 } },
+      { BLEND(1, 1, 0, 1, 1, 4), false, { 0x14b234aa, 0x80110030 } },
+   };
+#undef BLEND
+   for (unsigned i = 0; i < ARRAY_SIZE(cases); ++i) {
+      const unsigned count = cases[i].words[1] ? 2 : 1;
+      struct pco_volcanic_psb_wr wr = { 0 };
+      uint32_t words[4] = { 0 };
+      assert(pco_volcanic_decode_psb_wr(cases[i].words, count, &wr, NULL));
+      assert(wr.wr_mode == 0 && wr.is_64bit && wr.write_mask == 3 && wr.pout == 0);
+      assert(wr.src0.bank == PCO_VOLCANIC_BANK_TEMP && wr.src0.index == 0);
+      assert(wr.src1.bank == PCO_VOLCANIC_BANK_NONE);
+      assert(wr.fmt_src1 == cases[i].f16 && wr.blend == cases[i].blend);
+      assert(pco_volcanic_encode_psb_wr(&wr, words) == count);
+      assert(!memcmp(words, cases[i].words, count * sizeof(*words)));
+   }
+}
+
+static void test_volcanic_blended_output(pco_ctx *ctx)
+{
+   static const struct {
+      enum pipe_format format;
+      nir_lower_blend_channel rgb;
+      unsigned colormask;
+      bool hw;
+   } cases[] = {
+      { PIPE_FORMAT_R8G8B8A8_UNORM,
+        { PIPE_BLEND_ADD, PIPE_BLENDFACTOR_SRC_ALPHA, PIPE_BLENDFACTOR_INV_SRC_ALPHA }, 0xf, true },
+      { PIPE_FORMAT_R16G16B16A16_FLOAT,
+        { PIPE_BLEND_ADD, PIPE_BLENDFACTOR_ONE, PIPE_BLENDFACTOR_ONE }, 0xf, true },
+      { PIPE_FORMAT_R8G8B8A8_SRGB,
+        { PIPE_BLEND_ADD, PIPE_BLENDFACTOR_SRC_ALPHA, PIPE_BLENDFACTOR_INV_SRC_ALPHA }, 0xf, true },
+      /* The half-float sum could exceed one. */
+      { PIPE_FORMAT_R8G8B8A8_SRGB,
+        { PIPE_BLEND_ADD, PIPE_BLENDFACTOR_ONE, PIPE_BLENDFACTOR_ONE }, 0xf, false },
+      { PIPE_FORMAT_R8G8B8A8_UNORM,
+        { PIPE_BLEND_ADD, PIPE_BLENDFACTOR_SRC_ALPHA, PIPE_BLENDFACTOR_INV_SRC_ALPHA }, 0x7, false },
+   };
+   for (unsigned i = 0; i < ARRAY_SIZE(cases); ++i) {
+      void *mem_ctx = ralloc_context(NULL);
+      nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_FRAGMENT,
+                                                     pco_ctx_nir_options(ctx),
+                                                     "volcanic_blended_output");
+      b.shader->info.internal = false;
+      nir_variable *out = nir_variable_create(b.shader, nir_var_shader_out,
+                                              glsl_vec4_type(), "color");
+      out->data.location = FRAG_RESULT_DATA0;
+      nir_store_var(&b, out, nir_imm_vec4(&b, -1.0f, 0.5f, 2.0f, 0.5f), 0xf);
+
+      pco_data data = { 0 };
+      data.fs.z_replicate = ~0u;
+      data.fs.output_formats[FRAG_RESULT_DATA0] = cases[i].format;
+      data.fs.blend_opts.rt[0] = (nir_lower_blend_rt){
+         .format = cases[i].format,
+         .colormask = cases[i].colormask,
+         .rgb = cases[i].rgb,
+         .alpha = { PIPE_BLEND_ADD, PIPE_BLENDFACTOR_ONE, PIPE_BLENDFACTOR_INV_SRC_ALPHA },
+      };
+      pco_preprocess_nir(ctx, b.shader, &data);
+      data.fs.outputs[FRAG_RESULT_DATA0] = (pco_range){
+         .count = cases[i].format == PIPE_FORMAT_R8G8B8A8_UNORM ? 1 : 2,
+      };
+      data.fs.meta = (pco_range){ .start = 0, .count = 1 };
+      data.common.shareds = 1U;
+      pco_lower_nir(ctx, b.shader, &data);
+      /* The output write doesn't clamp the color for a UNORM target. */
+      const bool clamp = cases[i].format != PIPE_FORMAT_R16G16B16A16_FLOAT;
+      nir_foreach_block (block, nir_shader_get_entrypoint(b.shader)) {
+         nir_foreach_instr (instr, block) {
+            if (instr->type != nir_instr_type_intrinsic ||
+                nir_instr_as_intrinsic(instr)->intrinsic != nir_intrinsic_pack_pco)
+               continue;
+            nir_src *src = &nir_instr_as_intrinsic(instr)->src[0];
+            for (unsigned c = 0; cases[i].hw && c < 2; ++c) {
+               nir_scalar s = nir_scalar_resolved(src->ssa, c);
+               assert(nir_scalar_is_const(s) ||
+                      (clamp && nir_scalar_is_alu(s) && nir_scalar_alu_op(s) == nir_op_fsat));
+               if (nir_scalar_is_const(s)) {
+                  const float v = nir_scalar_as_float(s);
+                  assert(!clamp || (v >= 0.0f && v <= 1.0f));
+               }
+            }
+         }
+      }
+      pco_postprocess_nir(ctx, b.shader, &data);
+      pco_shader *shader = pco_trans_nir(ctx, b.shader, &data, mem_ctx);
+      assert(shader);
+      pco_process_ir(ctx, shader);
+      pco_encode_ir(ctx, shader);
+      assert(pco_shader_encode_status(shader) == PCO_ENCODE_STATUS_OK);
+
+      const uint32_t *words = pco_shader_binary_data(shader);
+      const unsigned num_dw = pco_shader_binary_size(shader) / sizeof(uint32_t);
+      unsigned reads = 0, blended = 0;
+      for (unsigned pos = 0, len; pos < num_dw; pos += len) {
+         enum pco_volcanic_family fam;
+         uint32_t w[4];
+         assert(pco_volcanic_unpack_words(words + pos, num_dw - pos, &fam, w, &len));
+         reads += fam == PCO_VOLCANIC_FAM_PSB_RD;
+         if (fam == PCO_VOLCANIC_FAM_PSB_WR) {
+            struct pco_volcanic_psb_wr wr;
+            assert(pco_volcanic_decode_psb_wr(words + pos, len, &wr, NULL));
+            blended += wr.wr_mode == 0 && wr.end_flag;
+         }
+      }
+      assert(blended == cases[i].hw && !reads == cases[i].hw);
+      /* Draws must not take the target for overwritten. */
+      assert(pco_shader_data(shader)->fs.uses.fbfetch);
+      ralloc_free(b.shader);
+      ralloc_free(mem_ctx);
+   }
+}
+
 static void test_volcanic_3d_blend_and_bit_fixes(pco_ctx *volcanic_ctx)
 {
    void *mem_ctx = ralloc_context(NULL);
 
-   /* 1. Blended fragment shader (SRC_ALPHA / ONE_MINUS_SRC_ALPHA on RGBA8):
+   /* 1. Blended fragment shader (SRC_ALPHA / ONE_MINUS_SRC_ALPHA on RGB5A1,
+    *    which is RGBA8 on tile and has no blended output write):
     *    must emit PSB_RD + UNPCK U8888 (conv_fmt=95, burst=4, scale=1) +
     *    PCK U8888 (conv_fmt=59, burst=4) + PSB_WR with zero D0/W0 collision.
     */
@@ -9638,8 +9776,8 @@ static void test_volcanic_3d_blend_and_bit_fixes(pco_ctx *volcanic_ctx)
 
       pco_data data = { 0 };
       data.fs.z_replicate = ~0u;
-      data.fs.output_formats[FRAG_RESULT_DATA0] = PIPE_FORMAT_R8G8B8A8_UNORM;
-      data.fs.blend_opts.rt[0].format = PIPE_FORMAT_R8G8B8A8_UNORM;
+      data.fs.output_formats[FRAG_RESULT_DATA0] = PIPE_FORMAT_B5G5R5A1_UNORM;
+      data.fs.blend_opts.rt[0].format = PIPE_FORMAT_B5G5R5A1_UNORM;
       data.fs.blend_opts.rt[0].colormask = 0xf;
       data.fs.blend_opts.rt[0].rgb.func = PIPE_BLEND_ADD;
       data.fs.blend_opts.rt[0].rgb.src_factor = PIPE_BLENDFACTOR_SRC_ALPHA;
@@ -14887,9 +15025,9 @@ static void test_volcanic_graphics_codegen_perf(pco_ctx *ctx)
       data.fs.rasterization_samples = 1U;
       data.fs.uses.no_isp_feedback = true;
       data.fs.uses.w = true;
-      data.fs.output_formats[FRAG_RESULT_DATA0] = PIPE_FORMAT_R8G8B8A8_UNORM;
+      data.fs.output_formats[FRAG_RESULT_DATA0] = PIPE_FORMAT_B5G5R5A1_UNORM;
       data.fs.blend_opts.scalar_blend_const = true;
-      data.fs.blend_opts.rt[0].format = PIPE_FORMAT_R8G8B8A8_UNORM;
+      data.fs.blend_opts.rt[0].format = PIPE_FORMAT_B5G5R5A1_UNORM;
       data.fs.blend_opts.rt[0].colormask = 0xfU;
       data.fs.blend_opts.rt[0].rgb.func = PIPE_BLEND_ADD;
       data.fs.blend_opts.rt[0].rgb.src_factor = PIPE_BLENDFACTOR_SRC_ALPHA;
@@ -22603,6 +22741,8 @@ int main(void)
    test_volcanic_shader_constants(volcanic_ctx);
    test_volcanic_view_index(volcanic_ctx);
    test_volcanic_half_blend(volcanic_ctx);
+   test_volcanic_blended_output_encoding();
+   test_volcanic_blended_output(volcanic_ctx);
    test_volcanic_3d_blend_and_bit_fixes(volcanic_ctx);
    test_volcanic_quad_derivatives(volcanic_ctx);
    test_volcanic_sample_positions(volcanic_ctx);

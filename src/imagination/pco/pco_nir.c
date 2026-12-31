@@ -625,6 +625,9 @@ static void gather_fs_data(nir_shader *nir, pco_data *data)
 
    data->fs.uses.fbfetch = nir->info.fs.uses_fbfetch_output;
    data->fs.uses.fbfetch |= data->fs.meta_present.color_write_enable;
+   /* A blended output write depends on the old value just as well. */
+   for (unsigned i = 0; i < ARRAY_SIZE(data->fs.hw_blend); ++i)
+      data->fs.uses.fbfetch |= data->fs.hw_blend[i] != 0;
 
    data->fs.uses.sample_shading |= nir->info.fs.uses_sample_shading;
    data->fs.uses.sample_shading |= data->fs.uses.sample_locations;
@@ -4210,6 +4213,133 @@ static void volcanic_blend_precision(nir_lower_blend_options *opts)
    }
 }
 
+/* Return the pixel output write's code for a blend factor, or ~0. */
+static unsigned volcanic_blend_factor(enum pipe_blendfactor factor, bool alpha)
+{
+   switch (factor) {
+   case PIPE_BLENDFACTOR_ZERO:               return 0;
+   case PIPE_BLENDFACTOR_ONE:                return 1;
+   case PIPE_BLENDFACTOR_SRC_COLOR:          return 2;
+   case PIPE_BLENDFACTOR_INV_SRC_COLOR:      return 3;
+   case PIPE_BLENDFACTOR_SRC_ALPHA:          return alpha ? 2 : 4;
+   case PIPE_BLENDFACTOR_INV_SRC_ALPHA:      return alpha ? 3 : 5;
+   case PIPE_BLENDFACTOR_SRC_ALPHA_SATURATE: return alpha ? 1 : 6;
+   case PIPE_BLENDFACTOR_DST_COLOR:          return alpha ? 5 : 7;
+   case PIPE_BLENDFACTOR_INV_DST_COLOR:      return alpha ? 6 : 8;
+   case PIPE_BLENDFACTOR_DST_ALPHA:          return alpha ? 5 : 9;
+   case PIPE_BLENDFACTOR_INV_DST_ALPHA:      return alpha ? 6 : 10;
+   default:                                  return ~0u;
+   }
+}
+
+static unsigned volcanic_blend_op(enum pipe_blend_func func)
+{
+   switch (func) {
+   case PIPE_BLEND_ADD:              return 0;
+   case PIPE_BLEND_SUBTRACT:         return 1;
+   case PIPE_BLEND_REVERSE_SUBTRACT: return 2;
+   case PIPE_BLEND_MIN:              return 3;
+   case PIPE_BLEND_MAX:              return 4;
+   }
+   return ~0u;
+}
+
+static bool blend_func_has_factors(enum pipe_blend_func func)
+{
+   return func != PIPE_BLEND_MIN && func != PIPE_BLEND_MAX;
+}
+
+static bool blend_channel_uses_dst(nir_lower_blend_channel c)
+{
+   const enum pipe_blendfactor src = util_blendfactor_without_invert(c.src_factor);
+   return !blend_func_has_factors(c.func) || c.dst_factor != PIPE_BLENDFACTOR_ZERO ||
+          src == PIPE_BLENDFACTOR_DST_COLOR || src == PIPE_BLENDFACTOR_DST_ALPHA ||
+          src == PIPE_BLENDFACTOR_SRC_ALPHA_SATURATE;
+}
+
+/* Whether blending values in [0, 1] stays there. */
+static bool blend_channel_is_bounded(nir_lower_blend_channel c, bool alpha)
+{
+   if (!blend_func_has_factors(c.func))
+      return true;
+   if (c.func != PIPE_BLEND_ADD)
+      return false;
+   return c.src_factor == PIPE_BLENDFACTOR_ZERO ||
+          c.dst_factor == PIPE_BLENDFACTOR_ZERO ||
+          (c.dst_factor == PIPE_BLENDFACTOR_INV_SRC_ALPHA &&
+           (c.src_factor == PIPE_BLENDFACTOR_SRC_ALPHA ||
+            (alpha && c.src_factor == PIPE_BLENDFACTOR_ONE)));
+}
+
+/* Leave the blending of an output to its pixel output write if possible, which
+ * needs no read of the old value and so no sample rate shading either.
+ */
+static void volcanic_pick_hw_blend(const nir_shader *nir, pco_fs_data *fs,
+                                   nir_lower_blend_options *opts)
+{
+   memset(fs->hw_blend, 0, sizeof(fs->hw_blend));
+
+   /* These write the old value back for the fragments they drop. */
+   if (opts->logicop_enable || fs->meta_present.color_write_enable ||
+       fs->uses.color_only_discard || nir->info.fs.early_fragment_tests)
+      return;
+
+   for (unsigned i = 0; i < ARRAY_SIZE(fs->hw_blend); ++i) {
+      nir_lower_blend_rt *rt = &opts->rt[i];
+      uint32_t state = PCO_VOLCANIC_BLEND_ENABLE;
+      switch (rt->format) {
+      case PIPE_FORMAT_R8G8B8A8_UNORM:
+      case PIPE_FORMAT_B8G8R8A8_UNORM:
+         break;
+      case PIPE_FORMAT_R8G8B8A8_SRGB:
+      case PIPE_FORMAT_B8G8R8A8_SRGB:
+         /* A half-float on tile, nothing clamps the result. */
+         if (!blend_channel_is_bounded(rt->rgb, false) ||
+             !blend_channel_is_bounded(rt->alpha, true))
+            continue;
+         FALLTHROUGH;
+      case PIPE_FORMAT_R16G16B16A16_FLOAT:
+         state |= PCO_VOLCANIC_BLEND_F16;
+         break;
+      default:
+         continue;
+      }
+
+      if (rt->colormask != 0xf || rt->advanced_blend ||
+          (fs->output_tile_buffers & BITFIELD_BIT(i)) ||
+          (!blend_channel_uses_dst(rt->rgb) && !blend_channel_uses_dst(rt->alpha)))
+         continue;
+
+      /* The factors don't apply to min and max. */
+      if (!blend_func_has_factors(rt->rgb.func))
+         rt->rgb.src_factor = rt->rgb.dst_factor = PIPE_BLENDFACTOR_ONE;
+      if (!blend_func_has_factors(rt->alpha.func))
+         rt->alpha.src_factor = rt->alpha.dst_factor = PIPE_BLENDFACTOR_ONE;
+
+      const unsigned rgb_src = volcanic_blend_factor(rt->rgb.src_factor, false);
+      const unsigned rgb_dst = volcanic_blend_factor(rt->rgb.dst_factor, false);
+      const unsigned a_src = volcanic_blend_factor(rt->alpha.src_factor, true);
+      const unsigned a_dst = volcanic_blend_factor(rt->alpha.dst_factor, true);
+      const unsigned rgb_op = volcanic_blend_op(rt->rgb.func);
+      const unsigned a_op = volcanic_blend_op(rt->alpha.func);
+      if ((rgb_src | rgb_dst | a_src | a_dst | rgb_op | a_op) == ~0u)
+         continue;
+
+      fs->hw_blend[i] = state |
+                        PCO_VOLCANIC_BLEND_RGB_SRC(rgb_src) |
+                        PCO_VOLCANIC_BLEND_RGB_DST(rgb_dst) |
+                        PCO_VOLCANIC_BLEND_RGB_OP(rgb_op) |
+                        PCO_VOLCANIC_BLEND_A_SRC(a_src) |
+                        PCO_VOLCANIC_BLEND_A_DST(a_dst) |
+                        PCO_VOLCANIC_BLEND_A_OP(a_op);
+      rt->rgb = rt->alpha = (nir_lower_blend_channel){
+         .func = PIPE_BLEND_ADD,
+         .src_factor = PIPE_BLENDFACTOR_ONE,
+         .dst_factor = PIPE_BLENDFACTOR_ZERO,
+      };
+   }
+}
+
 /* gl_FragCoord.xy is the sample position on Volcanic, go to the pixel center. */
 static bool center_fragcoord_xy(nir_builder *b, nir_intrinsic_instr *intr, UNUSED void *data)
 {
@@ -4790,16 +4920,18 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
              (lower_alpha && data->fs.uses.alpha_to_one))
             NIR_PASS(_, nir, pco_nir_lower_alpha_to_one);
 
+         nir_lower_blend_options blend_opts = data->fs.blend_opts;
          if (is_volcanic) {
-            volcanic_blend_precision(&data->fs.blend_opts);
+            volcanic_pick_hw_blend(nir, &data->fs, &blend_opts);
+            volcanic_blend_precision(&blend_opts);
             NIR_PASS(_, nir, volcanic_store_masked_outputs, &data->fs);
          }
 
-         NIR_PASS(_, nir, nir_lower_blend, &data->fs.blend_opts);
+         NIR_PASS(_, nir, nir_lower_blend, &blend_opts);
          if (is_volcanic && nir->info.fs.uses_fbfetch_output)
             NIR_PASS(_, nir, nir_shader_intrinsics_pass,
                      volcanic_lower_blend_dst, nir_metadata_control_flow,
-                     &data->fs.blend_opts);
+                     &blend_opts);
       }
 
       nir_opt_peephole_select_options peep_opts = {

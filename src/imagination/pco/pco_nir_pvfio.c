@@ -348,10 +348,19 @@ static bool lower_pfo_store(nir_builder *b,
    format = to_pbe_format(b, format, &input);
 
    nir_alu_type src_type = nir_intrinsic_src_type(intr);
-   nir_def *output = pack_to_format(b, input, src_type, format);
+   const unsigned rt = location - FRAG_RESULT_DATA0;
+   const uint32_t hw_blend =
+      rt < ARRAY_SIZE(state->fs->hw_blend) ? state->fs->hw_blend[rt] : 0;
+   /* The write clamps its result, but not the color going into the blend. */
+   if (hw_blend && format == PIPE_FORMAT_R8G8B8A8_UNORM)
+      input = nir_fsat(b, input);
+   nir_def *output =
+      pack_to_format(b, input, src_type,
+                     hw_blend ? PIPE_FORMAT_R16G16B16A16_FLOAT : format);
 
    /* Emit and track the new store. */
-   nir_intrinsic_instr *store =
+   nir_intrinsic_instr *store = hw_blend ?
+      nir_frag_blend_pco(b, output, .base = rt, .flags = hw_blend) :
       nir_store_output(b,
                        output,
                        offset->ssa,
@@ -376,7 +385,7 @@ static bool lower_pfo_store(nir_builder *b,
    if (!var)
       var = nir_find_variable_with_location(b->shader, nir_var_shader_out, location);
    assert(var);
-   var->type = glsl_uvec_type(output->num_components);
+   var->type = glsl_uvec_type(DIV_ROUND_UP(util_format_get_blocksizebits(format), 32));
 
    nir_instr_remove(&intr->instr);
    return true;

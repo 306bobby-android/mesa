@@ -3856,6 +3856,18 @@ static pco_instr *trans_intr(trans_ctx *tctx, nir_intrinsic_instr *intr)
       break;
    }
 
+   case nir_intrinsic_frag_blend_pco: {
+      const pco_range *range =
+         &tctx->shader->data.fs.outputs[FRAG_RESULT_DATA0 + nir_intrinsic_base(intr)];
+      pco_ref dest = pco_ref_hwreg_vec(range->start, PCO_REG_CLASS_PIXOUT, range->count);
+      /* The source pair has to be in temps. */
+      pco_ref color = pco_ref_new_ssa(tctx->func, 32, 2);
+      pco_mov(&tctx->b, color, src[0], .rpt = 2);
+      instr = pco_pixout_blend(&tctx->b, dest, color,
+                               pco_ref_imm32(nir_intrinsic_flags(intr)));
+      break;
+   }
+
    case nir_intrinsic_load_output:
       assert(tctx->stage == MESA_SHADER_FRAGMENT);
       instr = trans_load_output_fs(tctx, intr, dest);

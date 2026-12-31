@@ -3332,6 +3332,9 @@ intrinsic("load_coeff_pco", src_comp=[1], dest_comp=0, bit_sizes=[32])
 # frag_store_pco(data, offset/base)
 intrinsic("frag_store_pco", src_comp=[1], indices=[BASE], bit_sizes=[32])
 
+# frag_blend_pco(half RG, half BA), base = color output, flags = packed blend state
+intrinsic("frag_blend_pco", src_comp=[2], indices=[BASE, FLAGS], bit_sizes=[32])
+
 # dma_ld_pco(address)
 intrinsic("dma_ld_pco", src_comp=[2], dest_comp=0, flags=[CAN_ELIMINATE], bit_sizes=[32])
 

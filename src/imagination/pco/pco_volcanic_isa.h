@@ -595,6 +595,16 @@ struct pco_volcanic_tap {
 
 /* ---- ISA_PSB_WR (0x2a) & ISA_PSB_RD (0x2c) ---- */
 
+/* Packed state of a blended pixel output write. */
+#define PCO_VOLCANIC_BLEND_RGB_SRC(x) ((uint32_t)(x) << 0)
+#define PCO_VOLCANIC_BLEND_RGB_DST(x) ((uint32_t)(x) << 4)
+#define PCO_VOLCANIC_BLEND_RGB_OP(x)  ((uint32_t)(x) << 8)
+#define PCO_VOLCANIC_BLEND_A_SRC(x)   ((uint32_t)(x) << 11)
+#define PCO_VOLCANIC_BLEND_A_DST(x)   ((uint32_t)(x) << 14)
+#define PCO_VOLCANIC_BLEND_A_OP(x)    ((uint32_t)(x) << 17)
+#define PCO_VOLCANIC_BLEND_F16        (1U << 20) /* RGBA16F output, else RGBA8 */
+#define PCO_VOLCANIC_BLEND_ENABLE     (1U << 31)
+
 struct pco_volcanic_psb_wr {
    enum pco_volcanic_cc cc;
    enum pco_volcanic_sf sf;
@@ -610,6 +620,7 @@ struct pco_volcanic_psb_wr {
    struct pco_volcanic_reg src0;
    struct pco_volcanic_reg src1;
    uint8_t pout;       /* 0..31 */
+   uint32_t blend;     /* PCO_VOLCANIC_BLEND_*, wr_mode 0 only */
 };
 
 struct pco_volcanic_psb_rd {

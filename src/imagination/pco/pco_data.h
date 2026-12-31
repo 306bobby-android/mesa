@@ -138,6 +138,7 @@ typedef struct _pco_fs_data {
    nir_lower_blend_options blend_opts;
    pco_range blend_consts;
    uint8_t blend_consts_needed;
+   uint32_t hw_blend[8]; /** PCO_VOLCANIC_BLEND_* state, zero to blend in the shader. */
 
    uint16_t rasterization_samples;
 

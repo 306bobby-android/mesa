@@ -4629,6 +4629,26 @@ static bool pvr_volcanic_blend_channel_is_opaque(VkBlendOp op,
    }
 }
 
+/* Locations of the color outputs that don't fit on chip. */
+static uint8_t
+pvr_volcanic_tile_buffer_outputs(const struct pvr_device_info *dev_info,
+                                 const struct pvr_volcanic_pipeline *pipeline)
+{
+   const unsigned rt_count = MIN2(pipeline->graphics.color_attachment_count,
+                                  PVR_VOLCANIC_MAX_COLOR_ATTACHMENTS);
+   struct pvr_volcanic_mrt_layout mrt;
+   pvr_volcanic_alloc_mrt_layout(dev_info, pipeline->graphics.color_formats,
+                                 rt_count, &mrt);
+
+   uint8_t mask = 0U;
+   for (unsigned a = 0U; a < rt_count; a++) {
+      const uint8_t loc = pipeline->graphics.color_attachment_locations[a];
+      if (loc < PVR_VOLCANIC_MAX_COLOR_ATTACHMENTS && mrt.rts[a].in_tile_buffer)
+         mask |= BITFIELD_BIT(loc);
+   }
+   return mask;
+}
+
 static bool
 pvr_volcanic_sample_shading_enabled(const VkPipelineMultisampleStateCreateInfo *ms)
 {
@@ -4850,6 +4870,9 @@ static void pvr_volcanic_init_fragment_data(
    }
    pipeline->graphics.fs_cb_dyn_unsafe = cb_dyn_unsafe;
    pipeline->graphics.fs_cb_opaque_full_mask = cb_opaque_full_mask;
+
+   data->fs.output_tile_buffers =
+      pvr_volcanic_tile_buffer_outputs(&device->pdevice->dev_info, pipeline);
 
    for (uint32_t a = 0; a < rt_count; a++) {
       const uint8_t loc_idx = pipeline->graphics.color_attachment_locations[a];
@@ -5534,6 +5557,8 @@ static uint8_t pvr_volcanic_fs_color_output_mask(const nir_shader *nir)
             if (instr->type != nir_instr_type_intrinsic)
                continue;
             const nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
+            if (intr->intrinsic == nir_intrinsic_frag_blend_pco)
+               mask |= BITFIELD_BIT(nir_intrinsic_base(intr));
             if (intr->intrinsic != nir_intrinsic_store_output)
                continue;
             const unsigned loc = nir_intrinsic_io_semantics(intr).location;
@@ -13455,6 +13480,8 @@ static VkResult pvr_volcanic_gpl_get_fs_epilogue(
    };
    if (need_meta)
       epilog_data.fs.meta = (pco_range){ .start = fs_meta_sh_start, .count = 1U };
+   epilog_data.fs.output_tile_buffers =
+      pvr_volcanic_tile_buffer_outputs(&device->pdevice->dev_info, pipeline);
    uint32_t mapped_loc_mask = 0U;
    for (uint32_t a = 0U; a < rt_count; a++) {
       const uint8_t loc_idx = pipeline->graphics.color_attachment_locations[a];
