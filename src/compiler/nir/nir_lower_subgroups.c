@@ -486,6 +486,9 @@ static nir_def *
 lower_boolean_shuffle(nir_builder *b, nir_intrinsic_instr *intrin,
                       const nir_lower_subgroups_options *options)
 {
+   if (intrin->num_components > 1)
+      return lower_subgroup_op_to_scalar(b, intrin, false);
+
    assert(options->ballot_components == 1);
    nir_def *ballot = nir_ballot_relaxed(b, 1, options->ballot_bit_size, intrin->src[0].ssa);
 
