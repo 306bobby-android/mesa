@@ -572,7 +572,7 @@ static void test_target_metadata(const struct pvr_device_info *rogue_info,
    assert(pco_ctx_subgroup_size(rogue_ctx) == 32U);
    assert(pco_ctx_subgroup_size(volcanic_ctx) == 128U);
    assert(pco_ctx_subgroup_size(cxtp_ctx) == 128U);
-   assert(pco_ctx_nir_options(volcanic_ctx)->max_samples == 4U);
+   assert(pco_ctx_nir_options(volcanic_ctx)->max_samples == 8U);
    assert(pco_ctx_spirv_options(volcanic_ctx)->phys_ssbo_addr_format ==
           nir_address_format_2x32bit_global);
    ralloc_free(cxtp_ctx);
