@@ -1504,6 +1504,11 @@ static void pvr_volcanic_cmd_buffer_reset_state_ex(
                           entry)
       pvr_bo_free(cmd_buffer->device, *entry);
    util_dynarray_fini(&cmd_buffer->outgrown_scratch_bos);
+   util_dynarray_foreach (&cmd_buffer->copy_buffers, struct pvr_buffer *, entry) {
+      vk_buffer_finish(&(*entry)->vk);
+      vk_free(&cmd_buffer->device->vk.alloc, *entry);
+   }
+   util_dynarray_fini(&cmd_buffer->copy_buffers);
    if (release_resources) {
       pvr_volcanic_free_slot_bos(cmd_buffer->device,
                                  &cmd_buffer->fs_sg_shmem_bos);
@@ -2922,6 +2927,7 @@ VkResult PVR_PER_ARCH(AllocateCommandBuffers)(
       list_inithead(&cmd_buffer->free_csb_bos);
       cmd_buffer->compute_pipeline_bos = UTIL_DYNARRAY_INIT;
       cmd_buffer->outgrown_scratch_bos = UTIL_DYNARRAY_INIT;
+      cmd_buffer->copy_buffers = UTIL_DYNARRAY_INIT;
       cmd_buffer->push_set_snapshots = UTIL_DYNARRAY_INIT;
       cmd_buffer->deferred_cs_scratch = UTIL_DYNARRAY_INIT;
       cmd_buffer->fs_sg_shmem_bos = UTIL_DYNARRAY_INIT;
@@ -10411,6 +10417,90 @@ void PVR_PER_ARCH(CmdCopyImageToBuffer2)(
    cmd_buffer->prof_origin = 0U;
 }
 
+static struct pvr_buffer *alloc_copy_buffer(struct pvr_volcanic_cmd_buffer *cmd_buffer,
+                                            uint64_t size)
+{
+   struct pvr_device *device = cmd_buffer->device;
+   struct pvr_buffer *buffer = vk_zalloc(&device->vk.alloc, sizeof(*buffer), 8,
+                                         VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
+   struct pvr_bo *bo;
+
+   if (!buffer)
+      return NULL;
+
+   if (pvr_bo_alloc(device, device->heaps.general_heap, size, 4096U,
+                    PVR_BO_ALLOC_FLAG_CPU_MAPPED, &bo) != VK_SUCCESS) {
+      vk_free(&device->vk.alloc, buffer);
+      return NULL;
+   }
+
+   vk_buffer_init(&device->vk, &buffer->vk,
+                  &(VkBufferCreateInfo){
+                     .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+                     .size = size,
+                     .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+                              VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                  });
+   buffer->vma = bo->vma;
+   buffer->dev_addr = bo->vma->dev_addr;
+   list_addtail(&bo->link, &cmd_buffer->bo_list);
+   util_dynarray_append(&cmd_buffer->copy_buffers, buffer);
+   return buffer;
+}
+
+/* The draws that copy compressed images can't change the aspect, and the
+ * shaders for D32S8 only copy to and from buffers.
+ */
+static bool copy_aspect_through_buffer(struct pvr_volcanic_cmd_buffer *cmd_buffer,
+                                       struct pvr_image *src,
+                                       struct pvr_image *dst,
+                                       const VkImageCopy2 *r)
+{
+   const VkFormat src_fmt =
+      vk_format_get_aspect_format(src->vk.format, r->srcSubresource.aspectMask);
+   const uint32_t slices =
+      r->extent.depth * vk_image_subresource_layer_count(&src->vk, &r->srcSubresource);
+   struct pvr_buffer *buffer = alloc_copy_buffer(
+      cmd_buffer, (uint64_t)r->extent.width * r->extent.height * slices *
+                     vk_format_get_blocksize(src_fmt));
+   if (!buffer)
+      return false;
+
+   VkBufferImageCopy2 region = {
+      .sType = VK_STRUCTURE_TYPE_BUFFER_IMAGE_COPY_2,
+      .imageSubresource = r->srcSubresource,
+      .imageOffset = r->srcOffset,
+      .imageExtent = r->extent,
+   };
+   const bool src_3d = src->vk.image_type == VK_IMAGE_TYPE_3D;
+   const bool dst_3d = dst->vk.image_type == VK_IMAGE_TYPE_3D;
+   region.imageExtent.depth = src_3d ? slices : 1U;
+   pvr_volcanic_cmd_copy_buffer_image(cmd_buffer, pvr_buffer_to_handle(buffer),
+                                      pvr_image_to_handle(src), 1U, &region, false);
+
+   const VkMemoryBarrier2 barrier = {
+      .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
+      .srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT,
+      .srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT,
+      .dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT,
+      .dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT,
+   };
+   PVR_PER_ARCH(CmdPipelineBarrier2)(pvr_volcanic_cmd_buffer_to_handle(cmd_buffer),
+                                     &(VkDependencyInfo){
+                                        .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+                                        .memoryBarrierCount = 1U,
+                                        .pMemoryBarriers = &barrier,
+                                     });
+
+   region.imageSubresource = r->dstSubresource;
+   region.imageSubresource.layerCount = dst_3d ? 1U : slices;
+   region.imageOffset = r->dstOffset;
+   region.imageExtent.depth = dst_3d ? slices : 1U;
+   pvr_volcanic_cmd_copy_buffer_image(cmd_buffer, pvr_buffer_to_handle(buffer),
+                                      pvr_image_to_handle(dst), 1U, &region, true);
+   return true;
+}
+
 void PVR_PER_ARCH(CmdCopyImage2)(VkCommandBuffer commandBuffer,
                                  const VkCopyImageInfo2 *pCopyImageInfo)
 {
@@ -10443,6 +10533,16 @@ void PVR_PER_ARCH(CmdCopyImage2)(VkCommandBuffer commandBuffer,
    for (uint32_t i = 0U; i < pCopyImageInfo->regionCount; i++) {
       const VkImageCopy2 *r = &pCopyImageInfo->pRegions[i];
       bool handled = false;
+
+      if (gpu_img_ok && src_img->vk.samples == VK_SAMPLE_COUNT_1_BIT &&
+          r->srcSubresource.aspectMask != r->dstSubresource.aspectMask &&
+          ((r->srcSubresource.aspectMask | r->dstSubresource.aspectMask) &
+           (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) &&
+          (src_img->fbcdc.bound || dst_img->fbcdc.bound ||
+           src_img->vk.format == VK_FORMAT_D32_SFLOAT_S8_UINT ||
+           dst_img->vk.format == VK_FORMAT_D32_SFLOAT_S8_UINT) &&
+          copy_aspect_through_buffer(cmd_buffer, src_img, dst_img, r))
+         continue;
 
       if (gpu_img_ok && dst_img->has_bptc_shadow) {
          handled = pvr_volcanic_try_gpu_bptc_i2i(cmd_buffer, src_img, dst_img, r);

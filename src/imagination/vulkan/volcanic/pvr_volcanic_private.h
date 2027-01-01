@@ -2474,6 +2474,9 @@ struct pvr_volcanic_cmd_buffer {
     */
    struct util_dynarray outgrown_scratch_bos;
 
+   /* struct pvr_buffer *, with memory on bo_list */
+   struct util_dynarray copy_buffers;
+
    /* Cached per-command-buffer per-slot BOs for FS/VS subgroup cross-lane scratch,
     * as struct pvr_volcanic_slot_bo. There is one for each stride: unlike for the
     * buffers above, the stride is a constant in the shader.

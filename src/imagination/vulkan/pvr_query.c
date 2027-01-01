@@ -259,6 +259,9 @@ VkResult pvr_CreateQueryPool(VkDevice _device,
 
    *pQueryPool = pvr_query_pool_to_handle(pool);
 
+   if (pCreateInfo->flags & VK_QUERY_POOL_CREATE_RESET_BIT_KHR)
+      pvr_ResetQueryPool(_device, *pQueryPool, 0U, pool->query_count);
+
    return VK_SUCCESS;
 
 err_query_pool_cleanup:

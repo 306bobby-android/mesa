@@ -170,6 +170,8 @@ static void pvr_physical_device_get_supported_extensions(
       .KHR_maintenance5 = true,
       .KHR_maintenance6 = is_volcanic,
       .KHR_maintenance7 = true,
+      .KHR_maintenance8 = is_volcanic,
+      .KHR_maintenance9 = is_volcanic,
       .KHR_map_memory2 = true,
       .KHR_multiview = true,
       .KHR_pipeline_executable_properties = true,
@@ -453,6 +455,12 @@ static void pvr_physical_device_get_supported_features(
 
       /* VK_KHR_maintenance7 */
       .maintenance7 = true,
+
+      /* VK_KHR_maintenance8 */
+      .maintenance8 = is_volcanic,
+
+      /* VK_KHR_maintenance9 */
+      .maintenance9 = is_volcanic,
 
       /* Vulkan 1.1 / VK_KHR_shader_draw_parameters */
       .shaderDrawParameters = true,
@@ -1322,6 +1330,11 @@ static bool pvr_physical_device_get_properties(
       .maxDescriptorSetUpdateAfterBindTotalStorageBuffersDynamic = PVR_MAX_DESCRIPTOR_SET_STORAGE_DYNAMIC_BUFFERS,
       .maxDescriptorSetUpdateAfterBindTotalBuffersDynamic = PVR_MAX_DYNAMIC_BUFFERS,
 
+      /* VK_KHR_maintenance9 */
+      .image2DViewOf3DSparse = false,
+      .defaultVertexAttributeValue =
+         VK_DEFAULT_VERTEX_ATTRIBUTE_VALUE_ZERO_ZERO_ZERO_ONE_KHR,
+
       /* VK_EXT_graphics_pipeline_library */
       .graphicsPipelineLibraryFastLinking =
          dev_info->ident.arch == PVR_DEVICE_ARCH_VOLCANIC,
@@ -1709,6 +1722,11 @@ void pvr_GetPhysicalDeviceQueueFamilyProperties2(
             pvr_queue_global_family_properties->priorities[priority_index++] =
                VK_QUEUE_GLOBAL_PRIORITY_MEDIUM;
             pvr_queue_global_family_properties->priorityCount = priority_index;
+            break;
+         }
+         case VK_STRUCTURE_TYPE_QUEUE_FAMILY_OWNERSHIP_TRANSFER_PROPERTIES_KHR: {
+            VkQueueFamilyOwnershipTransferPropertiesKHR *props = (void *)ext;
+            props->optimalImageTransferToQueueFamilies = ~0U;
             break;
          }
          default:

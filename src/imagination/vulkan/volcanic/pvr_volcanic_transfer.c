@@ -1601,9 +1601,16 @@ static VkResult exec_image_copy(const VkImageCopy2 *r,
 {
    struct transfer_surface s, d;
    if (!image_surface(src, &r->srcSubresource, &s) ||
-       !image_surface(dst, &r->dstSubresource, &d) ||
-       s.copy_bytes != d.copy_bytes || s.samples != d.samples)
+       !image_surface(dst, &r->dstSubresource, &d) || s.samples != d.samples)
       return VK_ERROR_UNKNOWN;
+
+   /* Copies between D24S8 depth and a 32-bit color move only the low 24 bits. */
+   if (s.copy_bytes != d.copy_bytes) {
+      if (MIN2(s.copy_bytes, d.copy_bytes) != 3U ||
+          MAX2(s.copy_bytes, d.copy_bytes) != 4U)
+         return VK_ERROR_UNKNOWN;
+      s.copy_bytes = d.copy_bytes = 3U;
+   }
 
    /* The extent is expressed in source texels for size-compatible formats
     * with different block dimensions. A 2D array layer can be a 3D slice.

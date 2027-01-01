@@ -9517,6 +9517,10 @@ static void pvr_volcanic_queue_finish(struct pvr_queue *queue)
 VkResult pvr_volcanic_queues_create(struct pvr_device *device,
                                     const VkDeviceCreateInfo *pCreateInfo)
 {
+   device->queue_count = 0U;
+   if (pCreateInfo->queueCreateInfoCount == 0U)
+      return VK_SUCCESS;
+
    const VkDeviceQueueCreateInfo *queue_create =
       &pCreateInfo->pQueueCreateInfos[0];
    VkResult result;
@@ -9531,8 +9535,6 @@ VkResult pvr_volcanic_queues_create(struct pvr_device *device,
                              VK_SYSTEM_ALLOCATION_SCOPE_DEVICE);
    if (!device->queues)
       return vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
-
-   device->queue_count = 0U;
 
    for (uint32_t i = 0U; i < queue_create->queueCount; i++) {
       result = pvr_volcanic_queue_init(device,
