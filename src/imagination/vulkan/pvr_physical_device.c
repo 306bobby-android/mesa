@@ -759,6 +759,7 @@ static void pvr_physical_device_get_supported_features(
 
       /* VK_KHR_line_rasterization */
       .bresenhamLines = true,
+      .rectangularLines = is_volcanic,
 
       /* VK_EXT_attachment_feedback_loop_dynamic_state */
       .attachmentFeedbackLoopDynamicState = is_volcanic,
@@ -1083,7 +1084,7 @@ static bool pvr_physical_device_get_properties(
       .lineWidthRange[1] = PVR_LINE_WIDTH_MAX,
       .lineWidthGranularity = PVR_LINE_WIDTH_GRANULARITY,
 
-      .strictLines = false,
+      .strictLines = is_volcanic,
       .standardSampleLocations = true,
       .optimalBufferCopyOffsetAlignment = PVR_STORAGE_BUFFER_OFFSET_ALIGNMENT,
       .optimalBufferCopyRowPitchAlignment = PVR_STORAGE_BUFFER_OFFSET_ALIGNMENT,

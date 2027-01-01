@@ -13761,7 +13761,8 @@ static void pvr_volcanic_setup_render_pass_pbe_isp(
    sub_cmd->isp_xtp_pipe_enable = pvr_volcanic_pack_cr_isp_xtp_pipe_enable(
       active_regs > 4U ? VOLCANIC_CR_ISP_XTP_PIPE_WIDTH_8DW
                        : VOLCANIC_CR_ISP_XTP_PIPE_WIDTH_4DW,
-      pvr_volcanic_unorm_bias_unit(sub_cmd->ds_format) != 0.0f);
+      pvr_volcanic_unorm_bias_unit(sub_cmd->ds_format) != 0.0f,
+      !sub_cmd->bresenham_lines);
 
    uint32_t empty_pbe_w1 = 0U;
    pvr_csb_pack (&empty_pbe_w1, PBESTATE_STATE_WORD1, w1) {
@@ -21378,6 +21379,53 @@ match_depth_range(struct pvr_volcanic_cmd_buffer *cmd,
    return subs;
 }
 
+/* Whether lines are rectangles is set once per job too, and Bresenham lines
+ * need that off.
+ */
+static struct pvr_volcanic_sub_cmd *
+match_line_style(struct pvr_volcanic_cmd_buffer *cmd,
+                 struct pvr_volcanic_sub_cmd *subs)
+{
+   const struct pvr_volcanic_pipeline *pipe = cmd->draw.gfx_pipeline;
+   const struct vk_dynamic_graphics_state *dyn = &cmd->vk.dynamic_graphics_state;
+   if (!subs || !pipe)
+      return subs;
+
+   const VkPrimitiveTopology topology =
+      pipe->graphics.has_gs    ? pipe->graphics.gs_output_topology
+      : pipe->graphics.is_tess ? pipe->graphics.topology
+                               : draw_topology(cmd);
+   const VkPolygonMode polygon_mode =
+      pvr_volcanic_pipe_is_dyn(pipe, MESA_VK_DYNAMIC_RS_POLYGON_MODE) &&
+            BITSET_TEST(dyn->set, MESA_VK_DYNAMIC_RS_POLYGON_MODE)
+         ? dyn->rs.polygon_mode
+         : pipe->graphics.polygon_mode;
+   const enum VOLCANIC_TA_OBJTYPE objtype =
+      pvr_volcanic_ta_objtype(topology, polygon_mode);
+   if (objtype != VOLCANIC_TA_OBJTYPE_LINE &&
+       objtype != VOLCANIC_TA_OBJTYPE_LINE_FILLED_TRIANGLE)
+      return subs;
+
+   const bool bresenham = pipe->graphics.bresenham_lines;
+   if (subs->has_lines && subs->bresenham_lines != bresenham) {
+      pvr_volcanic_split_render(cmd);
+      subs = match_depth_range(cmd, ensure_graphics_sub_cmd(cmd));
+   }
+   for (struct pvr_volcanic_sub_cmd *sub = subs; sub; sub = sub->next_view) {
+      if (sub->bresenham_lines != bresenham) {
+         uint32_t rectangular = 0U;
+         pvr_csb_pack (&rectangular, CR_ISP_XTP_PIPE_ENABLE, reg) {
+            reg.line_style = true;
+            reg.line_style_pix = true;
+         }
+         sub->isp_xtp_pipe_enable ^= rectangular;
+      }
+      sub->has_lines = true;
+      sub->bresenham_lines = bresenham;
+   }
+   return subs;
+}
+
 /* Like ensure_graphics_sub_cmd(), for the next draw. When the kick profiler
  * splits this render, a draw with another fragment shader gets a new job.
  */
@@ -21385,7 +21433,7 @@ static struct pvr_volcanic_sub_cmd *
 ensure_draw_sub_cmd(struct pvr_volcanic_cmd_buffer *cmd)
 {
    struct pvr_volcanic_sub_cmd *sub =
-      match_depth_range(cmd, ensure_graphics_sub_cmd(cmd));
+      match_line_style(cmd, match_depth_range(cmd, ensure_graphics_sub_cmd(cmd)));
    struct pvr_device *device = cmd->device;
    if (sub)
       set_attachmentless_samples(cmd, sub);
@@ -21405,7 +21453,8 @@ ensure_draw_sub_cmd(struct pvr_volcanic_cmd_buffer *cmd)
    } else if (sub->prof_part && hash != sub->prof_part_hash &&
               !cmd->draw.occlusion_pool && !cmd->xfb.active) {
       pvr_volcanic_split_render(cmd);
-      sub = match_depth_range(cmd, ensure_graphics_sub_cmd(cmd));
+      sub = match_line_style(
+         cmd, match_depth_range(cmd, ensure_graphics_sub_cmd(cmd)));
       if (!sub)
          return NULL;
    }

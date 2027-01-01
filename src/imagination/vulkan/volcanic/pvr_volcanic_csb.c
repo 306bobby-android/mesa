@@ -2588,13 +2588,16 @@ uint32_t pvr_volcanic_pack_pixel_output_ctrl(const struct pvr_device_info *dev_i
 }
 
 uint32_t pvr_volcanic_pack_cr_isp_xtp_pipe_enable(uint32_t pipe_width_mode,
-                                                  bool dbias_is_int)
+                                                  bool dbias_is_int,
+                                                  bool rectangular_lines)
 {
    uint32_t word = 0U;
 
    pvr_csb_pack (&word, CR_ISP_XTP_PIPE_ENABLE, reg) {
       reg.pipe_width_mode = pipe_width_mode;
       reg.dbias_is_int = dbias_is_int;
+      reg.line_style = rectangular_lines;
+      reg.line_style_pix = rectangular_lines;
    }
 
    return word;

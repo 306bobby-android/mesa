@@ -1539,6 +1539,9 @@ struct pvr_volcanic_sub_cmd {
    /* Depth clip range of all draws in this job, valid once there is one. */
    bool has_depth_range;
    bool depth_minus_one_to_one;
+   /* Line style of all draws in this job, valid once there are lines. */
+   bool has_lines;
+   bool bresenham_lines;
    struct util_dynarray query_ops;
    struct util_dynarray pre_timestamp_ops;
    struct util_dynarray post_timestamp_ops;

@@ -1620,10 +1620,14 @@ int main(void)
           isp_ctl_u.upass_and_mode_ctl == 0x7540U);
 
    uint32_t xtp = pvr_volcanic_pack_cr_isp_xtp_pipe_enable(
-      VOLCANIC_CR_ISP_XTP_PIPE_WIDTH_8DW, false);
+      VOLCANIC_CR_ISP_XTP_PIPE_WIDTH_8DW, false, false);
    test_check(pvr_volcanic_pack_cr_isp_xtp_pipe_enable(
-                 VOLCANIC_CR_ISP_XTP_PIPE_WIDTH_8DW, true) == (xtp | BITFIELD_BIT(11)),
+                 VOLCANIC_CR_ISP_XTP_PIPE_WIDTH_8DW, true, false) == (xtp | BITFIELD_BIT(11)),
               "integer depth bias preserves pipe width");
+   test_check(pvr_volcanic_pack_cr_isp_xtp_pipe_enable(
+                 VOLCANIC_CR_ISP_XTP_PIPE_WIDTH_8DW, false, true) ==
+                 (xtp | BITFIELD_RANGE(12, 2)),
+              "rectangular lines preserve pipe width");
    struct VOLCANIC_CR_ISP_XTP_PIPE_ENABLE xtp_u =
       pvr_csb_unpack(&xtp, CR_ISP_XTP_PIPE_ENABLE);
    assert(xtp_u.pipe_width_mode == VOLCANIC_CR_ISP_XTP_PIPE_WIDTH_8DW);

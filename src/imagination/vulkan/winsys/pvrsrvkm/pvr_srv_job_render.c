@@ -1525,9 +1525,10 @@ static struct pvr_volcanic_cmd_3d_common pvr_volcanic_compute_cmd_3d_common(
       .msaa_mode = parsed->isp_aa
                       ? (parsed->isp_aa & 0x3U)
                       : MIN2(util_logbase2(MAX2(meta->samples, 1U)), 3U),
-      /* Keep bit 0 clear. Only 8DW width and integer bias vary. */
+      /* Keep bit 0 clear. Only 8DW width, integer bias and line style vary. */
       .isp_xtp_pipe_enable = PVR_VOLCANIC_3D_ISP_CTL_BASE_MASK |
-         (parsed->isp_xtp_pipe_enable & (BITFIELD_BIT(1) | BITFIELD_BIT(11))),
+         (parsed->isp_xtp_pipe_enable & (BITFIELD_BIT(1) | BITFIELD_BIT(11) |
+                                         BITFIELD_RANGE(12, 2))),
       .isp_ctl = parsed->isp_ctl,
       .flags = pvr_volcanic_frag_flags(state),
    };
