@@ -403,6 +403,11 @@ VkResult pvr_AllocateMemory(VkDevice _device,
           * allocations that won't be suballocated to multiple resources.
           */
          break;
+      case VK_STRUCTURE_TYPE_MEMORY_OPAQUE_CAPTURE_ADDRESS_ALLOCATE_INFO: {
+         const VkMemoryOpaqueCaptureAddressAllocateInfo *info = ext;
+         mem->opaque_address = info->opaqueCaptureAddress;
+         break;
+      }
       case VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO:
          /* We're not yet using any of the flags provided. */
          break;
@@ -486,6 +491,10 @@ VkResult pvr_AllocateMemory(VkDevice _device,
       }
       mem->heap_charge = is_protected ? 0U : aligned_alloc_size;
    }
+
+   /* Memory has no address. Each buffer replays its own. */
+   if (!mem->opaque_address)
+      mem->opaque_address = (uintptr_t)mem;
 
    *pMem = pvr_device_memory_to_handle(mem);
 
@@ -854,6 +863,12 @@ struct pvr_winsys_heap *pvr_buffer_heap(struct pvr_device *device,
        device->heaps.texture_state_heap)
       return device->heaps.texture_state_heap;
 
+   /* Nothing else gets addresses from this heap, so they stay free. */
+   if ((buffer->vk.create_flags &
+        VK_BUFFER_CREATE_DEVICE_ADDRESS_CAPTURE_REPLAY_BIT) &&
+       device->heaps.capture_replay_heap)
+      return device->heaps.capture_replay_heap;
+
    return device->heaps.general_heap;
 }
 
@@ -873,14 +888,23 @@ VkResult pvr_BindBufferMemory2(VkDevice _device,
       const VkBindMemoryStatus *status =
          vk_find_struct_const(pBindInfos[i].pNext, BIND_MEMORY_STATUS);
 
-      VkResult result = pvr_bind_memory(device,
-                                        pvr_buffer_heap(device, buffer),
-                                        mem,
-                                        pBindInfos[i].memoryOffset,
-                                        buffer->vk.size,
-                                        buffer->alignment,
-                                        &buffer->vma,
-                                        &buffer->dev_addr);
+      VkResult result;
+      if (buffer->vma) {
+         result = device->ws->ops->vma_map(buffer->vma,
+                                           mem->bo,
+                                           pBindInfos[i].memoryOffset,
+                                           buffer->vk.size,
+                                           &buffer->dev_addr);
+      } else {
+         result = pvr_bind_memory(device,
+                                  pvr_buffer_heap(device, buffer),
+                                  mem,
+                                  pBindInfos[i].memoryOffset,
+                                  buffer->vk.size,
+                                  buffer->alignment,
+                                  &buffer->vma,
+                                  &buffer->dev_addr);
+      }
       if (status && status->pResult)
          *status->pResult = result;
 
@@ -1062,12 +1086,43 @@ VkResult pvr_CreateBuffer(VkDevice _device,
    assert(buffer->vk.usage != 0);
    buffer->alignment = alignment;
 
+   const VkBufferOpaqueCaptureAddressCreateInfo *opaque_info =
+      vk_find_struct_const(pCreateInfo->pNext,
+                           BUFFER_OPAQUE_CAPTURE_ADDRESS_CREATE_INFO);
+   const VkBufferDeviceAddressCreateInfoEXT *address_info =
+      vk_find_struct_const(pCreateInfo->pNext,
+                           BUFFER_DEVICE_ADDRESS_CREATE_INFO_EXT);
+   if (device->ws->ops->heap_alloc_addr) {
+      if (opaque_info && opaque_info->opaqueCaptureAddress)
+         buffer->replay_addr = PVR_DEV_ADDR(opaque_info->opaqueCaptureAddress);
+      else if (address_info)
+         buffer->replay_addr = PVR_DEV_ADDR(address_info->deviceAddress);
+   }
+
+   VkResult result = VK_SUCCESS;
    if (buffer->vk.create_flags & VK_BUFFER_CREATE_SPARSE_BINDING_BIT) {
-      VkResult result = pvr_sparse_buffer_init(device, buffer);
-      if (result != VK_SUCCESS) {
-         vk_buffer_destroy(&device->vk, pAllocator, &buffer->vk);
-         return result;
-      }
+      result = pvr_sparse_buffer_init(device, buffer);
+   } else if (buffer->vk.create_flags &
+              VK_BUFFER_CREATE_DEVICE_ADDRESS_CAPTURE_REPLAY_BIT) {
+      /* The address can be queried before memory is bound. */
+      struct pvr_winsys_heap *heap = pvr_buffer_heap(device, buffer);
+      const struct pvr_winsys_ops *ops = device->ws->ops;
+
+      result = buffer->replay_addr.addr
+                  ? ops->heap_alloc_addr(heap,
+                                         buffer->replay_addr,
+                                         buffer->vk.size,
+                                         &buffer->vma)
+                  : ops->heap_alloc(heap,
+                                    buffer->vk.size,
+                                    buffer->alignment,
+                                    &buffer->vma);
+      if (result == VK_SUCCESS)
+         buffer->dev_addr = buffer->vma->dev_addr;
+   }
+   if (result != VK_SUCCESS) {
+      vk_buffer_destroy(&device->vk, pAllocator, &buffer->vk);
+      return result;
    }
 
    *pBuffer = pvr_buffer_to_handle(buffer);
@@ -1086,16 +1141,20 @@ pvr_GetBufferDeviceAddress(UNUSED VkDevice device,
 
 uint64_t
 pvr_GetBufferOpaqueCaptureAddress(UNUSED VkDevice device,
-                                  UNUSED const VkBufferDeviceAddressInfo *pInfo)
+                                  const VkBufferDeviceAddressInfo *pInfo)
 {
-   return 0;
+   VK_FROM_HANDLE(pvr_buffer, buffer, pInfo->buffer);
+
+   return buffer->dev_addr.addr;
 }
 
 uint64_t pvr_GetDeviceMemoryOpaqueCaptureAddress(
    UNUSED VkDevice device,
-   UNUSED const VkDeviceMemoryOpaqueCaptureAddressInfo *pInfo)
+   const VkDeviceMemoryOpaqueCaptureAddressInfo *pInfo)
 {
-   return 0;
+   VK_FROM_HANDLE(pvr_device_memory, mem, pInfo->memory);
+
+   return mem->opaque_address;
 }
 
 void pvr_DestroyBuffer(VkDevice _device,
@@ -1108,7 +1167,9 @@ void pvr_DestroyBuffer(VkDevice _device,
    if (!buffer)
       return;
 
-   if (buffer->vma) {
+   if (buffer->vma && !buffer->vma->bo) {
+      device->ws->ops->heap_free(buffer->vma);
+   } else if (buffer->vma) {
       vk_address_binding_report(device->vk.physical->instance, &buffer->vk.base,
                                 buffer->dev_addr.addr, buffer->vk.size,
                                 VK_DEVICE_ADDRESS_BINDING_TYPE_UNBIND_EXT);

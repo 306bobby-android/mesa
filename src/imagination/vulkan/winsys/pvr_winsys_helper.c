@@ -162,6 +162,37 @@ VkResult pvr_winsys_helper_heap_alloc(struct pvr_winsys_heap *const heap,
    return VK_SUCCESS;
 }
 
+VkResult pvr_winsys_helper_heap_alloc_addr(struct pvr_winsys_heap *const heap,
+                                           pvr_dev_addr_t dev_addr,
+                                           uint64_t size,
+                                           struct pvr_winsys_vma *const vma_out)
+{
+   size = align64(size, heap->page_size);
+
+   if (!size || dev_addr.addr & (heap->page_size - 1U) ||
+       dev_addr.addr < heap->base_addr.addr || size > heap->size ||
+       dev_addr.addr - heap->base_addr.addr > heap->size - size)
+      return vk_error(NULL, VK_ERROR_INVALID_OPAQUE_CAPTURE_ADDRESS);
+
+   pthread_mutex_lock(&heap->lock);
+   const bool free =
+      util_vma_heap_alloc_addr(&heap->vma_heap, dev_addr.addr, size);
+   pthread_mutex_unlock(&heap->lock);
+
+   if (!free)
+      return vk_error(NULL, VK_ERROR_INVALID_OPAQUE_CAPTURE_ADDRESS);
+
+   p_atomic_inc(&heap->ref_count);
+
+   *vma_out = (struct pvr_winsys_vma){
+      .heap = heap,
+      .dev_addr = dev_addr,
+      .size = size,
+   };
+
+   return VK_SUCCESS;
+}
+
 void pvr_winsys_helper_heap_free(struct pvr_winsys_vma *const vma)
 {
    struct pvr_winsys_heap *const heap = vma->heap;

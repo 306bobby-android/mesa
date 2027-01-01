@@ -238,16 +238,20 @@ void pvr_GetDeviceImageSparseMemoryRequirements(
 
 static VkResult pvr_sparse_reserve(struct pvr_device *device,
                                    struct pvr_winsys_heap *heap,
+                                   pvr_dev_addr_t replay_addr,
                                    uint64_t size,
                                    struct pvr_winsys_vma **vma_out)
 {
    const struct pvr_winsys_ops *ops = device->ws->ops;
    struct pvr_winsys_vma *vma;
 
-   VkResult result = ops->heap_alloc(heap,
-                                     align64(size, PVR_SPARSE_BLOCK_SIZE),
-                                     PVR_SPARSE_BLOCK_SIZE,
-                                     &vma);
+   VkResult result;
+
+   size = align64(size, PVR_SPARSE_BLOCK_SIZE);
+   if (replay_addr.addr)
+      result = ops->heap_alloc_addr(heap, replay_addr, size, &vma);
+   else
+      result = ops->heap_alloc(heap, size, PVR_SPARSE_BLOCK_SIZE, &vma);
    if (result != VK_SUCCESS)
       return result;
 
@@ -268,6 +272,7 @@ VkResult pvr_sparse_buffer_init(struct pvr_device *device,
    VkResult result =
       pvr_sparse_reserve(device,
                          pvr_buffer_heap(device, buffer),
+                         buffer->replay_addr,
                          align64(buffer->vk.size, PVR_SPARSE_BLOCK_SIZE) +
                             PVR_SPARSE_BLOCK_SIZE,
                          &buffer->vma);
@@ -284,6 +289,7 @@ VkResult pvr_sparse_image_init(struct pvr_device *device,
 {
    VkResult result = pvr_sparse_reserve(device,
                                         device->heaps.general_heap,
+                                        PVR_DEV_ADDR(0U),
                                         image->total_size,
                                         &image->vma);
    if (result != VK_SUCCESS)

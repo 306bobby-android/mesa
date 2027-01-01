@@ -67,6 +67,7 @@ static inline uint64_t pvr_srv_heap_um_carveout_size(uint64_t carveout_size)
 #define PVR_SRV_PM_ONLY_HEAP_IDENT "PM Only"
 #define PVR_SRV_FBCDC_HEAP_IDENT "FBCDC"
 #define PVR_SRV_FBCDC_LARGE_HEAP_IDENT "Large FBCDC"
+#define PVR_SRV_CAPTURE_REPLAY_HEAP_IDENT "Vulkan Capture Replay"
 
 #define FWIF_PDS_HEAP_TOTAL_BYTES 4096
 #define FWIF_PDS_HEAP_VDM_SYNC_OFFSET_BYTES 0
@@ -164,6 +165,9 @@ struct pvr_srv_winsys {
    struct pvr_srv_winsys_heap pmmeta_protect_heap;
    bool pm_only_heap_present;
    struct pvr_srv_winsys_heap pm_only_heap;
+   bool capture_replay_heap_present;
+   struct pvr_srv_winsys_heap capture_replay_heap;
+
    bool fbcdc_heap_present;
    struct pvr_srv_winsys_heap fbcdc_heap;
    bool fbcdc_large_heap_present;

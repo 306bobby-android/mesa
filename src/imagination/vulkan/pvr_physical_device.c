@@ -1755,6 +1755,8 @@ VkResult pvr_physical_device_init(struct pvr_physical_device *pdevice,
                                               &supported_features);
    supported_features.protectedMemory = ws->features.protected_memory;
    supported_features.pipelineProtectedAccess = ws->features.protected_memory;
+   supported_features.bufferDeviceAddressCaptureReplay =
+      ws->features.capture_replay;
    if (ws->features.sparse_binding) {
       supported_features.sparseBinding = true;
       supported_features.sparseResidencyBuffer = true;

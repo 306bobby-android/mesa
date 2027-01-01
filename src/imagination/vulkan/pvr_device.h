@@ -548,6 +548,7 @@ struct pvr_device_memory {
    bool host_mapped;
    struct pvr_winsys_bo *bo;
    uint64_t heap_charge; /* Zero for imported memory. */
+   uint64_t opaque_address;
    struct pvr_volcanic_deferred_mem_bo *deferred_node;
 #ifdef VK_USE_PLATFORM_ANDROID_KHR
    bool has_ahb_layout;

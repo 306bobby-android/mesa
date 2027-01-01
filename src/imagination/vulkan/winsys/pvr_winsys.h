@@ -67,6 +67,7 @@ struct pvr_winsys_heaps {
    struct pvr_winsys_heap *texture_state_heap;
    struct pvr_winsys_heap *fbcdc_heap;
    struct pvr_winsys_heap *fbcdc_large_heap;
+   struct pvr_winsys_heap *capture_replay_heap;
 };
 
 struct pvr_winsys_static_data_offsets {
@@ -510,6 +511,11 @@ struct pvr_winsys_ops {
                           uint64_t size,
                           uint64_t alignment,
                           struct pvr_winsys_vma **vma_out);
+   /* At a given address. May be NULL. */
+   VkResult (*heap_alloc_addr)(struct pvr_winsys_heap *heap,
+                               pvr_dev_addr_t dev_addr,
+                               uint64_t size,
+                               struct pvr_winsys_vma **vma_out);
    void (*heap_free)(struct pvr_winsys_vma *vma);
 
    VkResult (*vma_map)(struct pvr_winsys_vma *vma,
@@ -613,6 +619,7 @@ struct pvr_winsys {
       bool protected_memory : 1;
       bool compute_task_limit : 1;
       bool sparse_binding : 1;
+      bool capture_replay : 1;
    } features;
 
    bool is_volcanic;

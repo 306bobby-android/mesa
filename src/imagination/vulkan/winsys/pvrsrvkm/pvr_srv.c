@@ -297,6 +297,7 @@ static VkResult pvr_srv_memctx_init(struct pvr_srv_winsys *srv_ws)
    int texture_state_heap_idx = -1;
    int pds_indirect_heap_idx = -1;
    int transfer_3d_heap_idx = -1;
+   int capture_replay_heap_idx = -1;
    int fbcdc_large_heap_idx = -1;
    int vis_test_heap_idx = -1;
    int general_heap_idx = -1;
@@ -405,6 +406,10 @@ static VkResult pvr_srv_memctx_init(struct pvr_srv_winsys *srv_ws)
       } else if (pvr_srv_heap_needs_init(fbcdc_large_heap_idx, heap_name,
                                          PVR_SRV_FBCDC_LARGE_HEAP_IDENT)) {
          fbcdc_large_heap_idx = i;
+
+      } else if (pvr_srv_heap_needs_init(capture_replay_heap_idx, heap_name,
+                                         PVR_SRV_CAPTURE_REPLAY_HEAP_IDENT)) {
+         capture_replay_heap_idx = i;
       }
    }
 
@@ -564,6 +569,19 @@ static VkResult pvr_srv_memctx_init(struct pvr_srv_winsys *srv_ws)
       srv_ws->fbcdc_large_heap_present = false;
    }
 
+   if (srv_ws->base.is_volcanic && capture_replay_heap_idx != -1) {
+      result = pvr_srv_heap_init(srv_ws,
+                                 &srv_ws->capture_replay_heap,
+                                 capture_replay_heap_idx,
+                                 &no_static_data_offsets);
+      if (result != VK_SUCCESS)
+         goto err_pvr_srv_heap_finish_fbcdc_large;
+
+      srv_ws->capture_replay_heap_present = true;
+   } else {
+      srv_ws->capture_replay_heap_present = false;
+   }
+
    result =
       pvr_winsys_helper_allocate_static_memory(&srv_ws->base,
                                                pvr_srv_heap_alloc_carveout,
@@ -574,7 +592,7 @@ static VkResult pvr_srv_memctx_init(struct pvr_srv_winsys *srv_ws)
                                                &srv_ws->pds_vma,
                                                &srv_ws->usc_vma);
    if (result != VK_SUCCESS)
-      goto err_pvr_srv_heap_finish_fbcdc_large;
+      goto err_pvr_srv_heap_finish_capture_replay;
 
    result = pvr_winsys_helper_fill_static_memory(&srv_ws->base,
                                                  srv_ws->general_vma,
@@ -589,6 +607,10 @@ err_pvr_srv_free_static_memory:
    pvr_winsys_helper_free_static_memory(srv_ws->general_vma,
                                         srv_ws->pds_vma,
                                         srv_ws->usc_vma);
+
+err_pvr_srv_heap_finish_capture_replay:
+   if (srv_ws->capture_replay_heap_present)
+      pvr_srv_heap_finish(srv_ws, &srv_ws->capture_replay_heap);
 
 err_pvr_srv_heap_finish_fbcdc_large:
    if (srv_ws->fbcdc_large_heap_present)
@@ -651,6 +673,14 @@ static void pvr_srv_memctx_finish(struct pvr_srv_winsys *srv_ws)
    pvr_winsys_helper_free_static_memory(srv_ws->general_vma,
                                         srv_ws->pds_vma,
                                         srv_ws->usc_vma);
+
+   if (srv_ws->capture_replay_heap_present) {
+      if (!pvr_srv_heap_finish(srv_ws, &srv_ws->capture_replay_heap)) {
+         vk_errorf(NULL,
+                   VK_ERROR_UNKNOWN,
+                   "Capture replay heap in use, can not deinit");
+      }
+   }
 
    if (srv_ws->fbcdc_large_heap_present) {
       if (!pvr_srv_heap_finish(srv_ws, &srv_ws->fbcdc_large_heap)) {
@@ -782,6 +812,8 @@ pvr_srv_memctx_finish_unquiesced_host(struct pvr_srv_winsys *srv_ws)
       pvr_srv_heap_finish_host(&srv_ws->fbcdc_heap);
    if (srv_ws->fbcdc_large_heap_present)
       pvr_srv_heap_finish_host(&srv_ws->fbcdc_large_heap);
+   if (srv_ws->capture_replay_heap_present)
+      pvr_srv_heap_finish_host(&srv_ws->capture_replay_heap);
    if (srv_ws->pmmeta_protect_heap_present)
       pvr_srv_heap_finish_host(&srv_ws->pmmeta_protect_heap);
    if (srv_ws->texture_state_heap_present)
@@ -1041,6 +1073,10 @@ static void pvr_srv_winsys_get_heaps_info(struct pvr_winsys *ws,
       heaps->fbcdc_large_heap = &srv_ws->fbcdc_large_heap.base;
    else
       heaps->fbcdc_large_heap = NULL;
+
+   heaps->capture_replay_heap = srv_ws->capture_replay_heap_present
+                                   ? &srv_ws->capture_replay_heap.base
+                                   : NULL;
 }
 
 static VkResult pvr_srv_winsys_fbsc_invalidate(struct pvr_winsys *ws,
@@ -1098,6 +1134,7 @@ PER_ARCH_FUNCS(volcanic);
       .buffer_map = pvr_srv_winsys_buffer_map,                                \
       .buffer_unmap = pvr_srv_winsys_buffer_unmap,                            \
       .heap_alloc = pvr_srv_winsys_heap_alloc,                                \
+      .heap_alloc_addr = pvr_srv_winsys_heap_alloc_addr,                      \
       .heap_free = pvr_srv_winsys_heap_free,                                  \
       .vma_map = pvr_srv_winsys_vma_map,                                      \
       .vma_unmap = pvr_srv_winsys_vma_unmap,                                  \
@@ -1248,6 +1285,8 @@ VkResult pvr_srv_winsys_create(const int render_fd,
    result = pvr_srv_memctx_init(srv_ws);
    if (result != VK_SUCCESS)
       goto err_close_protected_heap;
+
+   srv_ws->base.features.capture_replay = srv_ws->capture_replay_heap_present;
 
    if (srv_ws->abi->has_sync_prim_bridge) {
       result = pvr_srv_sync_prim_block_init(srv_ws);

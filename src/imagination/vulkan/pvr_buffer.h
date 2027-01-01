@@ -33,6 +33,8 @@ struct pvr_buffer {
    struct pvr_winsys_vma *vma;
    /* Device address the buffer is mapped to in device virtual address space */
    pvr_dev_addr_t dev_addr;
+   /* Address to use, or zero. */
+   pvr_dev_addr_t replay_addr;
 };
 
 struct pvr_buffer_view {

@@ -180,6 +180,10 @@ VkResult pvr_srv_heap_alloc_carveout(struct pvr_winsys_heap *heap,
                                      uint64_t size,
                                      uint64_t alignment,
                                      struct pvr_winsys_vma **vma_out);
+VkResult pvr_srv_winsys_heap_alloc_addr(struct pvr_winsys_heap *heap,
+                                        pvr_dev_addr_t dev_addr,
+                                        uint64_t size,
+                                        struct pvr_winsys_vma **const vma_out);
 VkResult pvr_srv_winsys_heap_alloc(struct pvr_winsys_heap *heap,
                                    uint64_t size,
                                    uint64_t alignment,

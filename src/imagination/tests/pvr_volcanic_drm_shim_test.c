@@ -11275,12 +11275,12 @@ static int run_shim_test_cache(enum fence_mode mode,
    const VkDeviceAddress bda_khr = p_vkGetBufferDeviceAddressKHR(device, &bda_info);
    assert(bda_core != 0 && bda_core == bda_khr);
    assert((bda_core & 0xff) == 0);
-   assert(p_vkGetBufferOpaqueCaptureAddress(device, &bda_info) == 0);
+   assert(p_vkGetBufferOpaqueCaptureAddress(device, &bda_info) == bda_core);
    const VkDeviceMemoryOpaqueCaptureAddressInfo mem_bda_info = {
       .sType = VK_STRUCTURE_TYPE_DEVICE_MEMORY_OPAQUE_CAPTURE_ADDRESS_INFO,
       .memory = buf_mem,
    };
-   assert(p_vkGetDeviceMemoryOpaqueCaptureAddress(device, &mem_bda_info) == 0);
+   assert(p_vkGetDeviceMemoryOpaqueCaptureAddress(device, &mem_bda_info) != 0);
 
    const VkFormat atlas_format = mode == TIER1 ? VK_FORMAT_R8_UNORM : VK_FORMAT_R8G8B8A8_UNORM;
    const unsigned pixel_bytes = atlas_format == VK_FORMAT_R8_UNORM ? 1 : 4;

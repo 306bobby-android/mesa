@@ -712,10 +712,11 @@ err_out:
    return result;
 }
 
-VkResult pvr_srv_winsys_heap_alloc(struct pvr_winsys_heap *heap,
-                                   uint64_t size,
-                                   uint64_t alignment,
-                                   struct pvr_winsys_vma **const vma_out)
+static VkResult pvr_srv_heap_reserve(struct pvr_winsys_heap *heap,
+                                     pvr_dev_addr_t dev_addr,
+                                     uint64_t size,
+                                     uint64_t alignment,
+                                     struct pvr_winsys_vma **const vma_out)
 {
    struct pvr_srv_winsys_heap *const srv_heap = to_pvr_srv_winsys_heap(heap);
    struct pvr_srv_winsys *const srv_ws = to_pvr_srv_winsys(heap->ws);
@@ -734,7 +735,15 @@ VkResult pvr_srv_winsys_heap_alloc(struct pvr_winsys_heap *heap,
    if (srv_ws->abi->is_ddk25_plus && size >= (1ULL << 20))
       alignment = MAX2(alignment, 1ULL << 21);
 
-   result = pvr_winsys_helper_heap_alloc(heap, size, alignment, &srv_vma->base);
+   if (dev_addr.addr) {
+      result = pvr_winsys_helper_heap_alloc_addr(heap,
+                                                 dev_addr,
+                                                 size,
+                                                 &srv_vma->base);
+   } else {
+      result =
+         pvr_winsys_helper_heap_alloc(heap, size, alignment, &srv_vma->base);
+   }
    if (result != VK_SUCCESS)
       goto err_pvr_srv_free_vma;
 
@@ -760,6 +769,26 @@ err_pvr_srv_free_vma:
 
 err_out:
    return result;
+}
+
+VkResult pvr_srv_winsys_heap_alloc(struct pvr_winsys_heap *heap,
+                                   uint64_t size,
+                                   uint64_t alignment,
+                                   struct pvr_winsys_vma **const vma_out)
+{
+   return pvr_srv_heap_reserve(heap,
+                               PVR_DEV_ADDR(0U),
+                               size,
+                               alignment,
+                               vma_out);
+}
+
+VkResult pvr_srv_winsys_heap_alloc_addr(struct pvr_winsys_heap *heap,
+                                        pvr_dev_addr_t dev_addr,
+                                        uint64_t size,
+                                        struct pvr_winsys_vma **const vma_out)
+{
+   return pvr_srv_heap_reserve(heap, dev_addr, size, 1U, vma_out);
 }
 
 void pvr_srv_winsys_heap_free(struct pvr_winsys_vma *vma)

@@ -58,6 +58,10 @@ VkResult pvr_winsys_helper_display_buffer_destroy(struct pvr_winsys *ws,
 
 bool pvr_winsys_helper_winsys_heap_finish(struct pvr_winsys_heap *const heap);
 
+VkResult pvr_winsys_helper_heap_alloc_addr(struct pvr_winsys_heap *const heap,
+                                           pvr_dev_addr_t dev_addr,
+                                           uint64_t size,
+                                           struct pvr_winsys_vma *const vma_out);
 VkResult pvr_winsys_helper_heap_alloc(struct pvr_winsys_heap *const heap,
                                       uint64_t size,
                                       uint64_t alignment,

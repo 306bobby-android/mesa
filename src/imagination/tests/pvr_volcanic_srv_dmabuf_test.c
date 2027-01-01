@@ -189,6 +189,17 @@ VkResult pvr_winsys_helper_heap_alloc(struct pvr_winsys_heap *const heap UNUSED,
    return VK_SUCCESS;
 }
 
+VkResult pvr_winsys_helper_heap_alloc_addr(struct pvr_winsys_heap *const heap,
+                                           pvr_dev_addr_t dev_addr,
+                                           uint64_t size,
+                                           struct pvr_winsys_vma *const vma)
+{
+   vma->dev_addr = dev_addr;
+   vma->heap = heap;
+   vma->size = size;
+   return VK_SUCCESS;
+}
+
 void pvr_winsys_helper_heap_free(struct pvr_winsys_vma *const vma UNUSED)
 {
 }
