@@ -3370,6 +3370,8 @@ bool pvr_volcanic_try_gpu_blit_2d(struct pvr_volcanic_cmd_buffer *cmd_buffer,
    const struct pvr_volcanic_draw_state saved_draw = cmd_buffer->draw;
    const struct vk_dynamic_graphics_state saved_dyn =
       cmd_buffer->vk.dynamic_graphics_state;
+   /* Resolves run between subpasses, which still need theirs. */
+   const VkRect2D saved_area = cmd_buffer->render_area;
    cmd_buffer->draw.occlusion_pool = NULL;
 
    VkDevice dev_h = pvr_device_to_handle(device);
@@ -3519,6 +3521,7 @@ destroy_views:
       PVR_PER_ARCH(DestroyImageView)(dev_h, dst_iv, NULL);
    }
 
+   cmd_buffer->render_area = saved_area;
    cmd_buffer->draw = saved_draw;
    cmd_buffer->vk.dynamic_graphics_state = saved_dyn;
    return true;
