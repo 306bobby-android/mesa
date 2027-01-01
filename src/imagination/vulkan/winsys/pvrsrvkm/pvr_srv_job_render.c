@@ -1202,6 +1202,7 @@ struct pvr_volcanic_parsed_frag {
    uint64_t isp_oclqry_base;
    uint64_t isp_zlsctl;
    uint64_t zls_words[3];
+   uint64_t shading_rate_words[3];
    uint64_t isp_zload_store_base;
    uint64_t isp_stencil_load_store_base;
    uint64_t fb_cdc_zls;
@@ -1370,9 +1371,14 @@ static bool pvr_volcanic_parse_kmd_frag_stream(
       return false;
 
    if (stream_len > main_len) {
-      if (stream_len - main_len != sizeof(out->zls_words))
+      const uint32_t zls_len = sizeof(out->zls_words);
+      const uint32_t rate_len = sizeof(out->shading_rate_words);
+      const uint32_t len = stream_len - main_len;
+      if (len != zls_len && len != zls_len + rate_len)
          return false;
-      memcpy(out->zls_words, stream + main_len, sizeof(out->zls_words));
+      memcpy(out->zls_words, stream + main_len, zls_len);
+      if (len > zls_len)
+         memcpy(out->shading_rate_words, stream + main_len + zls_len, rate_len);
    }
 
    return true;
@@ -1415,6 +1421,7 @@ struct pvr_volcanic_frag_view {
    uint64_t isp_oclqry_base;
    uint64_t isp_zlsctl;
    const uint64_t *zls_words;
+   const uint64_t *shading_rate_words;
    uint64_t isp_zload_store_base;
    uint64_t isp_stencil_load_store_base;
    const uint64_t (*pbe_word)[3];
@@ -1444,6 +1451,7 @@ static struct pvr_volcanic_frag_view pvr_volcanic_frag_view_from_parsed(
       .isp_oclqry_base = parsed->isp_oclqry_base,
       .isp_zlsctl = parsed->isp_zlsctl,
       .zls_words = parsed->zls_words,
+      .shading_rate_words = parsed->shading_rate_words,
       .isp_zload_store_base = parsed->isp_zload_store_base,
       .isp_stencil_load_store_base = parsed->isp_stencil_load_store_base,
       .pbe_word = parsed->pbe_word,
@@ -1477,6 +1485,7 @@ static struct pvr_volcanic_frag_view pvr_volcanic_frag_view_from_info(
       .isp_oclqry_base = info->isp_oclqry_base.addr & UINT64_C(0xfffffffff0),
       .isp_zlsctl = info->isp_zlsctl,
       .zls_words = info->zls_words,
+      .shading_rate_words = info->shading_rate_words,
       .isp_zload_store_base =
          info->isp_zload_store_base.addr & UINT64_C(0xfffffffffff0),
       .isp_stencil_load_store_base =
@@ -1648,6 +1657,7 @@ static void pvr_volcanic_fill_cmd_3d_71(
    dst->tpu_yuv_csc = c.tpu_yuv_csc;
    memcpy(dst->pds_bgnd, parsed->pds_bgnd, sizeof(dst->pds_bgnd));
    memcpy(dst->pds_pr_bgnd, parsed->pds_pr_bgnd, sizeof(dst->pds_pr_bgnd));
+   memcpy(dst->shading_rate, parsed->shading_rate_words, sizeof(dst->shading_rate));
    dst->isp_multisample_ctl = c.multisample_ctl;
    dst->flags = c.flags;
    dst->zls_z_stride = parsed->zls_stride;

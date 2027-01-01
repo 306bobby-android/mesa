@@ -155,6 +155,7 @@ static void pvr_physical_device_get_supported_extensions(
       .KHR_external_semaphore = true,
       .KHR_external_semaphore_fd = true,
       .KHR_format_feature_flags2 = true,
+      .KHR_fragment_shading_rate = pvr_has_shading_rate(dev_info),
       .KHR_get_memory_requirements2 = true,
       .KHR_global_priority = true,
       .KHR_image_format_list = true,
@@ -613,6 +614,11 @@ static void pvr_physical_device_get_supported_features(
 
       /* VK_EXT_subpass_merge_feedback */
       .subpassMergeFeedback = is_volcanic,
+
+      /* VK_KHR_fragment_shading_rate */
+      .pipelineFragmentShadingRate = pvr_has_shading_rate(dev_info),
+      .primitiveFragmentShadingRate = pvr_has_shading_rate(dev_info),
+      .attachmentFragmentShadingRate = pvr_has_shading_rate(dev_info),
 
       /* VK_EXT_legacy_dithering */
       .legacyDithering = is_volcanic,
@@ -1293,6 +1299,25 @@ static bool pvr_physical_device_get_properties(
       /* Vulkan 1.2 / VK_KHR_timeline_semaphore */
       .maxTimelineSemaphoreValueDifference = UINT64_MAX,
 
+      /* VK_KHR_fragment_shading_rate */
+      .minFragmentShadingRateAttachmentTexelSize = { 8U, 8U },
+      .maxFragmentShadingRateAttachmentTexelSize = { 256U, 256U },
+      .maxFragmentShadingRateAttachmentTexelSizeAspectRatio = 1U,
+      .primitiveFragmentShadingRateWithMultipleViewports = false,
+      .layeredShadingRateAttachments = false,
+      .fragmentShadingRateNonTrivialCombinerOps = true,
+      .maxFragmentSize = { 4U, 4U },
+      .maxFragmentSizeAspectRatio = 4U,
+      .maxFragmentShadingRateCoverageSamples = 16U,
+      .maxFragmentShadingRateRasterizationSamples = VK_SAMPLE_COUNT_8_BIT,
+      .fragmentShadingRateWithShaderDepthStencilWrites = true,
+      .fragmentShadingRateWithSampleMask = false,
+      .fragmentShadingRateWithShaderSampleMask = false,
+      .fragmentShadingRateWithConservativeRasterization = false,
+      .fragmentShadingRateWithFragmentShaderInterlock = false,
+      .fragmentShadingRateWithCustomSampleLocations = false,
+      .fragmentShadingRateStrictMultiplyCombiner = true,
+
       /* VK_EXT_shader_tile_image */
       .shaderTileImageCoherentReadAccelerated = is_volcanic,
       .shaderTileImageReadSampleFromPixelRateInvocation = false,
@@ -1841,6 +1866,42 @@ void pvr_GetPhysicalDeviceMemoryProperties2(
    vk_foreach_struct (sType, ext, pMemoryProperties->pNext) {
       vk_debug_ignored_stype(sType);
    }
+}
+
+VkResult pvr_GetPhysicalDeviceFragmentShadingRatesKHR(
+   VkPhysicalDevice physicalDevice,
+   uint32_t *pFragmentShadingRateCount,
+   VkPhysicalDeviceFragmentShadingRateKHR *pFragmentShadingRates)
+{
+   VK_FROM_HANDLE(pvr_physical_device, pdevice, physicalDevice);
+   VK_OUTARRAY_MAKE_TYPED(VkPhysicalDeviceFragmentShadingRateKHR,
+                          out,
+                          pFragmentShadingRates,
+                          pFragmentShadingRateCount);
+
+   /* A fragment covers at most 16 samples. */
+   static const struct {
+      VkExtent2D size;
+      VkSampleCountFlags samples;
+   } rates[] = {
+      { { 4U, 4U }, 0x1 }, { { 4U, 2U }, 0x3 }, { { 4U, 1U }, 0x7 },
+      { { 2U, 4U }, 0x3 }, { { 2U, 2U }, 0x7 }, { { 2U, 1U }, 0xf },
+      { { 1U, 4U }, 0x7 }, { { 1U, 2U }, 0xf }, { { 1U, 1U }, ~0U },
+   };
+
+   if (!pvr_has_shading_rate(&pdevice->dev_info)) {
+      *pFragmentShadingRateCount = 0U;
+      return VK_SUCCESS;
+   }
+
+   for (uint32_t i = 0U; i < ARRAY_SIZE(rates); i++) {
+      vk_outarray_append_typed(VkPhysicalDeviceFragmentShadingRateKHR, &out, rate) {
+         rate->fragmentSize = rates[i].size;
+         rate->sampleCounts = rates[i].samples;
+      }
+   }
+
+   return vk_outarray_status(&out);
 }
 
 VkResult pvr_GetPhysicalDeviceCooperativeMatrixPropertiesKHR(

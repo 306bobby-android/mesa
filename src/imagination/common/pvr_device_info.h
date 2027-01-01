@@ -506,4 +506,11 @@ int pvr_device_info_init(struct pvr_device_info *info, uint64_t bvnc);
 bool pvr_device_info_init_public_name(struct pvr_device_info *info,
                                       const char *public_name);
 
+/* The job layout for the attachment is only known for this generation. */
+static inline bool
+pvr_has_shading_rate(const struct pvr_device_info *dev_info)
+{
+   return dev_info->ident.arch == PVR_DEVICE_ARCH_VOLCANIC && dev_info->ident.b == 71U;
+}
+
 #endif /* PVR_DEVICE_INFO_H */

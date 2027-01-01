@@ -107,6 +107,7 @@ SR = enum_type('sr', [
 
    ('timer_80ns', 160),
    ('timer_80ns_hi', 161), # Volcanic only, where the tick is not 80 ns
+   ('shading_rate', 162), # Volcanic only
 
    ('pixout4', 164),
    ('pixout5', 165),

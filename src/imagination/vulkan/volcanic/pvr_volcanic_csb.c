@@ -1865,8 +1865,8 @@ uint32_t pvr_volcanic_pack_ppp_state(
       ps_fsr.coeff_prog_present = info->coeff_prog_present;
       ps_fsr.fsr_width_log2 = info->fsr_width_log2;
       ps_fsr.fsr_height_log2 = info->fsr_height_log2;
-      ps_fsr.fsr_combiner0 = VOLCANIC_TA_FSR_COMBINER_KEEP;
-      ps_fsr.fsr_combiner1 = VOLCANIC_TA_FSR_COMBINER_KEEP;
+      ps_fsr.fsr_combiner0 = info->fsr_combiner0;
+      ps_fsr.fsr_combiner1 = info->fsr_combiner1;
       ps_fsr.shader_table_index = info->shader_table_index;
    }
 
@@ -1900,6 +1900,7 @@ uint32_t pvr_volcanic_pack_ppp_state(
       outsel.vpt_tgt_pres = info->vpt_tgt_pres;
       outsel.psprite_size_pres = info->psprite_size_pres;
       outsel.render_tgt_pres = info->render_tgt_pres;
+      outsel.fsr_pres = info->fsr_pres;
       outsel.rhw_pres = info->rhw_pres;
       outsel.clip_cull_planes = info->clip_cull_planes;
    }
@@ -2407,11 +2408,19 @@ uint32_t pvr_volcanic_pack_kmd_frag_stream(
 
    /* Carry ZLS_WORD0..2 in a 24 B trailer when ZLS is active so KMD_STREAM_HDR
     * keeps the fixed DRM main stream length (380/392 B) for non-ZLS passes.
+    * The shading rate attachment follows it.
     */
-   if (info->zls_words[0] || info->zls_words[1] || info->zls_words[2]) {
+   const bool has_rate = info->shading_rate_words[0] != 0ULL;
+   if (info->zls_words[0] || info->zls_words[1] || info->zls_words[2] || has_rate) {
       assert(stream_len + sizeof(info->zls_words) <= stream_capacity);
       memcpy(stream_out + stream_len, info->zls_words, sizeof(info->zls_words));
       stream_len += (uint32_t)sizeof(info->zls_words);
+   }
+   if (has_rate) {
+      assert(stream_len + sizeof(info->shading_rate_words) <= stream_capacity);
+      memcpy(stream_out + stream_len, info->shading_rate_words,
+             sizeof(info->shading_rate_words));
+      stream_len += (uint32_t)sizeof(info->shading_rate_words);
    }
 
    return stream_len;

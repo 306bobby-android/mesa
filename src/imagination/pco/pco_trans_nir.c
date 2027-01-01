@@ -4390,6 +4390,12 @@ static pco_instr *trans_intr(trans_ctx *tctx, nir_intrinsic_instr *intr)
                       pco_ref_hwreg(PCO_SR_RENDER_TGT_ID, PCO_REG_CLASS_SPEC));
       break;
 
+   case nir_intrinsic_load_frag_shading_rate:
+      instr = pco_mov(&tctx->b,
+                      dest,
+                      pco_ref_hwreg(PCO_SR_SHADING_RATE, PCO_REG_CLASS_SPEC));
+      break;
+
    case nir_intrinsic_load_frag_coord_xy:
       instr = pco_pixel_pos(&tctx->b, dest);
       break;

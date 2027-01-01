@@ -378,6 +378,9 @@ struct pvr_volcanic_ppp_state_info {
    bool coeff_prog_present;
    uint32_t fsr_width_log2;
    uint32_t fsr_height_log2;
+   /* Same values as VkFragmentShadingRateCombinerOpKHR. */
+   uint32_t fsr_combiner0;
+   uint32_t fsr_combiner1;
    uint32_t region_clip_left;
    uint32_t region_clip_right;
    uint32_t region_clip_top;
@@ -390,6 +393,7 @@ struct pvr_volcanic_ppp_state_info {
    bool psprite_size_pres;
    bool vpt_tgt_pres;
    bool render_tgt_pres;
+   bool fsr_pres;
    bool rhw_pres;
    bool unclamped_z_pres;
    uint16_t clip_cull_planes;
@@ -477,6 +481,7 @@ struct pvr_volcanic_kmd_frag_stream_info {
    uint32_t event_pixel_pds_data;
    uint32_t zls_stride;
    uint32_t sls_stride;
+   uint64_t shading_rate_words[3];
 };
 
 /* CDM */

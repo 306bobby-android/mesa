@@ -290,6 +290,14 @@ Clean-room Volcanic Control Register (CR) definitions with verified provenance:
     <field name="zloaden" start="9" end="9" type="bool" />
     <field name="sloaden" start="8" end="8" type="bool" />
   </struct>
+  <!-- Measured on a DXT-48-1536. Words 0 and 1 of the shading rate attachment. -->
+  <struct name="SHADING_RATE_CTRL" length="2">
+    <field name="width" start="36" end="50" type="uint" />
+    <field name="height" start="21" end="35" type="uint" />
+    <field name="twiddled" start="5" end="5" type="bool" />
+    <field name="texel_size_log2" start="1" end="3" type="uint" /> <!-- 0 is 8 pixels -->
+    <field name="enable" start="0" end="0" type="bool" />
+  </struct>
   <!-- [UPSTREAM-DRM] [V-HW:hw_csb_render_compute] struct ZLS_WORD0 -->
   <struct name="ZLS_WORD0" length="2">
     <field name="size_y_log2" start="29" end="33" type="uint" />

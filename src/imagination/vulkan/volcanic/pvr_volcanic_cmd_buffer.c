@@ -5272,10 +5272,16 @@ pvr_volcanic_write_static_sampler(struct pvr_volcanic_cmd_buffer *cmd_buffer,
       return false;
    }
 
+   /* The center of a coarse fragment can be outside of the attachment, which
+    * has to read as zero.
+    */
+   const enum VOLCANIC_TEXSTATE_ADDRMODE addrmode =
+      input_attachment ? VOLCANIC_TEXSTATE_ADDRMODE_CLAMP_TO_BORDER
+                       : VOLCANIC_TEXSTATE_ADDRMODE_CLAMP_TO_EDGE;
    uint64_t words[2];
    pvr_csb_pack (&words[0], TEXSTATE_SAMPLER_WORD0, sampler) {
-      sampler.addrmode_u = VOLCANIC_TEXSTATE_ADDRMODE_CLAMP_TO_EDGE;
-      sampler.addrmode_v = VOLCANIC_TEXSTATE_ADDRMODE_CLAMP_TO_EDGE;
+      sampler.addrmode_u = addrmode;
+      sampler.addrmode_v = addrmode;
       sampler.addrmode_w = VOLCANIC_TEXSTATE_ADDRMODE_CLAMP_TO_EDGE;
       sampler.minfilter = VOLCANIC_TEXSTATE_FILTER_POINT;
       sampler.magfilter = VOLCANIC_TEXSTATE_FILTER_POINT;
@@ -16015,6 +16021,42 @@ pvr_volcanic_depth_minus_one_to_one(const struct pvr_volcanic_cmd_buffer *cmd)
              : pipe && pipe->graphics.depth_minus_one_to_one;
 }
 
+static struct vk_fragment_shading_rate_state
+pvr_volcanic_shading_rate(const struct pvr_volcanic_pipeline *pipe,
+                          const struct vk_dynamic_graphics_state *dyn,
+                          uint32_t samples,
+                          bool has_attachment)
+{
+   const struct vk_fragment_shading_rate_state full = { .fragment_size = { 1U, 1U } };
+   const uint32_t sample_bits = BITFIELD_MASK(samples);
+
+   if (!pipe || pipe->graphics.fs_full_rate || pipe->graphics.fs_sample_rate ||
+       pipe->graphics.sample_shading_enable ||
+       (pipe->graphics.sample_mask & sample_bits) != sample_bits)
+      return full;
+
+   struct vk_fragment_shading_rate_state fsr = pipe->graphics.fsr;
+   if (pvr_volcanic_pipe_is_dyn(pipe, MESA_VK_DYNAMIC_FSR) &&
+       BITSET_TEST(dyn->set, MESA_VK_DYNAMIC_FSR))
+      fsr = dyn->fsr;
+
+   /* A missing rate is 1x1, but the hardware ignores the combiner then. */
+   const bool present[] = { pipe->graphics.vs_has_rate, has_attachment };
+   for (unsigned i = 0U; i < ARRAY_SIZE(present); i++) {
+      if (present[i])
+         continue;
+      if (fsr.combiner_ops[i] == VK_FRAGMENT_SHADING_RATE_COMBINER_OP_REPLACE_KHR ||
+          fsr.combiner_ops[i] == VK_FRAGMENT_SHADING_RATE_COMBINER_OP_MIN_KHR) {
+         fsr.fragment_size = full.fragment_size;
+         /* This replaces the result of the earlier combiner too. */
+         if (i == 1U)
+            fsr.combiner_ops[0] = VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR;
+      }
+      fsr.combiner_ops[i] = VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR;
+   }
+   return fsr;
+}
+
 static void pvr_volcanic_emit_dce_draw_common(
    struct pvr_volcanic_cmd_buffer *cmd_buffer,
    struct pvr_volcanic_sub_cmd *sub_cmd,
@@ -17023,6 +17065,10 @@ static void pvr_volcanic_emit_dce_draw_common(
       const bool tag_write_disable =
          bisect_tagwrite_disable || rasterizer_discard || !has_fs_pds;
 
+      const struct vk_fragment_shading_rate_state fsr =
+         pvr_volcanic_shading_rate(pipe, dyn, MAX2(sub_cmd->samples, 1U),
+                                   sub_cmd->shading_rate_words[0] != 0ULL);
+
       /* ISPCTL participates in the PPP delta comparison, including replay. */
       struct pvr_volcanic_ppp_state_info ppp_info = {
          .vis_test = cmd_buffer->draw.occlusion_pool && !rasterizer_discard,
@@ -17047,8 +17093,10 @@ static void pvr_volcanic_emit_dce_draw_common(
          .pds_data_addr = fs_tex_pds_data_off,
          .shader_table_index = shader_table_index,
          .coeff_prog_present = (fs_usc_coeffs > 0U && fs_coeff_off.addr != 0U),
-         .fsr_width_log2 = VOLCANIC_TA_FSR_SIZE_1PX,
-         .fsr_height_log2 = VOLCANIC_TA_FSR_SIZE_1PX,
+         .fsr_width_log2 = util_logbase2(fsr.fragment_size.width),
+         .fsr_height_log2 = util_logbase2(fsr.fragment_size.height),
+         .fsr_combiner0 = fsr.combiner_ops[0],
+         .fsr_combiner1 = fsr.combiner_ops[1],
          .region_clip_left = rc_left,
          .region_clip_right = rc_right,
          .region_clip_top = rc_top,
@@ -17065,6 +17113,7 @@ static void pvr_volcanic_emit_dce_draw_common(
              pipe->graphics.vs_has_psiz),
          .vpt_tgt_pres = pipe && pipe->graphics.vs_has_viewport,
          .render_tgt_pres = pipe && pipe->graphics.vs_has_layer,
+         .fsr_pres = pipe && pipe->graphics.vs_has_rate,
          .rhw_pres = true,
          .unclamped_z_pres = pipe && pipe->graphics.fs_uses_z,
          .clip_cull_planes = pipe ? pipe->graphics.vs_clip_cull_planes : 0U,
@@ -18670,6 +18719,39 @@ static void load_implicit_subpass_ds(struct pvr_volcanic_cmd_buffer *cmd)
    cmd->in_render_pass = true;
 }
 
+static void
+set_shading_rate_attachment(struct pvr_volcanic_sub_cmd *sub,
+                            const struct pvr_image_view *view,
+                            VkExtent2D texel_size)
+{
+   memset(sub->shading_rate_words, 0, sizeof(sub->shading_rate_words));
+   if (!view)
+      return;
+
+   const struct pvr_image *image = pvr_image_view_get_image(view);
+   const struct pvr_image_plane *plane = &image->planes[0];
+   const struct pvr_mip_level *level = &plane->mip_levels[view->vk.base_mip_level];
+   uint32_t layer = view->vk.base_array_layer;
+   if (view->vk.layer_count > 1U)
+      layer += MIN2(sub->view_index, view->vk.layer_count - 1U);
+   /* Levels are padded by more than their own size rounds up to. */
+   const uint32_t width = view->vk.base_mip_level ? level->pitch : view->vk.extent.width;
+   const uint32_t height =
+      view->vk.base_mip_level ? level->height_pitch : view->vk.extent.height;
+
+   assert(image->memlayout == PVR_MEMLAYOUT_TWIDDLED);
+   pvr_csb_pack (&sub->shading_rate_words[0], CR_SHADING_RATE_CTRL, ctrl) {
+      ctrl.enable = true;
+      ctrl.texel_size_log2 = util_logbase2(texel_size.width) - 3U;
+      ctrl.twiddled = true;
+      ctrl.width = width - 1U;
+      ctrl.height = height - 1U;
+   }
+   sub->shading_rate_words[1] = sub->shading_rate_words[0];
+   sub->shading_rate_words[2] = image->dev_addr.addr + plane->offset + level->offset +
+                                layer * (uint64_t)plane->layer_size;
+}
+
 static void begin_subpass_view(struct pvr_volcanic_cmd_buffer *cmd,
                                struct pvr_volcanic_sub_cmd *sub,
                                bool skip_color0_load)
@@ -18689,6 +18771,11 @@ static void begin_subpass_view(struct pvr_volcanic_cmd_buffer *cmd,
    sub->layers = MAX2(fb->layers, 1U);
    if (pass->geom_wait_frag)
       pvr_volcanic_sub_cmd_force_geom_wait_frag(sub);
+   set_shading_rate_attachment(sub,
+                               sp->rate_attachment != VK_ATTACHMENT_UNUSED
+                                  ? cmd->attachments[sp->rate_attachment].view
+                                  : NULL,
+                               sp->rate_texel_size);
    sub->clear_value_count = sp->color_attachment_count;
    cmd->resolve_mask = 0;
    cmd->resolve_only_mask = 0;
@@ -19105,6 +19192,7 @@ describe_legacy_render(const struct pvr_volcanic_cmd_buffer *cmd,
    VK_FROM_HANDLE(pvr_volcanic_framebuffer, fb, begin->framebuffer);
    if (!pass || !fb || pass->subpass_count != 1U ||
        pass->subpasses[0].dithering ||
+       pass->subpasses[0].rate_attachment != VK_ATTACHMENT_UNUSED ||
        pass->max_samples > VK_SAMPLE_COUNT_1_BIT ||
        fb->samples > VK_SAMPLE_COUNT_1_BIT)
       return false;
@@ -20195,6 +20283,13 @@ void PVR_PER_ARCH(CmdBeginRendering)(VkCommandBuffer commandBuffer,
       sub_cmd->depth_store = false;
       sub_cmd->stencil_load = false;
       sub_cmd->stencil_store = false;
+      const VkRenderingFragmentShadingRateAttachmentInfoKHR *rate =
+         vk_find_struct_const(api_info->pNext,
+                              RENDERING_FRAGMENT_SHADING_RATE_ATTACHMENT_INFO_KHR);
+      if (rate && rate->imageView != VK_NULL_HANDLE)
+         set_shading_rate_attachment(sub_cmd,
+                                     pvr_image_view_from_handle(rate->imageView),
+                                     rate->shadingRateAttachmentTexelSize);
 
       const uint32_t ccount =
          pRenderingInfo->pColorAttachments
@@ -20967,6 +21062,8 @@ static void resume_render_view(struct pvr_volcanic_cmd_buffer *cmd,
    sub->render_area = prev->render_area;
    sub->samples = prev->samples;
    sub->layers = prev->layers;
+   memcpy(sub->shading_rate_words, prev->shading_rate_words,
+          sizeof(sub->shading_rate_words));
    sub->has_resolve_attachment = prev->has_resolve_attachment;
    sub->pout_dwords = prev->pout_dwords;
    sub->usc_pixel_output_ctrl = prev->usc_pixel_output_ctrl;

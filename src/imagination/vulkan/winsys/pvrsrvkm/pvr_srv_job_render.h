@@ -200,7 +200,7 @@ struct pvr_volcanic_fwif_cmd_3d_71 {
    uint64_t tpu_yuv_csc;
    uint64_t pds_bgnd[3];
    uint64_t pds_pr_bgnd[3];
-   uint64_t aux_desc[3];
+   uint64_t shading_rate[3]; /* Control word twice, then the address. */
    uint64_t isp_multisample_ctl;
    uint64_t reserved_218;
    uint32_t flags;

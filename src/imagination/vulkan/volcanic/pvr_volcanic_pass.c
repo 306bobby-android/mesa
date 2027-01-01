@@ -864,6 +864,16 @@ VkResult PVR_PER_ARCH(CreateRenderPass2)(
             if (index == sp->depth_stencil_attachment && i < 32U)
                sp->ds_input_mask |= BITFIELD_BIT(i);
          }
+         const VkFragmentShadingRateAttachmentInfoKHR *rate =
+            vk_find_struct_const(sp_desc->pNext,
+                                 FRAGMENT_SHADING_RATE_ATTACHMENT_INFO_KHR);
+         sp->rate_attachment = rate && rate->pFragmentShadingRateAttachment
+                                  ? rate->pFragmentShadingRateAttachment->attachment
+                                  : VK_ATTACHMENT_UNUSED;
+         if (sp->rate_attachment != VK_ATTACHMENT_UNUSED) {
+            sp->rate_texel_size = rate->shadingRateAttachmentTexelSize;
+            pass->attachments[sp->rate_attachment].last_subpass = s;
+         }
          sp->merges_with_prev = false;
       }
 
@@ -895,7 +905,10 @@ VkResult PVR_PER_ARCH(CreateRenderPass2)(
             status = VK_SUBPASS_MERGE_STATUS_NOT_MERGED_INCOMPATIBLE_INPUT_ATTACHMENT_EXT;
          else if (sp->depth_stencil_attachment != prev->depth_stencil_attachment)
             status = VK_SUBPASS_MERGE_STATUS_NOT_MERGED_DEPTH_STENCIL_COUNT_EXT;
-         else if (sp->dithering != prev->dithering ||
+         else if (sp->rate_attachment != prev->rate_attachment ||
+                  sp->rate_texel_size.width != prev->rate_texel_size.width ||
+                  sp->rate_texel_size.height != prev->rate_texel_size.height ||
+                  sp->dithering != prev->dithering ||
                   sp->color_attachment_count != prev->color_attachment_count)
             status = VK_SUBPASS_MERGE_STATUS_NOT_MERGED_UNSPECIFIED_EXT;
          sp->merge_status = status;
@@ -1035,6 +1048,7 @@ VkResult PVR_PER_ARCH(CreateRenderPass2)(
       bool ok = sp->view_mask == 0U &&
                 sp->input_attachment_count == 0U &&
                 sp->ds_resolve_aspects == 0U &&
+                sp->rate_attachment == VK_ATTACHMENT_UNUSED &&
                 pCreateInfo->pSubpasses[0].colorAttachmentCount <=
                    PVR_VOLCANIC_MAX_COLOR_ATTACHMENTS;
       for (uint32_t c = 0U; c < sp->color_attachment_count && ok; c++) {

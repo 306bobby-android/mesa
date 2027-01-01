@@ -136,6 +136,7 @@ pvr_gs_slot_is_fixed_function(gl_varying_slot loc)
           loc == VARYING_SLOT_PSIZ ||
           loc == VARYING_SLOT_VIEWPORT ||
           loc == VARYING_SLOT_LAYER ||
+          loc == VARYING_SLOT_PRIMITIVE_SHADING_RATE ||
           loc == VARYING_SLOT_CLIP_DIST0 ||
           loc == VARYING_SLOT_CLIP_DIST1 ||
           loc == VARYING_SLOT_CULL_DIST0 ||

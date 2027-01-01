@@ -76,6 +76,9 @@ static bool pvr_volcanic_needs_twiddled_depth(const struct pvr_image *image)
  */
 static bool pvr_volcanic_prefers_twiddled(const struct pvr_image *image)
 {
+   if (image->vk.usage & VK_IMAGE_USAGE_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT_KHR)
+      return true;
+
    if (image->vk.image_type != VK_IMAGE_TYPE_2D ||
        image->vk.samples != VK_SAMPLE_COUNT_1_BIT ||
        image->vk.external_handle_types ||

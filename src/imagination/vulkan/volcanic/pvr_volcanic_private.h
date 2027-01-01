@@ -349,6 +349,7 @@ struct pvr_volcanic_pipeline {
          VkCullModeFlags cull_mode;
          VkFrontFace front_face;
          float line_width;
+         struct vk_fragment_shading_rate_state fsr;
          bool bresenham_lines;
          bool rasterizer_discard;
          bool depth_bias_enable;
@@ -395,6 +396,7 @@ struct pvr_volcanic_pipeline {
          bool vs_has_psiz;
          bool vs_has_viewport;
          bool vs_has_layer;
+         bool vs_has_rate;
          uint16_t vs_clip_cull_planes;
          uint32_t vs_output_clip_planes;
          uint8_t vs_fullscreen_cover;
@@ -482,6 +484,7 @@ struct pvr_volcanic_pipeline {
          bool fs_uses_depth_feedback;
          bool fs_uses_discard;
          bool fs_writes_memory;
+         bool fs_full_rate; /* Can't shade several pixels at once. */
          bool vs_writes_memory;
          bool vs_reads_global_mem;
          /* The vertex shader uses descriptors other than uniform buffers. */
@@ -785,6 +788,8 @@ struct pvr_volcanic_subpass {
    bool dithering;
    /* If set, single sampled attachments are rendered with this many samples. */
    VkSampleCountFlagBits implicit_samples;
+   uint32_t rate_attachment;
+   VkExtent2D rate_texel_size;
 };
 
 struct pvr_volcanic_render_pass {
@@ -1633,6 +1638,7 @@ struct pvr_volcanic_sub_cmd {
    uint64_t zls_words[3];
    uint64_t pr_isp_zlsctl;
    uint64_t pr_zls_words[3];
+   uint64_t shading_rate_words[3];
    pvr_dev_addr_t zls_ds_addr;
    uint32_t zls_array_pitch;
    pvr_dev_addr_t sls_ds_addr;

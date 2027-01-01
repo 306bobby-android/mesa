@@ -387,6 +387,7 @@ bool pvr_volcanic_fbcdc_setup_internal_image(const struct pvr_device *device,
 
    /* A render rewrites whole blocks, including texels that only get sampled. */
    VkImageUsageFlags disallowed_usage = VK_IMAGE_USAGE_HOST_TRANSFER_BIT |
+                                        VK_IMAGE_USAGE_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT_KHR |
                                         VK_IMAGE_USAGE_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT;
    if (!allow_gpu_xfer) {
       /* Keep other D/S + TRANSFER gated until GPU FBCDC D/S copy shaders exist. */

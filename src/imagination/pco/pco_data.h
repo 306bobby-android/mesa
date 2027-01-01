@@ -170,6 +170,7 @@ typedef struct _pco_fs_data {
       bool tile_image; /** Reads its attachments from the tile. */
       bool tile_image_ds;
       bool sample_mask_feedback; /** The ISP gets the written sample mask. */
+      bool full_rate; /** Has to shade every pixel on its own. */
    } uses;
 
    struct {

@@ -5531,6 +5531,8 @@ static VkResult pvr_volcanic_submit_graphics_sub_cmd(
       .sls_stride = sub_cmd->sls_stride,
    };
    memcpy(frag_info.zls_words, sub_cmd->zls_words, sizeof(frag_info.zls_words));
+   memcpy(frag_info.shading_rate_words, sub_cmd->shading_rate_words,
+          sizeof(frag_info.shading_rate_words));
    memcpy(frag_info.pbe_word,
           sub_cmd->pbe_reg_words,
           sizeof(frag_info.pbe_word));

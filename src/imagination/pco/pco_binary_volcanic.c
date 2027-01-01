@@ -6866,6 +6866,9 @@ static bool vmap_sr(const struct pvr_device_info *dev_info,
    case PCO_SR_SAMP_NUM:
       *volcanic_sr_out = PCO_VOLCANIC_SR_TASK_OFFSET;
       return true;
+   case PCO_SR_SHADING_RATE:
+      *volcanic_sr_out = PCO_VOLCANIC_SR_SHADING_RATE;
+      return true;
    case PCO_SR_TILED_LD_COMP0 ... PCO_SR_TILED_LD_COMP3:
       *volcanic_sr_out = PCO_VOLCANIC_SR_TILE_LD0 + (pco_sr - PCO_SR_TILED_LD_COMP0);
       return true;

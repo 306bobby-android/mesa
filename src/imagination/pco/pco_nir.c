@@ -632,6 +632,9 @@ static void gather_fs_data(nir_shader *nir, pco_data *data)
 
    data->fs.uses.sample_shading |= nir->info.fs.uses_sample_shading;
    data->fs.uses.sample_shading |= data->fs.uses.sample_locations;
+
+   data->fs.uses.full_rate |=
+      data->fs.uses.sample_shading || data->fs.uses.tile_image;
 }
 
 static void gather_vs_xfb_data(nir_shader *nir, pco_vs_data *vs_data)
@@ -1564,6 +1567,7 @@ volcanic_instr_is_pure_for_if_fuse(nir_instr *instr)
       case nir_intrinsic_load_sample_id:
       case nir_intrinsic_load_sample_mask_in:
       case nir_intrinsic_load_layer_id:
+      case nir_intrinsic_load_frag_shading_rate:
       case nir_intrinsic_load_primitive_id:
       case nir_intrinsic_load_subgroup_id:
       case nir_intrinsic_load_vulkan_descriptor:
@@ -5030,6 +5034,9 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
           BITFIELD64_BIT(FRAG_RESULT_SAMPLE_MASK)) != 0;
       const bool writes_depth =
          (nir->info.outputs_written & BITFIELD64_BIT(FRAG_RESULT_DEPTH)) != 0;
+      data->fs.uses.full_rate |=
+         writes_sample_mask ||
+         BITSET_TEST(nir->info.system_values_read, SYSTEM_VALUE_SAMPLE_MASK_IN);
       /* The mask store becomes a discard indexed by SampleId. At pixel
        * rate that would apply one bit to the entire fragment.
        */
@@ -10168,6 +10175,7 @@ static bool pco_blk_instr_blocks_load_hoist(const nir_instr *instr)
       case nir_intrinsic_load_sample_mask_in:
       case nir_intrinsic_load_helper_invocation:
       case nir_intrinsic_load_layer_id:
+      case nir_intrinsic_load_frag_shading_rate:
       case nir_intrinsic_load_primitive_id:
       case nir_intrinsic_is_helper_invocation:
          return false;
