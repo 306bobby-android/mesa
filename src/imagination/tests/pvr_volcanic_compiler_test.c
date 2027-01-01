@@ -19284,6 +19284,8 @@ static void test_volcanic_pck_prog_and_smp_wrt(pco_ctx *volcanic_ctx)
              pack == PCO_PCK_FORMAT_F111110 || pack == PVR_PCK_FORMAT_INVALID);
    }
    assert(pco_setup_pck_info(PIPE_FORMAT_R8_UNORM) & PVR_PCK_INFO_STORE_BYTE_BIT);
+   /* A8 has to be told apart from R8. */
+   assert(!(pco_setup_pck_info(PIPE_FORMAT_A8_UNORM) & PVR_PCK_INFO_STORE_BYTE_BIT));
    assert(pco_setup_pck_info(PIPE_FORMAT_R16_FLOAT) & PVR_PCK_INFO_STORE_DOUBLE_BIT);
    assert(pco_setup_pck_info(PIPE_FORMAT_R32_FLOAT) & PVR_PCK_INFO_STORE_LARGE_BIT);
    assert(pco_setup_pck_info(PIPE_FORMAT_R32G32_UINT) & PVR_PCK_INFO_STORE_LARGE_BIT);
@@ -19329,7 +19331,7 @@ static void test_volcanic_pck_prog_and_smp_wrt(pco_ctx *volcanic_ctx)
       { PIPE_FORMAT_R10G10B10A2_UNORM, GLSL_TYPE_FLOAT, 55U, 1U, 4U },
       { PIPE_FORMAT_R16G16B16A16_UINT, GLSL_TYPE_UINT, 0U, 0U, 8U },
       { PIPE_FORMAT_R16G16B16A16_SINT, GLSL_TYPE_INT, 0U, 0U, 8U },
-      { PIPE_FORMAT_NONE, GLSL_TYPE_FLOAT, 0U, 21U, 0U },
+      { PIPE_FORMAT_NONE, GLSL_TYPE_FLOAT, 0U, 22U, 0U },
       { PIPE_FORMAT_NONE, GLSL_TYPE_UINT, 0U, 0U, 0U },
       { PIPE_FORMAT_NONE, GLSL_TYPE_INT, 0U, 0U, 0U },
    };

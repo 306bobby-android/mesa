@@ -109,9 +109,8 @@ SPDX-License-Identifier: MIT
     <value name="F32F32F32" value="50" />
     <value name="U32U32U32" value="51" />
     <value name="S32S32S32" value="52" />
-    <value name="R5G5B5A1" value="53" />
     <value name="R10B10G10A2" value="55" />
-    <value name="X8S8S8U8" value="56" />
+    <value name="R5G5B5A1" value="56" />
     <value name="U24ST8" value="57" />
     <value name="F10F11F11" value="61" />
     <value name="F10F10F10A2" value="63" />

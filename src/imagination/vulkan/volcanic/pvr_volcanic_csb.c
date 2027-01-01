@@ -1219,6 +1219,16 @@ static uint32_t pvr_volcanic_num_mip_levels_field(uint32_t num_mip_levels)
    return (num_mip_levels > 0U) ? (num_mip_levels - 1U) : 0U;
 }
 
+static uint32_t
+pvr_volcanic_tex_gamma(const struct pvr_volcanic_tex_image_info *info)
+{
+   if (!info->srgb)
+      return VOLCANIC_TEXSTATE_TWOCOMP_GAMMA_OFF;
+   return info->texformat == VOLCANIC_TEXSTATE_FORMAT_U8U8
+             ? VOLCANIC_TEXSTATE_TWOCOMP_GAMMA_RG
+             : VOLCANIC_TEXSTATE_TWOCOMP_GAMMA_R;
+}
+
 void pvr_volcanic_pack_tex_image_words(
    const struct pvr_volcanic_tex_image_info *info,
    uint64_t words_out[static 4])
@@ -1237,7 +1247,7 @@ void pvr_volcanic_pack_tex_image_words(
    }
 
    pvr_csb_pack (&words_out[1], TEXSTATE_IMAGE_WORD1, w1) {
-      w1.alpha_msb = true;
+      w1.alpha_msb = !info->alpha_lsb;
       w1.mipmaps_present = info->mipmaps_present;
       w1.depth = info->depth > 0U ? info->depth - 1U : 0U;
       /* WORD1 bit 47 changes layer/face addressing on mipmapped images.
@@ -1257,8 +1267,7 @@ void pvr_volcanic_pack_tex_image_words(
          pvr_volcanic_num_mip_levels_field(info->num_mip_levels);
       w2.fmt_flags = info->fmt_flags;
       w2.smpcnt = info->smpcnt;
-      w2.twocomp_gamma = info->srgb ? VOLCANIC_TEXSTATE_TWOCOMP_GAMMA_R
-                                   : VOLCANIC_TEXSTATE_TWOCOMP_GAMMA_OFF;
+      w2.twocomp_gamma = pvr_volcanic_tex_gamma(info);
       w2.baselevel = info->baselevel;
    }
 
@@ -1285,7 +1294,7 @@ void pvr_volcanic_pack_tex_stride_image_words(
    }
 
    pvr_csb_pack (&words_out[1], TEXSTATE_STRIDE_IMAGE_WORD1, w1) {
-      w1.alpha_msb = true;
+      w1.alpha_msb = !info->alpha_lsb;
       w1.mipmaps_present = info->mipmaps_present;
       w1.stride = info->stride - 1U;
       w1.texaddr_top = (uint32_t)((info->texaddr.addr >> 47) & 1U);
@@ -1301,8 +1310,7 @@ void pvr_volcanic_pack_tex_stride_image_words(
          pvr_volcanic_num_mip_levels_field(info->num_mip_levels);
       w2.fmt_flags = info->fmt_flags;
       w2.smpcnt = info->smpcnt;
-      w2.twocomp_gamma = info->srgb ? VOLCANIC_TEXSTATE_TWOCOMP_GAMMA_R
-                                   : VOLCANIC_TEXSTATE_TWOCOMP_GAMMA_OFF;
+      w2.twocomp_gamma = pvr_volcanic_tex_gamma(info);
       w2.baselevel = info->baselevel;
    }
 

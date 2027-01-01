@@ -87,9 +87,30 @@ to_pbe_format(nir_builder *b, enum pipe_format format, nir_def **input)
       return PIPE_FORMAT_R8G8B8_UNORM;
 
    case PIPE_FORMAT_A4R4G4B4_UNORM:
+   case PIPE_FORMAT_A4B4G4R4_UNORM:
+   case PIPE_FORMAT_B4G4R4A4_UNORM:
+   case PIPE_FORMAT_R4G4B4A4_UNORM:
    case PIPE_FORMAT_B5G5R5A1_UNORM:
+   case PIPE_FORMAT_R5G5B5A1_UNORM:
+   case PIPE_FORMAT_A1R5G5B5_UNORM:
+   case PIPE_FORMAT_A1B5G5R5_UNORM:
+   case PIPE_FORMAT_A8_UNORM:
    case PIPE_FORMAT_B8G8R8A8_UNORM:
       return PIPE_FORMAT_R8G8B8A8_UNORM;
+
+   case PIPE_FORMAT_B8G8R8A8_SNORM:
+      return PIPE_FORMAT_R8G8B8A8_SNORM;
+   case PIPE_FORMAT_B8G8R8A8_UINT:
+      return PIPE_FORMAT_R8G8B8A8_UINT;
+   case PIPE_FORMAT_B8G8R8A8_SINT:
+      return PIPE_FORMAT_R8G8B8A8_SINT;
+
+   case PIPE_FORMAT_R8_SRGB:
+   case PIPE_FORMAT_R8G8_SRGB:
+      if (input)
+         *input = nir_fsat(b, *input);
+      return format == PIPE_FORMAT_R8_SRGB ? PIPE_FORMAT_R16_FLOAT
+                                           : PIPE_FORMAT_R16G16_FLOAT;
 
    case PIPE_FORMAT_R8G8B8A8_SRGB:
    case PIPE_FORMAT_B8G8R8A8_SRGB:
@@ -235,6 +256,10 @@ static nir_def *unpack_from_format(nir_builder *b,
    unsigned format_bits = util_format_get_blocksizebits(format);
    unsigned format_dwords = DIV_ROUND_UP(format_bits, 32);
 
+   /* No pack format has channels this small. */
+   const bool unpack_unorm = util_format_is_unorm(format) &&
+                             util_format_get_max_channel_size(format) < 8;
+
    /* Special case: no unpacking required. */
    if (util_format_get_max_channel_size(format) == 32) {
       for (unsigned u = 0; u < desc->nr_channels; ++u)
@@ -243,7 +268,7 @@ static nir_def *unpack_from_format(nir_builder *b,
 
    /* Special case: can't be unpacked with op, need bit-unpacking instead. */
    else if (util_format_is_pure_integer(format) ||
-            util_format_is_scaled(format)) {
+            util_format_is_scaled(format) || unpack_unorm) {
       const bool is_signed = !util_format_is_pure_uint(format) &&
                              desc->channel[0].type == UTIL_FORMAT_TYPE_SIGNED;
       nir_def *(*extract_imm)(nir_builder *, nir_def *, uint32_t, uint32_t) =
@@ -258,6 +283,9 @@ static nir_def *unpack_from_format(nir_builder *b,
          if (util_format_is_scaled(format)) {
             unpacked_comps[u] =
                is_signed ? nir_i2f32(b, extracted) : nir_u2f32(b, extracted);
+         } else if (unpack_unorm) {
+            unpacked_comps[u] = nir_fmul_imm(b, nir_u2f32(b, extracted),
+                                             1.0 / BITFIELD_MASK(size));
          } else {
             unpacked_comps[u] = extracted;
          }

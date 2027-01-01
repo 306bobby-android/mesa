@@ -12,6 +12,7 @@ SPDX-License-Identifier: MIT
     <value name="U8U8U8U8" value="0x0" />
     <value name="S8S8S8S8" value="0x1" />
     <value name="A1R5G5B5" value="0x2" />
+    <value name="R5G5B5A1" value="0x3" />
     <value name="A4R4G4B4" value="0x4" />
     <value name="U16U16U16U16" value="0x6" />
     <value name="S16S16S16S16" value="0x7" />
@@ -21,9 +22,11 @@ SPDX-License-Identifier: MIT
     <value name="F32F32F32F32" value="0xb" />
     <value name="A2R10B10G10" value="0xc" />
     <value name="U8U8U8" value="0x10" />
+    <value name="S8S8S8" value="0x11" />
     <value name="R5G6B5" value="0x12" />
     <value name="U16U16U16" value="0x15" />
     <value name="S16S16S16" value="0x16" />
+    <value name="F16F16F16" value="0x17" />
     <value name="U32U32U32" value="0x18" />
     <value name="S32S32S32" value="0x19" />
     <value name="F10F11F11" value="0x1b" />

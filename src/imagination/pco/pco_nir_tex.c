@@ -1278,6 +1278,18 @@ static nir_def *volcanic_pack_formatless(nir_builder *b,
       }
    }
 
+   /* The one unorm8 format that isn't common is A8. */
+   if (size == 1U && !common) {
+      nir_def *alpha = nir_pck_prog_pco(b,
+                                        nir_channels(b, write_data, 0b1000),
+                                        nir_imm_int(b, PCO_PCK_FORMAT_U8888),
+                                        .scale = true);
+      dwords[0] = nir_bcsel(b,
+                            nir_ieq_imm(b, pck_format, PCO_PCK_FORMAT_U8888),
+                            nir_channel(b, alpha, 0),
+                            dwords[0]);
+   }
+
    return nir_vec(b, dwords, DIV_ROUND_UP(size, 4U));
 }
 

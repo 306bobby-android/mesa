@@ -70,29 +70,57 @@
  */
 static const struct pvr_format pvr_volcanic_format_table[] = {
    FORMAT(A4R4G4B4_UNORM,      A4R4G4B4,     VTR_), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
-   FORMAT(B4G4R4A4_UNORM,      A4R4G4B4,     VT__), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
-   FORMAT(R4G4B4A4_UNORM,      A4R4G4B4,     VT__), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
-   FORMAT(R5G6B5_UNORM,        R5G6B5,       _TR_), /* VK_FORMAT_B5G6R5_UNORM_PACK16 */
+   FORMAT(B4G4R4A4_UNORM,      A4R4G4B4,     VTR_), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
+   FORMAT(R4G4B4A4_UNORM,      A4R4G4B4,     VTR_), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
+   FORMAT(A4B4G4R4_UNORM,      A4R4G4B4,     VTR_),
+   FORMAT(R5G6B5_UNORM,        R5G6B5,       VTR_), /* VK_FORMAT_B5G6R5_UNORM_PACK16 */
    FORMAT(B5G6R5_UNORM,        R5G6B5,       VTR_), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
    FORMAT(B5G5R5A1_UNORM,      A1R5G5B5,     VTR_), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
+   FORMAT(R5G5B5A1_UNORM,      A1R5G5B5,     VTR_),
+   FORMAT(A1R5G5B5_UNORM,      R5G5B5A1,     VTR_),
+   FORMAT(A1B5G5R5_UNORM,      R5G5B5A1,     VTR_),
+   FORMAT(A8_UNORM,            U8,           VTR_),
    FORMAT(R8_UNORM,            U8,           VTRI), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
    FORMAT(R8_SNORM,            S8,           VTRI), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
    FORMAT(R8_UINT,             U8,           VTRI), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
    FORMAT(R8_SINT,             S8,           VTRI), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
+   FORMAT(R8_SRGB,             U8,           _TR_),
+   FORMAT(R8_USCALED,          U8,           V___),
+   FORMAT(R8_SSCALED,          S8,           V___),
    FORMAT(R8G8_UNORM,          U8U8,         VTRI), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
    FORMAT(R8G8_SNORM,          S8S8,         VTRI), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
    FORMAT(R8G8_SSCALED,        S8S8,         V___), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
    FORMAT(R8G8_UINT,           U8U8,         VTRI), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
    FORMAT(R8G8_SINT,           S8S8,         VTRI), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
+   FORMAT(R8G8_SRGB,           U8U8,         _TR_),
+   FORMAT(R8G8_USCALED,        U8U8,         V___),
    /* The TPU only samples 24-bit texels correctly from strided 2D images. */
    FORMAT(R8G8B8_UINT,         U8U8U8,       V___), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
+   FORMAT(R8G8B8_UNORM,        U8U8U8,       V___),
+   FORMAT(R8G8B8_SNORM,        S8S8S8,       V___),
+   FORMAT(R8G8B8_USCALED,      U8U8U8,       V___),
+   FORMAT(R8G8B8_SSCALED,      S8S8S8,       V___),
+   FORMAT(R8G8B8_SINT,         S8S8S8,       V___),
+   FORMAT(B8G8R8_UNORM,        U8U8U8,       V___),
+   FORMAT(B8G8R8_SNORM,        S8S8S8,       V___),
+   FORMAT(B8G8R8_USCALED,      U8U8U8,       V___),
+   FORMAT(B8G8R8_SSCALED,      S8S8S8,       V___),
+   FORMAT(B8G8R8_UINT,         U8U8U8,       V___),
+   FORMAT(B8G8R8_SINT,         S8S8S8,       V___),
    FORMAT(R8G8B8A8_UNORM,      U8U8U8U8,     VTRI), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
    FORMAT(R8G8B8A8_SNORM,      S8S8S8S8,     VTRI), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
    FORMAT(R8G8B8A8_UINT,       U8U8U8U8,     VTRI), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
    FORMAT(R8G8B8A8_SINT,       S8S8S8S8,     VTRI), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
    FORMAT(R8G8B8A8_SRGB,       U8U8U8U8,     _TR_), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
+   FORMAT(R8G8B8A8_USCALED,    U8U8U8U8,     V___),
+   FORMAT(R8G8B8A8_SSCALED,    S8S8S8S8,     V___),
    FORMAT(B8G8R8A8_UNORM,      U8U8U8U8,     VTR_), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
    FORMAT(B8G8R8A8_SRGB,       U8U8U8U8,     _TR_), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
+   FORMAT(B8G8R8A8_SNORM,      S8S8S8S8,     VTR_),
+   FORMAT(B8G8R8A8_UINT,       U8U8U8U8,     VTR_),
+   FORMAT(B8G8R8A8_SINT,       S8S8S8S8,     VTR_),
+   FORMAT(B8G8R8A8_USCALED,    U8U8U8U8,     V___),
+   FORMAT(B8G8R8A8_SSCALED,    S8S8S8S8,     V___),
    FORMAT(A8B8G8R8_UNORM,      U8U8U8U8,     VTR_), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
    FORMAT(A8B8G8R8_SNORM,      S8S8S8S8,     VTR_), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
    FORMAT(A8B8G8R8_UINT,       U8U8U8U8,     VTR_), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
@@ -102,6 +130,7 @@ static const struct pvr_format pvr_volcanic_format_table[] = {
    FORMAT(B10G10R10A2_SNORM,   A2R10B10G10,  V___), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
    FORMAT(B10G10R10A2_USCALED, A2R10B10G10,  V___), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
    FORMAT(B10G10R10A2_SSCALED, A2R10B10G10,  V___), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
+   FORMAT_PBE(B10G10R10A2_UINT, A2R10B10G10, VOLCANIC_PBESTATE_PACKMODE_U32, VTR_),
    FORMAT(R10G10B10A2_UNORM,   A2R10B10G10,  VTRI), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
    FORMAT(R10G10B10A2_SNORM,   A2R10B10G10,  V___), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
    FORMAT(R10G10B10A2_USCALED, A2R10B10G10,  V___), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
@@ -111,19 +140,29 @@ static const struct pvr_format pvr_volcanic_format_table[] = {
    FORMAT(R16_SNORM,           S16,          VTRI), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
    FORMAT(R16_UINT,            U16,          VTRI), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
    FORMAT(R16_SINT,            S16,          VTRI), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
+   FORMAT(R16_USCALED,         U16,          V___),
+   FORMAT(R16_SSCALED,         S16,          V___),
    FORMAT(R16_FLOAT,           F16,          VTRI), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
    FORMAT(R16G16_UNORM,        U16U16,       VTRI), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
    FORMAT(R16G16_SNORM,        S16S16,       VTRI), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
    FORMAT(R16G16_UINT,         U16U16,       VTRI), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
    FORMAT(R16G16_SINT,         S16S16,       VTRI), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
+   FORMAT(R16G16_USCALED,      U16U16,       V___),
+   FORMAT(R16G16_SSCALED,      S16S16,       V___),
    FORMAT(R16G16_FLOAT,        F16F16,       VTRI), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
    FORMAT(R16G16B16_SNORM,     S16S16S16,    VTR_), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
    FORMAT(R16G16B16_UINT,      U16U16U16,    VTR_), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
    FORMAT(R16G16B16_SINT,      S16S16S16,    VTR_), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
+   FORMAT(R16G16B16_USCALED,   U16U16U16,    V___),
+   FORMAT(R16G16B16_SSCALED,   S16S16S16,    V___),
+   FORMAT(R16G16B16_UNORM,     U16U16U16,    VTR_),
+   FORMAT(R16G16B16_FLOAT,     F16F16F16,    VTR_),
    FORMAT(R16G16B16A16_UNORM,  U16U16U16U16, VTRI), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
    FORMAT(R16G16B16A16_SNORM,  S16S16S16S16, VTRI), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
    FORMAT(R16G16B16A16_UINT,   U16U16U16U16, VTRI), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
    FORMAT(R16G16B16A16_SINT,   S16S16S16S16, VTRI), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
+   FORMAT(R16G16B16A16_USCALED,U16U16U16U16, V___),
+   FORMAT(R16G16B16A16_SSCALED,S16S16S16S16, V___),
    FORMAT(R16G16B16A16_FLOAT,  F16F16F16F16, VTRI), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
    FORMAT(R32_UINT,            U32,          VTRI), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
    FORMAT(R32_SINT,            S32,          VTRI), /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */

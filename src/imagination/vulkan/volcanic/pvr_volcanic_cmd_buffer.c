@@ -12077,8 +12077,11 @@ pvr_volcanic_bgnd_load_prepare_image(const struct pvr_image_view *iview,
     * already has both bytes in the order needed by the accumulator.
     */
    const bool narrow_sint = bytes <= 2U && vk_format_is_sint(format);
+   /* These need the swizzle, and the unsigned fetch for the same reason. */
+   const bool bgra_int = format == VK_FORMAT_B8G8R8A8_UINT ||
+                         format == VK_FORMAT_B8G8R8A8_SINT;
    const bool raw =
-      !ycbcr && bytes == accum_bytes &&
+      !ycbcr && !bgra_int && bytes == accum_bytes &&
       (narrow_sint || bytes == 4U || bytes == 8U || bytes == 12U || bytes == 16U) &&
       accum_fmt != PVR_PBE_ACCUM_FORMAT_U8 &&
       accum_fmt != PVR_PBE_ACCUM_FORMAT_S8;
@@ -12104,8 +12107,14 @@ pvr_volcanic_bgnd_load_prepare_image(const struct pvr_image_view *iview,
       image.swiz3 = VOLCANIC_TEXSTATE_SWIZ_SRCCHAN_3;
       pvr_cmd_pack(TEXSTATE_IMAGE_WORD0)(img_words, &image);
    }
+   if (bgra_int) {
+      pvr_cmd_struct(TEXSTATE_IMAGE_WORD0) image =
+         pvr_csb_unpack(img_words, TEXSTATE_IMAGE_WORD0);
+      image.texformat = VOLCANIC_TEXSTATE_FORMAT_U8U8U8U8;
+      pvr_cmd_pack(TEXSTATE_IMAGE_WORD0)(img_words, &image);
+   }
    *out_bytes = bytes;
-   *out_accum_fmt = accum_fmt;
+   *out_accum_fmt = bgra_int ? PVR_PBE_ACCUM_FORMAT_UINT8 : accum_fmt;
    *out_accum_bytes = accum_bytes;
    *out_raw = raw;
 }
@@ -13027,6 +13036,11 @@ pvr_volcanic_get_pbe_format_props(VkFormat format)
          channels[c] = swizzle[c] == PIPE_SWIZZLE_1 ? VOLCANIC_PBESTATE_SWIZ_ONE
                                                     : VOLCANIC_PBESTATE_SWIZ_ZERO;
    }
+   /* Its output is packed in the order of the format already. */
+   if (format == VK_FORMAT_A2R10G10B10_UINT_PACK32) {
+      for (unsigned c = 0; c < ARRAY_SIZE(channels); c++)
+         channels[c] = VOLCANIC_PBESTATE_SWIZ_SOURCE_CHAN0 + c;
+   }
 
    if (likely(idx < PVR_VOLCANIC_PBE_FMT_LUT_SIZE &&
               packmode <= 0xfffU && blocksize <= 0xffU && accum_dwords <= 0xffU &&
@@ -13541,7 +13555,10 @@ setup_color_store(struct pvr_volcanic_cmd_buffer *cmd_buffer,
    pbe_info.norm = fmt_props.norm;
    pbe_info.dither = cmd_buffer->dithering && fmt_props.norm;
    pbe_info.average = average;
-   pbe_info.gamma_reg = fmt_props.is_srgb ? 1U : 0U;
+   /* One bit per channel for two-channel formats. */
+   pbe_info.gamma_reg = !fmt_props.is_srgb             ? 0U
+                        : format == VK_FORMAT_R8G8_SRGB ? 3U
+                                                        : 1U;
    pbe_info.linestride = layout.rowPitch / fmt_props.blocksize;
    const uint32_t mip_phys_w =
       MAX2(u_minify(img->planes[0].physical_extent.width,

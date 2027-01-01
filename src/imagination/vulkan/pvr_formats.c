@@ -334,7 +334,9 @@ pvr_get_image_format_features2(struct pvr_physical_device *pdevice,
                   VK_FORMAT_FEATURE_2_TRANSFER_DST_BIT;
 
          if (!vk_format_is_int(vk_format) &&
-             !vk_format_is_depth_or_stencil(vk_format) &&
+             (!vk_format_is_depth_or_stencil(vk_format) ||
+              (vk_format == VK_FORMAT_D16_UNORM &&
+               pdevice->dev_info.ident.arch == PVR_DEVICE_ARCH_VOLCANIC)) &&
              (first_component_size < 32 ||
               vk_format_is_block_compressed(vk_format))) {
             flags |= VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
@@ -482,6 +484,10 @@ pvr_get_buffer_format_features2(struct pvr_physical_device *pdevice,
       } else if (vk_format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 ||
                  vk_format == VK_FORMAT_A2B10G10R10_UINT_PACK32) {
          flags |= VK_FORMAT_FEATURE_2_UNIFORM_TEXEL_BUFFER_BIT;
+      } else if (pdevice->dev_info.ident.arch == PVR_DEVICE_ARCH_VOLCANIC &&
+                 (vk_format == VK_FORMAT_A2R10G10B10_UNORM_PACK32 ||
+                  vk_format == VK_FORMAT_A2R10G10B10_UINT_PACK32)) {
+         flags |= VK_FORMAT_FEATURE_2_UNIFORM_TEXEL_BUFFER_BIT;
       }
    }
 
@@ -518,9 +524,29 @@ pvr_get_buffer_format_features2(struct pvr_physical_device *pdevice,
    case VK_FORMAT_B10G11R11_UFLOAT_PACK32:
       flags |= VK_FORMAT_FEATURE_2_UNIFORM_TEXEL_BUFFER_BIT;
       FALLTHROUGH;
+   case VK_FORMAT_R8_UNORM:
+   case VK_FORMAT_R8_SNORM:
+   case VK_FORMAT_R8_UINT:
+   case VK_FORMAT_R8_SINT:
+   case VK_FORMAT_R8G8_UNORM:
+   case VK_FORMAT_R8G8_SNORM:
+   case VK_FORMAT_R8G8_UINT:
+   case VK_FORMAT_R8G8_SINT:
+   case VK_FORMAT_A8_UNORM:
+   case VK_FORMAT_R16_UNORM:
    case VK_FORMAT_R16_SNORM:
-   case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
+   case VK_FORMAT_R16_UINT:
+   case VK_FORMAT_R16_SINT:
+   case VK_FORMAT_R16_SFLOAT:
+   case VK_FORMAT_R16G16_UNORM:
+   case VK_FORMAT_R16G16_SNORM:
+   case VK_FORMAT_R16G16_UINT:
+   case VK_FORMAT_R16G16_SINT:
    case VK_FORMAT_R16G16_SFLOAT:
+   case VK_FORMAT_R16G16B16A16_UNORM:
+   case VK_FORMAT_R16G16B16A16_SNORM:
+   case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
+   case VK_FORMAT_A2B10G10R10_UINT_PACK32:
       if (pdevice->dev_info.ident.arch == PVR_DEVICE_ARCH_VOLCANIC)
          flags |= VK_FORMAT_FEATURE_2_STORAGE_TEXEL_BUFFER_BIT;
       break;

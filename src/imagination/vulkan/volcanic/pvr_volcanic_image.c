@@ -373,6 +373,7 @@ VkResult PVR_PER_ARCH(CreateImageView)(VkDevice _device,
    pvr_volcanic_compose_tex_swizzle(iview->vk.view_format,
                                     swizzle_mapping,
                                     tex_info.swiz);
+   tex_info.alpha_lsb = tex_desc->swizzle[3] == PIPE_SWIZZLE_X;
 
    pvr_volcanic_pack_tex_words(tex_memlayout, &tex_info, words);
 
@@ -455,6 +456,7 @@ void pvr_volcanic_pack_buffer_view(pvr_dev_addr_t addr,
       .texaddr = addr,
    };
    pvr_volcanic_compose_tex_swizzle(format, NULL, tex_info.swiz);
+   tex_info.alpha_lsb = vk_format_description(format)->swizzle[3] == PIPE_SWIZZLE_X;
 
    pvr_volcanic_pack_tex_stride_image_words(&tex_info, words);
    state->words[0] = words[0];

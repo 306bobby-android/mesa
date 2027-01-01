@@ -186,6 +186,8 @@ struct pvr_volcanic_tex_image_info {
    bool mipmaps_present;
    bool astc_ldr;
    bool srgb;
+   /* Alpha is the first channel of the format. */
+   bool alpha_lsb;
    bool has_swizzle;
    uint8_t swiz[4];
    pvr_dev_addr_t texaddr;

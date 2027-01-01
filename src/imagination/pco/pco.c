@@ -552,6 +552,7 @@ enum pco_pck_format pco_pipe_to_pck_format(enum pipe_format format,
    *split = false;
 
    switch (format) {
+   case PIPE_FORMAT_A8_UNORM:
    case PIPE_FORMAT_R8_UNORM:
    case PIPE_FORMAT_R8G8_UNORM:
    case PIPE_FORMAT_R8G8B8_UNORM:
@@ -675,7 +676,8 @@ uint32_t pco_setup_pck_info(enum pipe_format format)
       if (util_format_is_pure_integer(format) && desc->nr_channels > 1U &&
           desc->channel[0].size < 32U) {
          pck_info |= desc->channel[0].size << PVR_PCK_INFO_INT_BITS_OFFSET;
-      } else {
+      } else if (format != PIPE_FORMAT_A8_UNORM) {
+         /* Stores of A8 take another channel than those of R8. */
          pck_info |= pck_info_store_bits(pck_format, bytes);
       }
    }
