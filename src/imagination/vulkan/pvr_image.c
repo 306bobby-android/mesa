@@ -910,6 +910,7 @@ VkResult pvr_BindImageMemory2(VkDevice _device,
 
       if (result == VK_SUCCESS) {
          result = pvr_bind_memory(device,
+                                  device->heaps.general_heap,
                                   mem,
                                   offset,
                                   image->total_size,

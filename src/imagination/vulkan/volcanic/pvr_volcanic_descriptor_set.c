@@ -7,6 +7,7 @@
 #include "pvr_descriptor_set.h"
 
 #include <inttypes.h>
+#include <stdalign.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -990,6 +991,160 @@ static void pvr_volcanic_write_inline_block(
       data += count;
       size -= count;
       element += count;
+   }
+}
+
+static_assert(PCO_VOLCANIC_DESC_BUF_COMBINED_SAMPLER +
+                    sizeof(struct pvr_sampler_descriptor) <=
+                 PCO_VOLCANIC_DESC_BUF_COMBINED_SIZE,
+              "Combined descriptors don't fit.");
+static_assert(PCO_VOLCANIC_DESC_BUF_SAMPLER_STATE +
+                    sizeof(struct pvr_volcanic_sampler_states) ==
+                 PCO_VOLCANIC_DESC_BUF_SAMPLER_SIZE,
+              "Sampler descriptors don't fit.");
+
+/* Writes a descriptor the way a set in memory has it, then puts its shader
+ * words and its texture state together.
+ */
+static void pvr_volcanic_write_buffer_descriptor(struct pvr_device *device,
+                                                 const VkDescriptorGetInfoEXT *info,
+                                                 uint8_t *out)
+{
+   alignas(16) uint8_t desc[PVR_MAX_DESCRIPTOR_SIZE] = { 0 };
+   alignas(16) uint8_t tex[sizeof(struct pvr_volcanic_sampler_states)] = { 0 };
+   /* Whoever reads it is unknown, as with update after bind. */
+   struct pvr_descriptor_set_layout_binding binding = {
+      .type = info->type,
+      .flags = VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT,
+      .descriptor_count = 1,
+      .dynamic_buffer_idx = ~0U,
+      .stride = sizeof(desc),
+      .tex_state_stride = sizeof(tex),
+      .sampled_slot_offset = ~0U,
+   };
+   struct pvr_descriptor_set_layout layout = {
+      .binding_count = 1,
+      .bindings = &binding,
+      .size = sizeof(desc),
+      .has_update_after_bind = true,
+      .in_memory = true,
+   };
+   struct pvr_descriptor_set set = {
+      .layout = &layout,
+      .size = sizeof(desc),
+      .mapping = desc,
+      .tex_state_mapping = tex,
+   };
+
+   switch (info->type) {
+   case VK_DESCRIPTOR_TYPE_SAMPLER: {
+      VK_FROM_HANDLE(pvr_sampler, sampler, *info->data.pSampler);
+      pvr_volcanic_write_sampler(&set, &binding, 0, sampler, VK_FORMAT_UNDEFINED,
+                                 info->type, false);
+      memcpy(out, desc, sizeof(struct pvr_sampler_descriptor));
+      memcpy(out + PCO_VOLCANIC_DESC_BUF_SAMPLER_STATE, tex,
+             sizeof(struct pvr_volcanic_sampler_states));
+      return;
+   }
+
+   case VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER: {
+      const VkDescriptorImageInfo *image = info->data.pCombinedImageSampler;
+      VK_FROM_HANDLE(pvr_image_view, iview, image ? image->imageView : VK_NULL_HANDLE);
+      VK_FROM_HANDLE(pvr_sampler, sampler, image ? image->sampler : VK_NULL_HANDLE);
+      const uint32_t image_size = sizeof(struct pvr_image_descriptor);
+
+      pvr_volcanic_write_combined(device, &set, &binding, 0, iview, sampler);
+      memcpy(out, desc, image_size);
+      memcpy(out + PCO_VOLCANIC_DESC_BUF_TEX_STATE, tex,
+             image_size + sizeof(sampler->descriptor.words));
+      memcpy(out + PCO_VOLCANIC_DESC_BUF_COMBINED_SAMPLER, desc + image_size,
+             sizeof(struct pvr_sampler_descriptor));
+      return;
+   }
+
+   case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE:
+   case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE:
+   case VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT: {
+      /* All of them are the same pointer type at the same place. */
+      const VkDescriptorImageInfo *image = info->data.pSampledImage;
+      VK_FROM_HANDLE(pvr_image_view, iview, image ? image->imageView : VK_NULL_HANDLE);
+
+      pvr_volcanic_write_image(device, &set, &binding, 0, iview, info->type);
+      break;
+   }
+
+   case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
+   case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER: {
+      const VkDescriptorAddressInfoEXT *buffer = info->data.pUniformTexelBuffer;
+      struct pvr_image_descriptor state = { 0 };
+
+      if (buffer && buffer->address) {
+         const uint32_t elements =
+            buffer->range / vk_format_get_blocksize(buffer->format);
+         pvr_volcanic_pack_buffer_view(PVR_DEV_ADDR(buffer->address),
+                                       buffer->format, elements, &state);
+      }
+      memcpy(desc, &state, sizeof(state));
+      memcpy(tex, state.words, sizeof(state.words));
+      break;
+   }
+
+   case VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:
+   case VK_DESCRIPTOR_TYPE_STORAGE_BUFFER: {
+      const VkDescriptorAddressInfoEXT *buffer = info->data.pUniformBuffer;
+      struct pvr_buffer_descriptor state = { 0 };
+
+      if (buffer && buffer->address) {
+         state.addr = buffer->address;
+         state.size = MIN2(buffer->range, UINT32_MAX);
+      } else if (device->null_state.zero_bo) {
+         state.addr = device->null_state.zero_bo->vma->dev_addr.addr;
+      }
+      memcpy(out, &state, sizeof(state));
+      return;
+   }
+
+   default:
+      UNREACHABLE("Not a descriptor buffer type");
+   }
+
+   memcpy(out, desc, sizeof(struct pvr_image_descriptor));
+   memcpy(out + PCO_VOLCANIC_DESC_BUF_TEX_STATE, tex,
+          sizeof(struct pvr_image_descriptor));
+}
+
+void PVR_PER_ARCH(GetDescriptorEXT)(VkDevice _device,
+                                    const VkDescriptorGetInfoEXT *pDescriptorInfo,
+                                    size_t dataSize,
+                                    void *pDescriptor)
+{
+   VK_FROM_HANDLE(pvr_device, device, _device);
+   alignas(16) uint8_t data[PCO_VOLCANIC_DESC_BUF_SAMPLER_SIZE] = { 0 };
+
+   assert(dataSize <= sizeof(data));
+   pvr_volcanic_write_buffer_descriptor(device, pDescriptorInfo, data);
+   memcpy(pDescriptor, data, MIN2(dataSize, sizeof(data)));
+}
+
+/* A set of embedded immutable samplers, ready to be copied to the GPU. */
+void pvr_volcanic_write_embedded_samplers(struct pvr_device *device,
+                                          const struct pvr_descriptor_set_layout *layout,
+                                          uint8_t *data)
+{
+   for (uint32_t b = 0; b < layout->binding_count; b++) {
+      const struct pvr_descriptor_set_layout_binding *binding = &layout->bindings[b];
+
+      for (uint32_t i = 0; i < binding->immutable_sampler_count; i++) {
+         const VkSampler sampler = pvr_sampler_to_handle(binding->immutable_samplers[i]);
+         const VkDescriptorGetInfoEXT info = {
+            .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_GET_INFO_EXT,
+            .type = VK_DESCRIPTOR_TYPE_SAMPLER,
+            .data.pSampler = &sampler,
+         };
+
+         pvr_volcanic_write_buffer_descriptor(
+            device, &info, data + binding->offset + i * binding->stride);
+      }
    }
 }
 

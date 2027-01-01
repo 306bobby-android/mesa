@@ -3114,6 +3114,127 @@ void PVR_PER_ARCH(CmdBindDescriptorSets2KHR)(
    }
 }
 
+/* Binds the descriptors at an address as if they were an ordinary set. Deferred
+ * draws keep pointers to sets, so one never changes.
+ */
+static void pvr_volcanic_bind_set_at(struct pvr_volcanic_cmd_buffer *cmd,
+                                     VkShaderStageFlags stages,
+                                     uint32_t set_idx,
+                                     struct pvr_descriptor_set_layout *layout,
+                                     uint64_t addr)
+{
+   const struct pvr_descriptor_set **bound[] = {
+      (stages & VK_SHADER_STAGE_COMPUTE_BIT) ? &cmd->compute_desc_sets[set_idx] : NULL,
+      (stages & VK_SHADER_STAGE_ALL_GRAPHICS) ? &cmd->draw.gfx_desc_sets[set_idx] : NULL,
+   };
+   const struct pvr_descriptor_set *set = NULL;
+
+   for (unsigned i = 0; i < ARRAY_SIZE(bound); i++) {
+      const struct pvr_descriptor_set *old = bound[i] ? *bound[i] : NULL;
+      if (old && old->layout == layout && layout->in_buffer &&
+          old->dev_addr.addr == addr)
+         set = old;
+   }
+
+   if (!set) {
+      uint32_t base_idx;
+      if (!pvr_volcanic_tex_state_index(cmd, cmd->device->heaps.texture_state_heap,
+                                        PVR_DEV_ADDR(addr), layout->size / 16U,
+                                        &base_idx))
+         return;
+
+      struct pvr_descriptor_set *new_set =
+         vk_zalloc(&cmd->vk.pool->alloc, sizeof(*new_set), 8U,
+                   VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
+      struct pvr_descriptor_set **slot =
+         new_set ? util_dynarray_grow(&cmd->push_set_snapshots,
+                                      struct pvr_descriptor_set *, 1)
+                 : NULL;
+      if (!slot) {
+         vk_free(&cmd->vk.pool->alloc, new_set);
+         cmd->status = vk_error(cmd->device, VK_ERROR_OUT_OF_HOST_MEMORY);
+         return;
+      }
+      vk_descriptor_set_layout_ref(&layout->vk);
+      new_set->layout = layout;
+      new_set->size = layout->size;
+      new_set->dev_addr = PVR_DEV_ADDR(addr);
+      new_set->tex_state_base_idx = base_idx;
+      if (layout->has_variable_descriptor_count)
+         new_set->variable_descriptor_count =
+            layout->bindings[layout->variable_binding].descriptor_count;
+      *slot = new_set;
+      set = new_set;
+   }
+
+   for (unsigned i = 0; i < ARRAY_SIZE(bound); i++) {
+      if (bound[i])
+         *bound[i] = set;
+   }
+}
+
+void PVR_PER_ARCH(CmdBindDescriptorBuffersEXT)(
+   VkCommandBuffer commandBuffer,
+   uint32_t bufferCount,
+   const VkDescriptorBufferBindingInfoEXT *pBindingInfos)
+{
+   VK_FROM_HANDLE(pvr_volcanic_cmd_buffer, cmd, commandBuffer);
+
+   assert(bufferCount <= ARRAY_SIZE(cmd->desc_buffers));
+   for (uint32_t i = 0; i < bufferCount; i++)
+      cmd->desc_buffers[i] = pBindingInfos[i].address;
+}
+
+void PVR_PER_ARCH(CmdSetDescriptorBufferOffsets2EXT)(
+   VkCommandBuffer commandBuffer,
+   const VkSetDescriptorBufferOffsetsInfoEXT *pInfo)
+{
+   VK_FROM_HANDLE(pvr_volcanic_cmd_buffer, cmd, commandBuffer);
+   VK_FROM_HANDLE(vk_pipeline_layout, pipe_layout, pInfo->layout);
+
+   for (uint32_t i = 0; i < pInfo->setCount; i++) {
+      const uint32_t set_idx = pInfo->firstSet + i;
+      if (!pipe_layout || set_idx >= pipe_layout->set_count ||
+          !pipe_layout->set_layouts[set_idx])
+         continue;
+      pvr_volcanic_bind_set_at(
+         cmd, pInfo->stageFlags, set_idx,
+         vk_to_pvr_descriptor_set_layout(pipe_layout->set_layouts[set_idx]),
+         cmd->desc_buffers[pInfo->pBufferIndices[i]] + pInfo->pOffsets[i]);
+   }
+}
+
+void PVR_PER_ARCH(CmdBindDescriptorBufferEmbeddedSamplers2EXT)(
+   VkCommandBuffer commandBuffer,
+   const VkBindDescriptorBufferEmbeddedSamplersInfoEXT *pInfo)
+{
+   VK_FROM_HANDLE(pvr_volcanic_cmd_buffer, cmd, commandBuffer);
+   VK_FROM_HANDLE(vk_pipeline_layout, pipe_layout, pInfo->layout);
+
+   if (!pipe_layout || pInfo->set >= pipe_layout->set_count ||
+       !pipe_layout->set_layouts[pInfo->set])
+      return;
+
+   struct pvr_descriptor_set_layout *layout =
+      vk_to_pvr_descriptor_set_layout(pipe_layout->set_layouts[pInfo->set]);
+   if (!layout->size)
+      return;
+
+   uint8_t *data = vk_zalloc(&cmd->vk.pool->alloc, layout->size, 16U,
+                             VK_SYSTEM_ALLOCATION_SCOPE_COMMAND);
+   if (!data) {
+      cmd->status = vk_error(cmd->device, VK_ERROR_OUT_OF_HOST_MEMORY);
+      return;
+   }
+
+   pvr_dev_addr_t addr;
+   pvr_volcanic_write_embedded_samplers(cmd->device, layout, data);
+   if (pvr_volcanic_cmd_upload_in_heap(cmd, cmd->device->heaps.texture_state_heap,
+                                       layout->size, 64U, data, &addr))
+      pvr_volcanic_bind_set_at(cmd, pInfo->stageFlags, pInfo->set, layout, addr.addr);
+   vk_free(&cmd->vk.pool->alloc, data);
+}
+
 static size_t
 pvr_volcanic_push_storage_new_cap(size_t needed)
 {
@@ -4229,6 +4350,7 @@ ds_barrier_aspects_written(const struct pvr_volcanic_cmd_buffer *cmd,
     VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT | \
     VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | \
     VK_ACCESS_2_CONDITIONAL_RENDERING_READ_BIT_EXT | \
+    VK_ACCESS_2_DESCRIPTOR_BUFFER_READ_BIT_EXT | \
     VK_ACCESS_2_MEMORY_READ_BIT)
 
 #define PVR_VOLCANIC_STORAGE_OR_MEMORY_WRITE_ACCESS \
@@ -4432,6 +4554,7 @@ static bool compute_write_needs_split(VkPipelineStageFlags2 src_stages,
           (dst_access & (VK_ACCESS_2_SHADER_READ_BIT |
                          VK_ACCESS_2_SHADER_STORAGE_READ_BIT |
                          VK_ACCESS_2_SHADER_SAMPLED_READ_BIT |
+                         VK_ACCESS_2_DESCRIPTOR_BUFFER_READ_BIT_EXT |
                          VK_ACCESS_2_MEMORY_READ_BIT));
 }
 

@@ -2476,6 +2476,9 @@ struct pvr_volcanic_cmd_buffer {
    struct pvr_volcanic_push_set push_set_compute;
    struct util_dynarray push_set_snapshots;
 
+   /* VK_EXT_descriptor_buffer. Sets at an address are in push_set_snapshots. */
+   uint64_t desc_buffers[PVR_VOLCANIC_MAX_DESCRIPTOR_BUFFERS];
+
    /* References to the device's memory for shaders with common.scratch > 0 and
     * with spilled_temps > 0. Other command buffers use the same memory, see
     * pvr_volcanic_shared_scratch_get().
@@ -2965,6 +2968,15 @@ static inline void pvr_volcanic_pack_texel_buffer_shared(
 }
 
 struct vk_descriptor_update_template;
+
+void pvr_volcanic_pack_buffer_view(pvr_dev_addr_t addr,
+                                   VkFormat format,
+                                   uint32_t elements,
+                                   struct pvr_image_descriptor *state);
+
+void pvr_volcanic_write_embedded_samplers(struct pvr_device *device,
+                                          const struct pvr_descriptor_set_layout *layout,
+                                          uint8_t *data);
 
 void pvr_volcanic_write_descriptor_set(struct pvr_device *device,
                                        struct pvr_descriptor_set *set,

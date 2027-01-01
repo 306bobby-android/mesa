@@ -1277,9 +1277,13 @@ static pco_ref trans_in_memory_tex_slot(trans_ctx *tctx,
    uint32_t slot_off = bdata->tex_slot_offset;
    if (is_smp && pco_smp_is_img_smp(bdata, flags))
       slot_off += 2U;
-   if (is_smp && pco_smp_is_separate(bdata, flags) &&
-       (flags & PCO_SMP_STATE_FLAG_GATHER))
-      slot_off += PCO_VOLCANIC_SAMPLER_BANK_COUNT;
+   if (is_smp && pco_smp_is_separate(bdata, flags)) {
+      if (desc_set_data->in_buffer)
+         slot_off += (PCO_VOLCANIC_DESC_BUF_SAMPLER_STATE -
+                      PCO_VOLCANIC_DESC_BUF_TEX_STATE) / 16U;
+      if (flags & PCO_SMP_STATE_FLAG_GATHER)
+         slot_off += PCO_VOLCANIC_SAMPLER_BANK_COUNT;
+   }
 
    pco_ref base_idx_reg =
       pco_ref_hwreg(desc_set_data->range.start + 2U, PCO_REG_CLASS_SHARED);
@@ -3048,18 +3052,22 @@ static pco_instr *lower_load_tex_smp_state_meta(trans_ctx *tctx,
       /* Only the sampler state intrinsic has flags. */
       const unsigned intr_flags = smp ? nir_intrinsic_flags(intr) : 0U;
       uint32_t word_off = start_comp;
+      const uint32_t combined_smp_off =
+         common->desc_sets[desc_set].in_buffer
+            ? PCO_VOLCANIC_DESC_BUF_COMBINED_SAMPLER / sizeof(uint32_t)
+            : ROGUE_NUM_TEXSTATE_DWORDS + PCO_IMAGE_META_COUNT;
       if (meta) {
          assert(start_comp + chans <=
                 (smp ? PCO_SAMPLER_META_COUNT : PCO_IMAGE_META_COUNT));
          word_off += ROGUE_NUM_TEXSTATE_DWORDS;
          if (smp && pco_smp_is_img_smp(bdata, intr_flags))
-            word_off += PCO_IMAGE_META_COUNT + ROGUE_NUM_TEXSTATE_DWORDS;
+            word_off += combined_smp_off;
       } else {
          /* The metadata of an image can be loaded along with its state. */
          assert(start_comp + chans <=
                 ROGUE_NUM_TEXSTATE_DWORDS + (smp ? 0U : PCO_IMAGE_META_COUNT));
          if (smp && pco_smp_is_img_smp(bdata, intr_flags))
-            word_off += ROGUE_NUM_TEXSTATE_DWORDS + PCO_IMAGE_META_COUNT;
+            word_off += combined_smp_off;
          if (smp && (intr_flags & PCO_SMP_STATE_FLAG_GATHER))
             word_off += ROGUE_NUM_TEXSTATE_DWORDS + PCO_SAMPLER_META_COUNT;
       }
@@ -3637,6 +3645,8 @@ static pco_instr *trans_is_null_desc(trans_ctx *tctx,
       unsigned num_dwords =
          (bdata->is_img_smp || bdata->is_mutable)
             ? ROGUE_NUM_TEXSTATE_DWORDS
+         : common->desc_sets[desc_set].in_buffer
+            ? MIN2(bdata->stride, PCO_VOLCANIC_DESC_BUF_TEX_STATE) / 4U
             : (bdata->stride / 4U);
       pco_ref desc_words = pco_ref_new_ssa(tctx->func, 32, num_dwords);
       trans_load_in_memory_dwords(tctx,

@@ -259,6 +259,22 @@ enum pco_image_meta {
 /* Separate Volcanic samplers have normal and gather runs of heap slots. */
 #define PCO_VOLCANIC_SAMPLER_BANK_COUNT 6U
 
+/* Descriptors in descriptor buffers. Every type keeps its shader words and
+ * texture state at fixed places, because mutable descriptors can hold any:
+ *
+ *   image:    shader words 0, texture state 32
+ *   combined: image words 0, texture state 32 (image) and 64 (sampler),
+ *             sampler words 80
+ *   sampler:  shader words 0, texture state 64
+ */
+#define PCO_VOLCANIC_DESC_BUF_TEX_STATE 32U
+#define PCO_VOLCANIC_DESC_BUF_COMBINED_SAMPLER 80U
+#define PCO_VOLCANIC_DESC_BUF_SAMPLER_STATE 64U
+#define PCO_VOLCANIC_DESC_BUF_BUFFER_SIZE 16U
+#define PCO_VOLCANIC_DESC_BUF_IMAGE_SIZE 64U
+#define PCO_VOLCANIC_DESC_BUF_COMBINED_SIZE 128U
+#define PCO_VOLCANIC_DESC_BUF_SAMPLER_SIZE 256U
+
 /** PCO sampler descriptor metadata. */
 enum pco_sampler_meta {
    PCO_SAMPLER_META_COMPARE_OP,
@@ -327,6 +343,9 @@ typedef struct _pco_descriptor_set_data {
 
    bool used; /** Whether the descriptor set is used by the shader. */
    bool in_memory; /** True when descriptors live in GPU memory + tex_state_bo. */
+
+   /** In memory, with the texture state inside of each descriptor. */
+   bool in_buffer;
    bool dynamic_access; /** True when any binding in the set is dynamically indexed. */
 } pco_descriptor_set_data;
 

@@ -551,6 +551,7 @@ pvr_volcanic_hash_pipeline_layout(struct mesa_blake3 *ctx,
          set_layout->binding_count,
          set_layout->in_memory,
          set_layout->in_memory_for_size,
+         set_layout->in_buffer,
       };
       _mesa_blake3_update(ctx, sl_meta, sizeof(sl_meta));
       for (uint32_t b = 0U; b < set_layout->binding_count; b++) {
@@ -3656,6 +3657,7 @@ static void pvr_volcanic_init_descriptors_for_stages(
 
       if (!draw && !compute)
          desc_set_data->in_memory = set_layout->in_memory;
+      desc_set_data->in_buffer = set_layout->in_buffer;
       desc_set_data->binding_count = set_layout->binding_count;
       desc_set_data->bindings =
          rzalloc_array_size(mem_ctx,

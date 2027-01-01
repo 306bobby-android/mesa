@@ -406,6 +406,42 @@ void PVR_PER_ARCH(DestroyImageView)(VkDevice _device,
    vk_image_view_destroy(&device->vk, pAllocator, &iview->vk);
 }
 
+void pvr_volcanic_pack_buffer_view(pvr_dev_addr_t addr,
+                                   VkFormat format,
+                                   uint32_t elements,
+                                   struct pvr_image_descriptor *state)
+{
+   const uint32_t texformat = pvr_arch_get_tex_format(format);
+   const uint32_t texels = MAX2(elements, 1U);
+   uint64_t words[4] = { 0 };
+   struct pvr_volcanic_tex_image_info tex_info = {
+      .width = MIN2(texels, PVR_BUFFER_VIEW_WIDTH),
+      .height = DIV_ROUND_UP(texels, PVR_BUFFER_VIEW_WIDTH),
+      /* PCO uses 8192 elements per row. This pitch is aligned for every
+       * texel size and is unused when all elements fit in a single row.
+       */
+      .stride = PVR_BUFFER_VIEW_WIDTH,
+      .depth = 1U,
+      .texformat = texformat == VOLCANIC_TEXSTATE_FORMAT_INVALID
+                      ? VOLCANIC_TEXSTATE_FORMAT_U8U8U8U8
+                      : texformat,
+      .num_mip_levels = 1U,
+      .baselevel = 0U,
+      .mipmaps_present = false,
+      .has_swizzle = true,
+      .texaddr = addr,
+   };
+   pvr_volcanic_compose_tex_swizzle(format, NULL, tex_info.swiz);
+
+   pvr_volcanic_pack_tex_stride_image_words(&tex_info, words);
+   state->words[0] = words[0];
+   state->words[1] = words[1];
+   memset(state->meta, 0, sizeof(state->meta));
+   state->meta[PCO_IMAGE_META_BUFFER_ELEMS] = elements;
+   state->meta[PCO_IMAGE_META_PCK_INFO] =
+      pco_setup_pck_info(vk_format_to_pipe_format(format));
+}
+
 VkResult PVR_PER_ARCH(CreateBufferView)(
    VkDevice _device,
    const VkBufferViewCreateInfo *pCreateInfo,
@@ -423,35 +459,9 @@ VkResult PVR_PER_ARCH(CreateBufferView)(
    if (!bview)
       return vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
 
-   const uint32_t texformat = pvr_arch_get_tex_format(bview->vk.format);
-   const uint32_t elements = MAX2(bview->vk.elements, 1U);
-   uint64_t words[4] = { 0 };
-   struct pvr_volcanic_tex_image_info tex_info = {
-      .width = MIN2(elements, PVR_BUFFER_VIEW_WIDTH),
-      .height = DIV_ROUND_UP(elements, PVR_BUFFER_VIEW_WIDTH),
-      /* PCO uses 8192 elements per row. This pitch is aligned for every
-       * texel size and is unused when all elements fit in a single row.
-       */
-      .stride = PVR_BUFFER_VIEW_WIDTH,
-      .depth = 1U,
-      .texformat = texformat == VOLCANIC_TEXSTATE_FORMAT_INVALID
-                      ? VOLCANIC_TEXSTATE_FORMAT_U8U8U8U8
-                      : texformat,
-      .num_mip_levels = 1U,
-      .baselevel = 0U,
-      .mipmaps_present = false,
-      .has_swizzle = true,
-      .texaddr = PVR_DEV_ADDR_OFFSET(buffer->dev_addr, pCreateInfo->offset),
-   };
-   pvr_volcanic_compose_tex_swizzle(pCreateInfo->format, NULL, tex_info.swiz);
-
-   pvr_volcanic_pack_tex_stride_image_words(&tex_info, words);
-   bview->image_state.words[0] = words[0];
-   bview->image_state.words[1] = words[1];
-   memset(bview->image_state.meta, 0, sizeof(bview->image_state.meta));
-   bview->image_state.meta[PCO_IMAGE_META_BUFFER_ELEMS] = bview->vk.elements;
-   bview->image_state.meta[PCO_IMAGE_META_PCK_INFO] =
-      pco_setup_pck_info(vk_format_to_pipe_format(bview->vk.format));
+   pvr_volcanic_pack_buffer_view(PVR_DEV_ADDR_OFFSET(buffer->dev_addr, pCreateInfo->offset),
+                                 bview->vk.format, bview->vk.elements,
+                                 &bview->image_state);
 
    *pView = pvr_buffer_view_to_handle(bview);
    return VK_SUCCESS;

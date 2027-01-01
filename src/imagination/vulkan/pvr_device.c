@@ -761,6 +761,7 @@ void pvr_GetDeviceMemoryCommitment(VkDevice device,
 }
 
 VkResult pvr_bind_memory(struct pvr_device *device,
+                         struct pvr_winsys_heap *heap,
                          struct pvr_device_memory *mem,
                          VkDeviceSize offset,
                          VkDeviceSize size,
@@ -769,7 +770,7 @@ VkResult pvr_bind_memory(struct pvr_device *device,
                          pvr_dev_addr_t *const dev_addr_out)
 {
    VkDeviceSize virt_size =
-      size + (offset & (device->heaps.general_heap->page_size - 1));
+      size + (offset & (heap->page_size - 1));
    struct pvr_winsys_vma *vma;
    pvr_dev_addr_t dev_addr;
    VkResult result;
@@ -787,7 +788,7 @@ VkResult pvr_bind_memory(struct pvr_device *device,
    assert(offset % alignment == 0);
    assert(offset < mem->bo->size);
 
-   result = device->ws->ops->heap_alloc(device->heaps.general_heap,
+   result = device->ws->ops->heap_alloc(heap,
                                         virt_size,
                                         alignment,
                                         &vma);
@@ -841,7 +842,18 @@ VkResult pvr_BindBufferMemory2(VkDevice _device,
       const VkBindMemoryStatus *status =
          vk_find_struct_const(pBindInfos[i].pNext, BIND_MEMORY_STATUS);
 
+      /* Descriptors contain the texture state that the TPU reads, which has to
+       * be in this heap.
+       */
+      struct pvr_winsys_heap *heap = device->heaps.general_heap;
+      if ((buffer->vk.usage &
+           (VK_BUFFER_USAGE_2_RESOURCE_DESCRIPTOR_BUFFER_BIT_EXT |
+            VK_BUFFER_USAGE_2_SAMPLER_DESCRIPTOR_BUFFER_BIT_EXT)) &&
+          device->heaps.texture_state_heap)
+         heap = device->heaps.texture_state_heap;
+
       VkResult result = pvr_bind_memory(device,
+                                        heap,
                                         mem,
                                         pBindInfos[i].memoryOffset,
                                         buffer->vk.size,

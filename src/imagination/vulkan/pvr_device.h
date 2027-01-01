@@ -634,6 +634,7 @@ VkResult pvr_device_memory_import_fd(struct pvr_device *device,
                                      VkDeviceSize aligned_alloc_size);
 
 VkResult pvr_bind_memory(struct pvr_device *device,
+                         struct pvr_winsys_heap *heap,
                          struct pvr_device_memory *mem,
                          VkDeviceSize offset,
                          VkDeviceSize size,

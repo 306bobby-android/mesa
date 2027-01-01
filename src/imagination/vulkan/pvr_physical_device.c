@@ -238,6 +238,7 @@ static void pvr_physical_device_get_supported_extensions(
       .EXT_depth_clamp_zero_one = true,
       .EXT_depth_clip_control = is_volcanic,
       .EXT_depth_clip_enable = true,
+      .EXT_descriptor_buffer = is_volcanic,
       .EXT_descriptor_indexing = is_volcanic,
       .EXT_device_address_binding_report = is_volcanic,
       .EXT_device_memory_report = true,
@@ -591,6 +592,11 @@ static void pvr_physical_device_get_supported_features(
       .memoryMapPlaced = true,
       .memoryMapRangePlaced = false,
       .memoryUnmapReserve = true,
+
+      /* VK_EXT_descriptor_buffer */
+      .descriptorBuffer = is_volcanic,
+      .descriptorBufferImageLayoutIgnored = is_volcanic,
+      .descriptorBufferPushDescriptors = is_volcanic,
 
       /* VK_EXT_mutable_descriptor_type */
       .mutableDescriptorType = is_volcanic,
@@ -1301,6 +1307,34 @@ static bool pvr_physical_device_get_properties(
       /* Vulkan 1.4 / VK_EXT_vertex_attribute_divisor / VK_KHR_vertex_attribute_divisor */
       .maxVertexAttribDivisor = UINT32_MAX,
       .supportsNonZeroFirstInstance = true,
+
+      /* VK_EXT_descriptor_buffer */
+      .combinedImageSamplerDescriptorSingleArray = true,
+      .bufferlessPushDescriptors = true,
+      .descriptorBufferOffsetAlignment = 64U,
+      .maxDescriptorBufferBindings = PVR_VOLCANIC_MAX_DESCRIPTOR_BUFFERS,
+      .maxResourceDescriptorBufferBindings = PVR_VOLCANIC_MAX_DESCRIPTOR_BUFFERS,
+      .maxSamplerDescriptorBufferBindings = PVR_VOLCANIC_MAX_DESCRIPTOR_BUFFERS,
+      .maxEmbeddedImmutableSamplerBindings = PVR_VOLCANIC_MAX_DESCRIPTOR_BUFFERS,
+      .maxEmbeddedImmutableSamplers = UINT32_MAX,
+      .EDBsamplerDescriptorSize = PCO_VOLCANIC_DESC_BUF_SAMPLER_SIZE,
+      .combinedImageSamplerDescriptorSize = PCO_VOLCANIC_DESC_BUF_COMBINED_SIZE,
+      .sampledImageDescriptorSize = PCO_VOLCANIC_DESC_BUF_IMAGE_SIZE,
+      .storageImageDescriptorSize = PCO_VOLCANIC_DESC_BUF_IMAGE_SIZE,
+      .uniformTexelBufferDescriptorSize = PCO_VOLCANIC_DESC_BUF_IMAGE_SIZE,
+      .robustUniformTexelBufferDescriptorSize = PCO_VOLCANIC_DESC_BUF_IMAGE_SIZE,
+      .storageTexelBufferDescriptorSize = PCO_VOLCANIC_DESC_BUF_IMAGE_SIZE,
+      .robustStorageTexelBufferDescriptorSize = PCO_VOLCANIC_DESC_BUF_IMAGE_SIZE,
+      .uniformBufferDescriptorSize = PCO_VOLCANIC_DESC_BUF_BUFFER_SIZE,
+      .robustUniformBufferDescriptorSize = PCO_VOLCANIC_DESC_BUF_BUFFER_SIZE,
+      .storageBufferDescriptorSize = PCO_VOLCANIC_DESC_BUF_BUFFER_SIZE,
+      .robustStorageBufferDescriptorSize = PCO_VOLCANIC_DESC_BUF_BUFFER_SIZE,
+      .inputAttachmentDescriptorSize = PCO_VOLCANIC_DESC_BUF_IMAGE_SIZE,
+      .maxSamplerDescriptorBufferRange = PVR_VOLCANIC_DESCRIPTOR_BUFFER_SPACE,
+      .maxResourceDescriptorBufferRange = PVR_VOLCANIC_DESCRIPTOR_BUFFER_SPACE,
+      .samplerDescriptorBufferAddressSpaceSize = PVR_VOLCANIC_DESCRIPTOR_BUFFER_SPACE,
+      .resourceDescriptorBufferAddressSpaceSize = PVR_VOLCANIC_DESCRIPTOR_BUFFER_SPACE,
+      .descriptorBufferAddressSpaceSize = PVR_VOLCANIC_DESCRIPTOR_BUFFER_SPACE,
 
       /* VK_EXT_custom_border_color */
       .maxCustomBorderColorSamplers =

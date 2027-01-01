@@ -137,6 +137,30 @@ uint32_t pvr_descriptor_tex_state_stride(VkDescriptorType type)
    }
 }
 
+uint32_t pvr_descriptor_buffer_size(VkDescriptorType type)
+{
+   switch (type) {
+   case VK_DESCRIPTOR_TYPE_SAMPLER:
+      return PCO_VOLCANIC_DESC_BUF_SAMPLER_SIZE;
+
+   case VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER:
+      return PCO_VOLCANIC_DESC_BUF_COMBINED_SIZE;
+
+   case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE:
+   case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE:
+   case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
+   case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER:
+   case VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT:
+      return PCO_VOLCANIC_DESC_BUF_IMAGE_SIZE;
+
+   case VK_DESCRIPTOR_TYPE_INLINE_UNIFORM_BLOCK:
+      return 1U;
+
+   default:
+      return PCO_VOLCANIC_DESC_BUF_BUFFER_SIZE;
+   }
+}
+
 static bool pvr_mutable_type_supported(VkDescriptorType type)
 {
    switch (type) {
@@ -266,9 +290,15 @@ VkResult pvr_CreateDescriptorSetLayout(
 
    const bool is_volcanic =
       device->pdevice->dev_info.ident.arch == PVR_DEVICE_ARCH_VOLCANIC;
-   layout->has_update_after_bind =
+   layout->in_buffer =
       is_volcanic &&
-      (layout->flags & VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT);
+      (layout->flags & VK_DESCRIPTOR_SET_LAYOUT_CREATE_DESCRIPTOR_BUFFER_BIT_EXT) &&
+      !(layout->flags & VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR);
+   /* Descriptor buffers may change until the GPU reads them. */
+   layout->has_update_after_bind =
+      layout->in_buffer ||
+      (is_volcanic &&
+       (layout->flags & VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT));
 
    unsigned dynamic_buffer_idx = 0;
    for (unsigned i = 0; i < binding_count; ++i)
@@ -308,6 +338,24 @@ VkResult pvr_CreateDescriptorSetLayout(
          layout_binding->tex_state_stride =
             is_volcanic ? pvr_descriptor_tex_state_stride(binding->descriptorType)
                         : 0U;
+      }
+
+      if (layout->in_buffer) {
+         if (binding->descriptorType == VK_DESCRIPTOR_TYPE_MUTABLE_EXT) {
+            layout_binding->stride = 0U;
+            u_foreach_bit (t, layout_binding->mutable_types_mask)
+               layout_binding->stride =
+                  MAX2(layout_binding->stride, pvr_descriptor_buffer_size(t));
+         } else {
+            layout_binding->stride =
+               pvr_descriptor_buffer_size(binding->descriptorType);
+         }
+         if (layout_binding->tex_state_stride)
+            layout_binding->tex_state_stride = layout_binding->stride;
+         /* Image state needs an even heap slot. */
+         layout->size = ALIGN_POT(layout->size,
+                                  layout_binding->tex_state_stride ? 32U : 16U);
+         layout->tex_state_size = layout->size + PCO_VOLCANIC_DESC_BUF_TEX_STATE;
       }
 
       if (vk_descriptor_type_is_dynamic(binding->descriptorType)) {
@@ -353,7 +401,8 @@ VkResult pvr_CreateDescriptorSetLayout(
             layout->mutable_slot_count += binding->descriptorCount;
       }
 
-      if (bflags & VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT) {
+      if (layout->in_buffer ||
+          (bflags & VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT)) {
          layout->has_update_after_bind = true;
          layout->has_sampled_image_update_after_bind |=
             binding->descriptorType == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE ||
@@ -387,6 +436,10 @@ VkResult pvr_CreateDescriptorSetLayout(
       }
    }
 
+   /* There is no separate texture state. */
+   if (layout->in_buffer)
+      layout->tex_state_size = 0U;
+
    const bool changes_after_recording =
       layout->has_update_after_bind || layout->has_variable_descriptor_count ||
       layout->has_mutable_descriptor;
@@ -418,6 +471,26 @@ err_free_bindings:
    vk_destroy_sorted_bindings(&device->vk, pAllocator, sorted);
 
    return result;
+}
+
+void pvr_GetDescriptorSetLayoutSizeEXT(UNUSED VkDevice _device,
+                                       VkDescriptorSetLayout _layout,
+                                       VkDeviceSize *pLayoutSizeInBytes)
+{
+   VK_FROM_HANDLE(pvr_descriptor_set_layout, layout, _layout);
+
+   *pLayoutSizeInBytes = layout->size;
+}
+
+void pvr_GetDescriptorSetLayoutBindingOffsetEXT(UNUSED VkDevice _device,
+                                                VkDescriptorSetLayout _layout,
+                                                uint32_t binding,
+                                                VkDeviceSize *pOffset)
+{
+   VK_FROM_HANDLE(pvr_descriptor_set_layout, layout, _layout);
+
+   assert(binding < layout->binding_count);
+   *pOffset = layout->bindings[binding].offset;
 }
 
 VkResult pvr_CreateDescriptorPool(VkDevice _device,

@@ -80,6 +80,10 @@ struct pvr_descriptor_set_layout {
     * the bindings that its shader uses in shared registers.
     */
    bool in_memory_for_size;
+   /* VK_EXT_descriptor_buffer: the application owns the memory, and the texture
+    * state is part of each descriptor.
+    */
+   bool in_buffer;
    uint32_t variable_binding;
    uint32_t tex_state_size;
    uint32_t fixed_tex_state_size;
@@ -194,6 +198,7 @@ vk_to_pvr_descriptor_set_layout(struct vk_descriptor_set_layout *layout)
 
 unsigned pvr_descriptor_size(VkDescriptorType type);
 uint32_t pvr_descriptor_tex_state_stride(VkDescriptorType type);
+uint32_t pvr_descriptor_buffer_size(VkDescriptorType type);
 
 #ifdef PVR_PER_ARCH
 

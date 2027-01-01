@@ -81,6 +81,10 @@
 
 #define PVR_XFB_MAX_STREAMS 1U
 #define PVR_VOLCANIC_XFB_MAX_STREAMS 4U
+
+/* VK_EXT_descriptor_buffer. The space is the size of the texture state heap. */
+#define PVR_VOLCANIC_MAX_DESCRIPTOR_BUFFERS 32U
+#define PVR_VOLCANIC_DESCRIPTOR_BUFFER_SPACE (UINT64_C(1) << 32)
 #define PVR_XFB_MAX_BUFFERS 4U
 #define PVR_XFB_PTEMP_ENTRIES_PER_VARYING 3U
 /* Number of 64-bit persistent temps declared by the XFB PDS programs. */
