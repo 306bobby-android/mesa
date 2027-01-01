@@ -546,6 +546,16 @@ bool pvr_volcanic_fbcdc_setup_internal_image(const struct pvr_device *device,
    return true;
 }
 
+void pvr_volcanic_fbcdc_setup_yuv_plane(struct pvr_image *plane, VkFormat format, unsigned index)
+{
+   const int pixfmt =
+      pvr_volcanic_fbcdc_pixfmt_from_tag(pvr_volcanic_get_tex_format(format));
+   assert(pixfmt >= 0);
+   plane->fbcdc.pixfmt = (uint8_t)pixfmt;
+   plane->fbcdc.swizzle = 4U; /* RGBA */
+   plane->fbcdc.decorr_mode = index ? 1U : 0U;
+}
+
 bool pvr_volcanic_fbcdc_setup_external_image(const struct pvr_device *device,
                                              struct pvr_image *image,
                                              uint64_t drm_modifier,
@@ -845,7 +855,7 @@ static VkResult pvr_volcanic_fbcdc_bind_plane(struct pvr_device *device,
       .pixfmt = pixfmt,
       .swizzle = swizzle,
       .lossy = image->fbcdc.lossy,
-      .decorr_mode = 0U,
+      .decorr_mode = image->fbcdc.decorr_mode,
       .twiddled = image->fbcdc.twiddled,
       .tile_shape = image->fbcdc.tile_shape,
       .msaa = image->fbcdc.msaa,

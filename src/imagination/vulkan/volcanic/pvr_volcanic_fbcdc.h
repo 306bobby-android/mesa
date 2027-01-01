@@ -162,6 +162,7 @@ struct pvr_volcanic_fbcdc_image {
    uint8_t tile_shape; /* VOLCANIC_FBCDC_TILE_SHAPE_*: 1=8x8, 2=16x4, 3=32x2 */
    uint8_t pixfmt;
    uint8_t swizzle;
+   uint8_t decorr_mode;
    uint8_t msaa;
    uint32_t slot_index;
    uint32_t header_size;
@@ -252,6 +253,8 @@ void pvr_volcanic_fbcdc_table_finish(struct pvr_device *device,
 bool pvr_volcanic_fbcdc_setup_internal_image(const struct pvr_device *device,
                                              struct pvr_image *image,
                                              const VkImageCreateInfo *pCreateInfo);
+/* Planes of a YUV image are all compressed as its format, not as their own. */
+void pvr_volcanic_fbcdc_setup_yuv_plane(struct pvr_image *plane, VkFormat format, unsigned index);
 bool pvr_volcanic_fbcdc_setup_external_image(const struct pvr_device *device,
                                              struct pvr_image *image,
                                              uint64_t drm_modifier,

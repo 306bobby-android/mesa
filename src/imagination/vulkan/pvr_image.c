@@ -854,6 +854,7 @@ static VkResult pvr_bind_plane_images(struct pvr_device *device,
 
       /* Not through BindImageMemory2, which applies the whole buffer's layout. */
       struct pvr_image *plane = pvr_image_from_handle(image->plane_images[p]);
+      pvr_volcanic_fbcdc_setup_yuv_plane(plane, image->vk.format, p);
       const VkDeviceSize plane_offset = offset + image->planes[p].offset;
       result = pvr_bind_memory(device, device->heaps.general_heap, mem, plane_offset,
                                plane->total_size, plane->alignment, &plane->vma,
