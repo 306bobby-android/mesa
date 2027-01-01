@@ -24755,15 +24755,15 @@ static void check_msaa_spill_depth(PFN_vkGetDeviceProcAddr p_vkGetDeviceProcAddr
       const struct VOLCANIC_CR_ISP_ZLSCTL spill = pvr_csb_unpack(&ctl[1], CR_ISP_ZLSCTL);
       assert(!zls.zloaden && !zls.zstoreen && !zls.sloaden && !zls.sstoreen);
       assert(spill.zformat == zformats[f] && spill.zstoreen);
+      assert(zls.zformat == spill.zformat && frag->isp_bgobjdepth == pr->isp_bgobjdepth);
       if (samples > 1) {
-         assert(zls.zformat == spill.zformat && frag->isp_bgobjdepth == pr->isp_bgobjdepth);
          assert(frag->isp_zload_store_base.addr == addr &&
                 frag->isp_stencil_load_store_base.addr ==
                    pr->isp_stencil_load_store_base.addr);
          assert(frag->zls_stride == pr->zls_stride && frag->sls_stride == pr->sls_stride);
          assert(!memcmp(frag->zls_words, pr->zls_words, sizeof(pr->zls_words)));
       } else {
-         assert(!frag->isp_zlsctl && !frag->isp_zload_store_base.addr &&
+         assert(!frag->isp_zload_store_base.addr &&
                 !frag->isp_stencil_load_store_base.addr);
       }
       for (unsigned i = 0; i < 2; i++) {

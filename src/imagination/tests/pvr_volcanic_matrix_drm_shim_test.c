@@ -1443,7 +1443,7 @@ static void test_64_bgobjdepth_and_clear_attachments(
       VkAttachmentStoreOp ds_store;
       bool color_only_draw;
       float clear_depth;
-      bool expect_zls_nonzero;
+      bool expect_zls_traffic;
       uint32_t expected_bgobjdepth;
       bool expect_pr_zls_nonzero;
       uint32_t expected_pr_bgobjdepth;
@@ -1451,21 +1451,21 @@ static void test_64_bgobjdepth_and_clear_attachments(
       /* 1. D24S8 CLEAR + STORE: ZLS active -> normalized 24-bit bgobjdepth. */
       { VK_FORMAT_D24_UNORM_S8_UINT, VK_ATTACHMENT_LOAD_OP_CLEAR,
         VK_ATTACHMENT_STORE_OP_STORE, false, 0.5f, true, 8388608U, true, 8388608U },
-      /* 2. D24S8 LOAD + STORE with color-only draw: ZLS elided -> fui(1.0f). */
+      /* 2. D24S8 LOAD + STORE with color-only draw: traffic elided, format kept. */
       { VK_FORMAT_D24_UNORM_S8_UINT, VK_ATTACHMENT_LOAD_OP_LOAD,
-        VK_ATTACHMENT_STORE_OP_STORE, true, 1.0f, false, 0x3f800000U, false, 0x3f800000U },
+        VK_ATTACHMENT_STORE_OP_STORE, true, 1.0f, false, 0x00ffffffU, false, 0x00ffffffU },
       /* 3. D16_UNORM CLEAR + STORE: ZLS active -> normalized 16-bit bgobjdepth. */
       { VK_FORMAT_D16_UNORM, VK_ATTACHMENT_LOAD_OP_CLEAR,
         VK_ATTACHMENT_STORE_OP_STORE, false, 0.5f, true, 32768U, true, 32768U },
       /* 4. D32_SFLOAT CLEAR + STORE: ZLS active -> fui(0.25f) = 0x3e800000. */
       { VK_FORMAT_D32_SFLOAT, VK_ATTACHMENT_LOAD_OP_CLEAR,
         VK_ATTACHMENT_STORE_OP_STORE, false, 0.25f, true, 0x3e800000U, true, 0x3e800000U },
-      /* 5. D24S8 CLEAR + DONT_CARE: final ZLS=0, PR ZLS active -> 24-bit 1.0f. */
+      /* 5. D24S8 CLEAR + DONT_CARE: only the PR has traffic -> 24-bit 1.0f. */
       { VK_FORMAT_D24_UNORM_S8_UINT, VK_ATTACHMENT_LOAD_OP_CLEAR,
-        VK_ATTACHMENT_STORE_OP_DONT_CARE, false, 1.0f, false, 0x3f800000U, true, 0x00ffffffU },
-      /* 6. D16_UNORM CLEAR + DONT_CARE: final ZLS=0, PR ZLS active -> 16-bit 1.0f. */
+        VK_ATTACHMENT_STORE_OP_DONT_CARE, false, 1.0f, false, 0x00ffffffU, true, 0x00ffffffU },
+      /* 6. D16_UNORM CLEAR + DONT_CARE: only the PR has traffic -> 16-bit 1.0f. */
       { VK_FORMAT_D16_UNORM, VK_ATTACHMENT_LOAD_OP_CLEAR,
-        VK_ATTACHMENT_STORE_OP_DONT_CARE, false, 1.0f, false, 0x3f800000U, true, 0x0000ffffU },
+        VK_ATTACHMENT_STORE_OP_DONT_CARE, false, 1.0f, false, 0x0000ffffU, true, 0x0000ffffU },
    };
 
    g_spy.capture_render = true;
@@ -1640,7 +1640,15 @@ static void test_64_bgobjdepth_and_clear_attachments(
       }, VK_NULL_HANDLE) == VK_SUCCESS);
       assert(p_vkQueueWaitIdle(queue) == VK_SUCCESS);
 
-      assert((g_spy.last_isp_zlsctl != 0ULL) == z_cases[zi].expect_zls_nonzero);
+      const uint32_t zls_ctl = (uint32_t)g_spy.last_isp_zlsctl;
+      const struct VOLCANIC_CR_ISP_ZLSCTL zls =
+         pvr_csb_unpack(&zls_ctl, CR_ISP_ZLSCTL);
+      assert(zls.zformat ==
+             (z_cases[zi].fmt == VK_FORMAT_D24_UNORM_S8_UINT ? VOLCANIC_CR_ZLS_FORMAT_D24S8 :
+              z_cases[zi].fmt == VK_FORMAT_D16_UNORM ? VOLCANIC_CR_ZLS_FORMAT_U16 :
+                                                       VOLCANIC_CR_ZLS_FORMAT_F32Z));
+      assert((zls.zloaden || zls.zstoreen || zls.sloaden || zls.sstoreen) ==
+             z_cases[zi].expect_zls_traffic);
       assert(g_spy.last_isp_bgobjdepth == z_cases[zi].expected_bgobjdepth);
       if (z_cases[zi].expect_pr_zls_nonzero) {
          assert(g_spy.last_pr_isp_zlsctl != 0ULL);

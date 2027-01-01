@@ -5141,6 +5141,25 @@ pvr_volcanic_rt_slot_release(struct pvr_rt_dataset *rt_dataset,
                                     new_sync_fd);
 }
 
+/* The tile holds depth in this format even without loads and stores, and
+ * shaders can read it raw.
+ */
+static uint64_t
+pvr_volcanic_frag_zlsctl(const struct pvr_volcanic_sub_cmd *sub_cmd)
+{
+   if (sub_cmd->isp_zlsctl || !sub_cmd->pr_isp_zlsctl)
+      return sub_cmd->isp_zlsctl;
+
+   uint32_t ctl = (uint32_t)sub_cmd->pr_isp_zlsctl;
+   struct VOLCANIC_CR_ISP_ZLSCTL idle = pvr_csb_unpack(&ctl, CR_ISP_ZLSCTL);
+   idle.zloaden = idle.zstoreen = false;
+   idle.sloaden = idle.sstoreen = false;
+   pvr_csb_pack (&ctl, CR_ISP_ZLSCTL, packed) {
+      packed = idle;
+   }
+   return ctl;
+}
+
 static uint32_t
 pvr_volcanic_encode_bgobjdepth(uint64_t isp_zlsctl, float depth)
 {
@@ -5469,6 +5488,7 @@ static VkResult pvr_volcanic_submit_graphics_sub_cmd(
       geom_info.ppp_scissor_base = PVR_DEV_ADDR_INVALID;
       geom_info.ppp_dbias_base = PVR_DEV_ADDR_INVALID;
    }
+   const uint64_t isp_zlsctl = pvr_volcanic_frag_zlsctl(sub_cmd);
    struct pvr_volcanic_kmd_frag_stream_info frag_info = {
       .isp_scissor_base =
          bind_scissor_dbias ? sub_cmd->scissor_base
@@ -5482,13 +5502,13 @@ static VkResult pvr_volcanic_submit_graphics_sub_cmd(
       .isp_oclqry_base = sub_cmd->vis_test_base.addr
                             ? sub_cmd->vis_test_base
                             : device->volcanic.vis_dummy_bo->dev_addr,
-      .isp_zlsctl = sub_cmd->isp_zlsctl,
+      .isp_zlsctl = isp_zlsctl,
       .isp_zload_store_base = sub_cmd->isp_zload_store_base,
       .isp_stencil_load_store_base = sub_cmd->isp_stencil_load_store_base,
       .border_color_table_addr = pvr_volcanic_border_color_table_addr(device),
       .usc_pixel_output_ctrl = sub_cmd->usc_pixel_output_ctrl,
       .isp_bgobjdepth = pvr_volcanic_encode_bgobjdepth(
-         sub_cmd->isp_zlsctl,
+         isp_zlsctl,
          sub_cmd->depth_clear ? sub_cmd->ds_clear_value.depth : 1.0f),
       .isp_bgobjvals =
          (enable_bg_tag ? 0x200U : 0U) |
@@ -5627,18 +5647,7 @@ static VkResult pvr_volcanic_submit_graphics_sub_cmd(
        */
       if (sub_cmd->samples > VK_SAMPLE_COUNT_1_BIT) {
          frag_info = pr_frag_info;
-         frag_info.isp_zlsctl = sub_cmd->isp_zlsctl;
-         if (!sub_cmd->isp_zlsctl) {
-            uint32_t ctl = (uint32_t)sub_cmd->pr_isp_zlsctl;
-            struct VOLCANIC_CR_ISP_ZLSCTL idle =
-               pvr_csb_unpack(&ctl, CR_ISP_ZLSCTL);
-            idle.zloaden = idle.zstoreen = false;
-            idle.sloaden = idle.sstoreen = false;
-            pvr_csb_pack (&ctl, CR_ISP_ZLSCTL, packed) {
-               packed = idle;
-            }
-            frag_info.isp_zlsctl = ctl;
-         }
+         frag_info.isp_zlsctl = isp_zlsctl;
       }
       pr_frag_ptr = &pr_frag_info;
    }
