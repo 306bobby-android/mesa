@@ -273,6 +273,7 @@ static void pvr_physical_device_get_supported_extensions(
       .EXT_physical_device_drm = true,
       .EXT_pipeline_creation_cache_control = is_volcanic,
       .EXT_pipeline_creation_feedback = is_volcanic,
+      .EXT_pipeline_protected_access = is_volcanic,
       .EXT_pipeline_robustness = is_volcanic,
       .EXT_primitive_topology_list_restart = true,
       .EXT_primitives_generated_query = is_volcanic,
@@ -869,7 +870,6 @@ static bool pvr_physical_device_get_properties(
    UNUSED const uint32_t max_compute_work_group_invocations =
       (usc_slots * max_instances_per_pds_task >= 512U) ? 512U : 384U;
 
-   assert(pdevice->memory.memoryHeapCount == 1);
    const VkDeviceSize max_memory_alloc_size =
       pdevice->memory.memoryHeaps[0].size;
 
@@ -1098,7 +1098,7 @@ static bool pvr_physical_device_get_properties(
          VK_SUBGROUP_FEATURE_ROTATE_BIT |
          VK_SUBGROUP_FEATURE_ROTATE_CLUSTERED_BIT,
       .subgroupQuadOperationsInAllStages = is_volcanic,
-      .protectedNoFault = false,
+      .protectedNoFault = pdevice->ws->features.protected_memory,
 
       /* Vulkan 1.2 */
       .maxUpdateAfterBindDescriptorsInAllPools =
@@ -1725,11 +1725,28 @@ VkResult pvr_physical_device_init(struct pvr_physical_device *pdevice,
       VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
    pdevice->memory.memoryTypes[2].heapIndex = 0;
 
+   if (ws->features.protected_memory) {
+      /* Same size as with the stock driver, the heap doesn't tell. */
+      const uint32_t heap = pdevice->memory.memoryHeapCount++;
+      pdevice->memory.memoryHeaps[heap] = (VkMemoryHeap){
+         .size = 500ULL * 1024ULL * 1024ULL,
+         .flags = VK_MEMORY_HEAP_DEVICE_LOCAL_BIT,
+      };
+      pdevice->memory.memoryTypes[pdevice->memory.memoryTypeCount++] =
+         (VkMemoryType){
+            .propertyFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT |
+                             VK_MEMORY_PROPERTY_PROTECTED_BIT,
+            .heapIndex = heap,
+         };
+   }
+
    pvr_physical_device_get_supported_extensions(&pdevice->dev_info,
                                                 &supported_extensions,
                                                 instance);
    pvr_physical_device_get_supported_features(&pdevice->dev_info,
                                               &supported_features);
+   supported_features.protectedMemory = ws->features.protected_memory;
+   supported_features.pipelineProtectedAccess = ws->features.protected_memory;
    if (!pvr_physical_device_get_properties(pdevice, &supported_properties)) {
       result = vk_errorf(instance,
                          VK_ERROR_INITIALIZATION_FAILED,
@@ -1836,6 +1853,8 @@ void pvr_GetPhysicalDeviceQueueFamilyProperties2(
       p->queueFamilyProperties = pvr_queue_family_properties;
       if (pdevice->dev_info.ident.arch == PVR_DEVICE_ARCH_VOLCANIC)
          p->queueFamilyProperties.timestampValidBits = 64U;
+      if (pdevice->ws->features.protected_memory)
+         p->queueFamilyProperties.queueFlags |= VK_QUEUE_PROTECTED_BIT;
 
       vk_foreach_struct (sType, ext, p->pNext) {
          switch (sType) {

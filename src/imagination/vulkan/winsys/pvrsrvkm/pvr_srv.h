@@ -129,6 +129,7 @@ struct pvr_srv_winsys {
 
    const struct pvr_srv_abi *abi;
    bool ddk26_release_cdm_v2;
+   int protected_heap_fd; /* -1 if there is none. */
 
    simple_mtx_t presignaled_sync_mtx;
    struct pvr_device *presignaled_sync_device;

@@ -286,6 +286,11 @@ static uint32_t pvr_bo_alloc_to_winsys_flags(uint64_t flags)
    if (flags & PVR_BO_ALLOC_FLAG_PM_FW_PROTECT)
       ws_flags |= PVR_WINSYS_BO_FLAG_PM_FW_PROTECT;
 
+   if (flags & PVR_BO_ALLOC_FLAG_PROTECTED) {
+      assert(!(ws_flags & PVR_WINSYS_BO_FLAG_CPU_ACCESS));
+      ws_flags |= PVR_WINSYS_BO_FLAG_PROTECTED;
+   }
+
    return ws_flags;
 }
 

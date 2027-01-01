@@ -826,6 +826,7 @@ static void pvr_volcanic_finish_null_pages(struct pvr_device *device,
    pvr_volcanic_release_suballoc_bo(device, &device->volcanic.sh_dma_pds_code.pvr_bo, unquiesced);
    pvr_volcanic_release_suballoc_bo(device, &device->pds_volcanic_doutu_code.pvr_bo, unquiesced);
    pvr_volcanic_release_bo(device, &device->compute_local_mem_spill_bo, unquiesced);
+   pvr_volcanic_release_bo(device, &device->protected_local_mem_spill_bo, unquiesced);
    pvr_volcanic_release_suballoc_bo(device, &device->usc_compute_wgid_coeff_bo, unquiesced);
    pvr_volcanic_release_suballoc_bo(device, &device->usc_compute_wgid_x_coeff_bo, unquiesced);
    pvr_volcanic_release_suballoc_bo(device, &device->nop_program.pds.pvr_bo, unquiesced);
@@ -869,12 +870,14 @@ static void pvr_volcanic_finish_null_pages(struct pvr_device *device,
 static void pvr_volcanic_drain_deferred_bos(struct pvr_device *device,
                                             bool unquiesced)
 {
-   pvr_volcanic_release_bo(device,
-                           &device->volcanic.shared_spill.bo,
-                           unquiesced);
-   pvr_volcanic_release_bo(device,
-                           &device->volcanic.shared_private.bo,
-                           unquiesced);
+   for (uint32_t i = 0U; i < ARRAY_SIZE(device->volcanic.shared_spill); i++) {
+      pvr_volcanic_release_bo(device,
+                              &device->volcanic.shared_spill[i].bo,
+                              unquiesced);
+      pvr_volcanic_release_bo(device,
+                              &device->volcanic.shared_private[i].bo,
+                              unquiesced);
+   }
    list_for_each_entry_safe (struct pvr_volcanic_deferred_bo_batch,
                              batch,
                              &device->volcanic_deferred_bo_batches,
@@ -965,6 +968,7 @@ static void pvr_volcanic_finish_suballocators(struct pvr_device *device,
       &device->suballoc_pds,
       &device->suballoc_general_uncached,
       &device->suballoc_tess_gpu,
+      &device->suballoc_tess_gpu_protected,
       &device->suballoc_gs_scratch,
       &device->suballoc_general,
    };
@@ -1226,6 +1230,11 @@ VkResult PVR_PER_ARCH(create_device)(struct pvr_physical_device *pdevice,
       PVR_VOLCANIC_TESS_GPU_MAX_CACHED_BO_SIZE;
    device->suballoc_tess_gpu.max_cached_total_bytes =
       PVR_VOLCANIC_TESS_GPU_MAX_CACHED_TOTAL_BYTES;
+   pvr_bo_suballocator_init_flags(&device->suballoc_tess_gpu_protected,
+                                  device->heaps.general_heap,
+                                  device,
+                                  PVR_VOLCANIC_TESS_GPU_SUBALLOCATOR_SIZE,
+                                  PVR_BO_ALLOC_FLAG_PROTECTED);
    pvr_bo_suballocator_init_flags(&device->suballoc_gs_scratch,
                                   device->heaps.general_heap,
                                   device,
@@ -1340,6 +1349,7 @@ VkResult PVR_PER_ARCH(create_device)(struct pvr_physical_device *pdevice,
       goto err_finish_null_pages;
 
    simple_mtx_init(&device->tile_buffer_state.mtx, mtx_plain);
+   simple_mtx_init(&device->protected_tile_buffer_state.mtx, mtx_plain);
    simple_mtx_init(&device->rs_mtx, mtx_plain);
    simple_mtx_init(&device->volcanic.internal_compute_mtx, mtx_plain);
    simple_mtx_init(&device->volcanic.tess_gen_mtx, mtx_plain);
@@ -1396,6 +1406,7 @@ err_free_list_destroy:
    pvr_volcanic_rt_cache_fini(device, unquiesced);
    simple_mtx_destroy(&device->volcanic_rt_cache.mtx);
    simple_mtx_destroy(&device->tile_buffer_state.mtx);
+   simple_mtx_destroy(&device->protected_tile_buffer_state.mtx);
    if (device->volcanic.internal_compute_ctx) {
       pvr_volcanic_compute_ctx_destroy(device->volcanic.internal_compute_ctx);
       device->volcanic.internal_compute_ctx = NULL;
@@ -1632,6 +1643,12 @@ void PVR_PER_ARCH(destroy_device)(struct pvr_device *device,
    device->ws->compute_teardown_unquiesced = unquiesced;
    pvr_volcanic_rt_reaper_fini(device);
    pvr_volcanic_rt_cache_fini(device, unquiesced);
+   for (uint32_t i = 0U; i < device->protected_tile_buffer_state.buffer_count;
+        i++) {
+      pvr_volcanic_release_bo(device,
+                              &device->protected_tile_buffer_state.buffers[i],
+                              unquiesced);
+   }
    for (uint32_t i = 0U; i < device->tile_buffer_state.buffer_count; i++) {
       pvr_volcanic_release_bo(device,
                               &device->tile_buffer_state.buffers[i],
@@ -1639,6 +1656,7 @@ void PVR_PER_ARCH(destroy_device)(struct pvr_device *device,
    }
    simple_mtx_destroy(&device->volcanic_rt_cache.mtx);
    simple_mtx_destroy(&device->tile_buffer_state.mtx);
+   simple_mtx_destroy(&device->protected_tile_buffer_state.mtx);
 
    if (unquiesced) {
       pvr_free_list_destroy_unquiesced_host(device->global_free_list);

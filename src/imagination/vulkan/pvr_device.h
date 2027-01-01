@@ -161,6 +161,10 @@ struct pvr_device {
    struct pvr_suballoc_bo *usc_compute_wgid_coeff_bo;
    struct pvr_suballoc_bo *usc_compute_wgid_x_coeff_bo;
    struct pvr_bo *compute_local_mem_spill_bo;
+   /* Same for protected jobs, allocated with the first protected command
+    * buffer. Protected by shared_scratch_mtx.
+    */
+   struct pvr_bo *protected_local_mem_spill_bo;
    simple_mtx_t compute_shmem_pool_mtx;
    struct list_head compute_shmem_idle_slots;
    struct list_head compute_shmem_inflight_slots[PVR_MAX_QUEUES];
@@ -172,8 +176,8 @@ struct pvr_device {
        * pvr_volcanic_shared_scratch_get(). Protected by shared_scratch_mtx.
        */
       simple_mtx_t shared_scratch_mtx;
-      struct pvr_volcanic_shared_scratch shared_spill;
-      struct pvr_volcanic_shared_scratch shared_private;
+      struct pvr_volcanic_shared_scratch shared_spill[2];
+      struct pvr_volcanic_shared_scratch shared_private[2];
       /* How long recording waits for jobs in flight to free scratch memory. */
       uint32_t scratch_wait_ms;
 
@@ -387,6 +391,7 @@ struct pvr_device {
    struct pvr_suballocator suballoc_general;
    struct pvr_suballocator suballoc_general_uncached;
    struct pvr_suballocator suballoc_tess_gpu;
+   struct pvr_suballocator suballoc_tess_gpu_protected;
    struct pvr_suballocator suballoc_gs_scratch;
    struct pvr_suballocator suballoc_pds;
    struct pvr_suballocator suballoc_pds_indirect;
@@ -453,6 +458,7 @@ struct pvr_device {
       struct pvr_bo *buffers[PVR_MAX_TILE_BUFFER_COUNT];
       uint32_t buffer_count;
    } tile_buffer_state;
+   struct pvr_device_tile_buffer_state protected_tile_buffer_state;
 
    struct pvr_spm_scratch_buffer_store spm_scratch_buffer_store;
 
@@ -622,6 +628,11 @@ static inline struct pvr_device *vk_to_pvr_device(struct vk_device *device)
 
 VkResult pvr_device_tile_buffer_ensure_cap(struct pvr_device *device,
                                            uint32_t capacity);
+VkResult pvr_device_tile_buffer_state_ensure_cap(
+   struct pvr_device *device,
+   struct pvr_device_tile_buffer_state *tile_buffer_state,
+   uint32_t capacity,
+   uint64_t bo_flags);
 
 static inline void pvr_device_free_tile_buffer_state(struct pvr_device *device)
 {

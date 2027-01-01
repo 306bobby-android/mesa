@@ -753,6 +753,37 @@ pvr_volcanic_alloc_upload_aligned(struct pvr_volcanic_cmd_buffer *cmd_buffer,
    return map;
 }
 
+static uint64_t
+pvr_volcanic_wgid_spill_va(const struct pvr_volcanic_cmd_buffer *cmd_buffer)
+{
+   const struct pvr_device *device = cmd_buffer->device;
+   const struct pvr_bo *bo = cmd_buffer->is_protected
+                                ? device->protected_local_mem_spill_bo
+                                : device->compute_local_mem_spill_bo;
+
+   return bo ? bo->vma->dev_addr.addr : 0ULL;
+}
+
+static struct pvr_device_tile_buffer_state *
+pvr_volcanic_tile_buffers(const struct pvr_volcanic_cmd_buffer *cmd_buffer)
+{
+   struct pvr_device *device = cmd_buffer->device;
+
+   return cmd_buffer->is_protected ? &device->protected_tile_buffer_state
+                                   : &device->tile_buffer_state;
+}
+
+static VkResult pvr_volcanic_tile_buffers_ensure_cap(
+   const struct pvr_volcanic_cmd_buffer *cmd_buffer,
+   uint32_t count)
+{
+   return pvr_device_tile_buffer_state_ensure_cap(
+      cmd_buffer->device,
+      pvr_volcanic_tile_buffers(cmd_buffer),
+      count,
+      cmd_buffer->is_protected ? PVR_BO_ALLOC_FLAG_PROTECTED : 0U);
+}
+
 static VkResult
 pvr_volcanic_alloc_tess_gpu(struct pvr_volcanic_cmd_buffer *cmd_buffer,
                             uint64_t size,
@@ -761,7 +792,9 @@ pvr_volcanic_alloc_tess_gpu(struct pvr_volcanic_cmd_buffer *cmd_buffer,
    const pvr_dev_addr_t addr = pvr_volcanic_alloc_arena_aligned(
       cmd_buffer,
       &cmd_buffer->tess_gpu_upload,
-      &cmd_buffer->device->suballoc_tess_gpu,
+      cmd_buffer->is_protected
+         ? &cmd_buffer->device->suballoc_tess_gpu_protected
+         : &cmd_buffer->device->suballoc_tess_gpu,
       PVR_VOLCANIC_TESS_GPU_SUBALLOCATOR_SIZE,
       (size_t)MAX2(size, 64ULL),
       64U,
@@ -1495,12 +1528,12 @@ static void pvr_volcanic_cmd_buffer_reset_state_ex(
       cmd_buffer->draw.dyn_offset_gen[s]++;
    pvr_volcanic_release_shared_scratch(
       cmd_buffer,
-      &cmd_buffer->device->volcanic.shared_private,
+      &cmd_buffer->device->volcanic.shared_private[cmd_buffer->is_protected],
       &cmd_buffer->scratch,
       release_resources);
    pvr_volcanic_release_shared_scratch(
       cmd_buffer,
-      &cmd_buffer->device->volcanic.shared_spill,
+      &cmd_buffer->device->volcanic.shared_spill[cmd_buffer->is_protected],
       &cmd_buffer->spill,
       release_resources);
    util_dynarray_foreach (&cmd_buffer->outgrown_scratch_bos,
@@ -2745,6 +2778,7 @@ alloc_sub_cmd(struct pvr_volcanic_cmd_buffer *cmd_buffer, enum pvr_sub_cmd_type 
    }
 
    sub_cmd->type = type;
+   sub_cmd->is_protected = cmd_buffer->is_protected;
    sub_cmd->simultaneous_use =
       (cmd_buffer->usage_flags & VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT) != 0U;
    sub_cmd->transfer_ops = UTIL_DYNARRAY_INIT;
@@ -2887,6 +2921,24 @@ start_render_views(struct pvr_volcanic_cmd_buffer *cmd)
    return cmd->current_sub_cmd;
 }
 
+static VkResult pvr_volcanic_init_protected_spill(struct pvr_device *device)
+{
+   VkResult result = VK_SUCCESS;
+
+   simple_mtx_lock(&device->volcanic.shared_scratch_mtx);
+   if (!device->protected_local_mem_spill_bo) {
+      result = pvr_bo_alloc(device,
+                            device->heaps.general_heap,
+                            device->compute_local_mem_spill_bo->vma->size,
+                            128U,
+                            PVR_BO_ALLOC_FLAG_PROTECTED,
+                            &device->protected_local_mem_spill_bo);
+   }
+   simple_mtx_unlock(&device->volcanic.shared_scratch_mtx);
+
+   return result;
+}
+
 VkResult PVR_PER_ARCH(AllocateCommandBuffers)(
    VkDevice _device,
    const VkCommandBufferAllocateInfo *pAllocateInfo,
@@ -2894,8 +2946,15 @@ VkResult PVR_PER_ARCH(AllocateCommandBuffers)(
 {
    VK_FROM_HANDLE(pvr_device, device, _device);
    VK_FROM_HANDLE(vk_command_pool, pool, pAllocateInfo->commandPool);
+   const bool is_protected = pool->flags & VK_COMMAND_POOL_CREATE_PROTECTED_BIT;
    VkResult result = VK_SUCCESS;
-   uint32_t i;
+   uint32_t i = 0U;
+
+   if (is_protected) {
+      result = pvr_volcanic_init_protected_spill(device);
+      if (result != VK_SUCCESS)
+         goto err_free;
+   }
 
    for (i = 0; i < pAllocateInfo->commandBufferCount; i++) {
       struct pvr_volcanic_cmd_buffer *cmd_buffer;
@@ -2922,6 +2981,7 @@ VkResult PVR_PER_ARCH(AllocateCommandBuffers)(
       }
 
       cmd_buffer->device = device;
+      cmd_buffer->is_protected = is_protected;
       cmd_buffer->status = VK_SUCCESS;
       cmd_buffer->vk.dynamic_graphics_state.vi = &cmd_buffer->vi;
       list_inithead(&cmd_buffer->sub_cmds);
@@ -5169,8 +5229,14 @@ pvr_volcanic_write_slot_bo(struct pvr_volcanic_cmd_buffer *cmd_buffer,
           */
          VkResult sres =
             cmd_buffer->expand_queue
-               ? pvr_volcanic_scratch_bo_alloc(device, req_bytes, &bo)
-               : pvr_volcanic_scratch_bo_alloc_wait(device, req_bytes, &bo);
+               ? pvr_volcanic_scratch_bo_alloc(device,
+                                               req_bytes,
+                                               cmd_buffer->is_protected,
+                                               &bo)
+               : pvr_volcanic_scratch_bo_alloc_wait(device,
+                                                    req_bytes,
+                                                    cmd_buffer->is_protected,
+                                                    &bo);
          if (sres != VK_SUCCESS) {
             cmd_buffer->status =
                vk_errorf(device,
@@ -5996,7 +6062,7 @@ static VkResult pvr_volcanic_emit_compute_shared_load(
       tmpl_key.indirect_addr = need_num_wgs ? indirect_addr.addr : 0ULL;
       if (need_spill_sh) {
          tmpl_key.wgid_spill_va =
-            device->compute_local_mem_spill_bo->vma->dev_addr.addr;
+            pvr_volcanic_wgid_spill_va(cmd_buffer);
          tmpl_key.wgid_spill_stride = device->volcanic.wgid_spill_stride;
       }
       if (need_num_wgs) {
@@ -6126,7 +6192,7 @@ static VkResult pvr_volcanic_emit_compute_shared_load(
    if (need_spill_sh) {
       pvr_volcanic_clear_shared_gap(sh_img, &initialized, 4U, 4U);
       const uint64_t spill_va =
-         device->compute_local_mem_spill_bo->vma->dev_addr.addr;
+         pvr_volcanic_wgid_spill_va(cmd_buffer);
       sh_img[4] = (uint32_t)(spill_va & 0xffffffffULL);
       sh_img[5] = (uint32_t)(spill_va >> 32);
       sh_img[6] = device->volcanic.wgid_spill_stride;
@@ -6333,13 +6399,13 @@ static VkResult pvr_volcanic_emit_compute_shared_load(
    }
    pvr_volcanic_clear_shared_gap(sh_img, &initialized, sh_dwords, 0);
    if (!pvr_volcanic_write_instance_bo(cmd_buffer,
-                                       &device->volcanic.shared_private,
+                                       &device->volcanic.shared_private[cmd_buffer->is_protected],
                                        &cmd_buffer->scratch,
                                        sh_img, sh_dwords,
                                        pipeline->compute.scratch_size,
                                        pipeline->compute.scratch_info) ||
        !pvr_volcanic_write_instance_bo(cmd_buffer,
-                                       &device->volcanic.shared_spill,
+                                       &device->volcanic.shared_spill[cmd_buffer->is_protected],
                                        &cmd_buffer->spill,
                                        sh_img, sh_dwords,
                                        pipeline->compute.spill_size,
@@ -9368,9 +9434,7 @@ VkResult pvr_volcanic_emit_gpu_linear_copy(
       return VK_SUCCESS;
 
    struct pvr_device *device = cmd_buffer->device;
-   const uint64_t spill_va = device->compute_local_mem_spill_bo
-      ? device->compute_local_mem_spill_bo->vma->dev_addr.addr
-      : 0ULL;
+   const uint64_t spill_va = pvr_volcanic_wgid_spill_va(cmd_buffer);
 
    enum pvr_volcanic_transfer_prog_kind prog_kind;
    uint32_t elem_bytes;
@@ -9442,9 +9506,7 @@ static VkResult pvr_volcanic_emit_gpu_occlusion_copy(
 
    struct pvr_device *device = cmd_buffer->device;
    const uint32_t value_bytes = is_64bit ? 8U : 4U;
-   const uint64_t spill_va = device->compute_local_mem_spill_bo
-      ? device->compute_local_mem_spill_bo->vma->dev_addr.addr
-      : 0ULL;
+   const uint64_t spill_va = pvr_volcanic_wgid_spill_va(cmd_buffer);
    enum pvr_volcanic_transfer_prog_kind prog_kind;
    if (is_64bit) {
       prog_kind = with_avail ? PVR_VOLCANIC_XFER_PROG_COPY_OCC_64_AVAIL
@@ -9634,7 +9696,7 @@ VkResult pvr_volcanic_bo_cpu_view_map(struct pvr_device *device,
       return VK_SUCCESS;
    }
 
-   if (!pvr_volcanic_gpu_transfer_enabled(device))
+   if (bo->is_protected || !pvr_volcanic_gpu_transfer_enabled(device))
       return vk_error(device, VK_ERROR_MEMORY_MAP_FAILED);
 
    struct pvr_bo *staging = NULL;
@@ -9749,9 +9811,7 @@ static VkResult pvr_volcanic_emit_gpu_strided_copy(
    }
 
    struct pvr_device *device = cmd_buffer->device;
-   const uint64_t spill_va = device->compute_local_mem_spill_bo
-      ? device->compute_local_mem_spill_bo->vma->dev_addr.addr
-      : 0ULL;
+   const uint64_t spill_va = pvr_volcanic_wgid_spill_va(cmd_buffer);
 
    const uint64_t pitch_bits =
       (rows > 1U ? (src_row_pitch | dst_row_pitch) : 0ULL) |
@@ -10052,8 +10112,7 @@ VkResult pvr_volcanic_emit_gpu_fbcdc_raw_copy(
    const uint32_t hdr_blks = header_size ? DIV_ROUND_UP(header_size, 16384U) : 0U;
    const uint32_t hdr_rows = hdr_blks ? DIV_ROUND_UP(hdr_blks, gx) : 0U;
    const uint32_t gy = gy_occ + hdr_rows;
-   const uint64_t spill_va = device->compute_local_mem_spill_bo
-      ? device->compute_local_mem_spill_bo->vma->dev_addr.addr : 0ULL;
+   const uint64_t spill_va = pvr_volcanic_wgid_spill_va(cmd_buffer);
    const uint32_t sh_img[20] = {
       (uint32_t)(src_va & 0xffffffffULL), (uint32_t)(src_va >> 32),
       gy_occ, header_size,
@@ -10079,9 +10138,7 @@ VkResult pvr_volcanic_emit_gpu_fill_buffer(
    if (eff_size == 0U)
       return VK_SUCCESS;
 
-   const uint64_t spill_va = device->compute_local_mem_spill_bo
-      ? device->compute_local_mem_spill_bo->vma->dev_addr.addr
-      : 0ULL;
+   const uint64_t spill_va = pvr_volcanic_wgid_spill_va(cmd_buffer);
 
    if (eff_size >= PVR_VOLCANIC_COPY_BURST_BYTES) {
       const uint64_t max_bytes =
@@ -12864,12 +12921,16 @@ static void init_clear_rt(struct pvr_volcanic_bgnd_mrt_rt *rt,
    pvr_volcanic_pack_clear_color(format, value, rt->clear_words);
 }
 
-static void pack_tile_buffer_addrs(const struct pvr_device *device,
-                                   unsigned count,
-                                   uint32_t *sh)
+static void
+pack_tile_buffer_addrs(const struct pvr_volcanic_cmd_buffer *cmd_buffer,
+                       unsigned count,
+                       uint32_t *sh)
 {
+   const struct pvr_device_tile_buffer_state *state =
+      pvr_volcanic_tile_buffers(cmd_buffer);
+
    for (unsigned i = 0; i < count; i++) {
-      const uint64_t va = device->tile_buffer_state.buffers[i]->vma->dev_addr.addr;
+      const uint64_t va = state->buffers[i]->vma->dev_addr.addr;
       sh[2 * i] = (uint32_t)va;
       sh[2 * i + 1] = va >> 32;
    }
@@ -13321,7 +13382,7 @@ pvr_volcanic_emit_bgnd_load_object(struct pvr_volcanic_cmd_buffer *cmd_buffer,
          idx_ok = pvr_volcanic_tex_state_index(cmd_buffer, bgnd_tex_heap,
                                                tex_addr, 0U, &sh[0]);
       }
-      pack_tile_buffer_addrs(device, tb_count, &sh[tb_sh_start]);
+      pack_tile_buffer_addrs(cmd_buffer, tb_count, &sh[tb_sh_start]);
 
       pvr_dev_addr_t sh_addr = PVR_DEV_ADDR_INVALID;
       if (idx_ok && pvr_volcanic_cmd_upload(cmd_buffer,
@@ -13499,7 +13560,9 @@ setup_color_store(struct pvr_volcanic_cmd_buffer *cmd_buffer,
 
    const uint64_t tb_addr =
       rt_loc->in_tile_buffer
-         ? device->tile_buffer_state.buffers[rt_loc->pout_or_tb]->vma->dev_addr.addr
+         ? pvr_volcanic_tile_buffers(cmd_buffer)
+              ->buffers[rt_loc->pout_or_tb]
+              ->vma->dev_addr.addr
          : 0ULL;
    return (struct pvr_volcanic_eot_rt){
       .state_words = sub_cmd->pbe_state_words[slot],
@@ -13596,7 +13659,7 @@ static void pvr_volcanic_setup_render_pass_pbe_isp(
                                     &mrt);
    }
    if (mrt.num_tile_buffers > 0U &&
-       pvr_device_tile_buffer_ensure_cap(device, mrt.num_tile_buffers) != VK_SUCCESS) {
+       pvr_volcanic_tile_buffers_ensure_cap(cmd_buffer, mrt.num_tile_buffers) != VK_SUCCESS) {
       cmd_buffer->status = vk_error(device, VK_ERROR_OUT_OF_DEVICE_MEMORY);
       return;
    }
@@ -15039,13 +15102,15 @@ pvr_volcanic_build_stage_sh_pds_slow(
       const uint32_t tb_start = pipe->graphics.fs_tile_buffers_start;
       const uint32_t tb_count = pipe->graphics.fs_tile_buffers_count / 2U;
       if (tb_start + tb_count * 2U <= total_sh_dw) {
-         if (pvr_device_tile_buffer_ensure_cap(device, tb_count) != VK_SUCCESS) {
+         if (pvr_volcanic_tile_buffers_ensure_cap(cmd_buffer, tb_count) != VK_SUCCESS) {
             cmd_buffer->status = vk_error(device, VK_ERROR_OUT_OF_DEVICE_MEMORY);
             return false;
          }
          for (uint32_t u = 0U; u < tb_count; u++) {
             const uint64_t tb_va =
-               device->tile_buffer_state.buffers[u]->vma->dev_addr.addr;
+               pvr_volcanic_tile_buffers(cmd_buffer)
+                  ->buffers[u]
+                  ->vma->dev_addr.addr;
             sh_buf[tb_start + u * 2U + 0U] = (uint32_t)(tb_va & 0xffffffffULL);
             sh_buf[tb_start + u * 2U + 1U] = (uint32_t)(tb_va >> 32);
          }
@@ -15059,12 +15124,12 @@ pvr_volcanic_build_stage_sh_pds_slow(
       memcpy(sh_buf + push_const_start, cmd_buffer->draw.push_constants, pc_bytes);
    }
    if (!pvr_volcanic_write_instance_bo(cmd_buffer,
-                                       &device->volcanic.shared_private,
+                                       &device->volcanic.shared_private[cmd_buffer->is_protected],
                                        &cmd_buffer->scratch,
                                        sh_buf, total_sh_dw, scratch_size,
                                        (pco_range){ .start = scratch_start, .count = scratch_count }) ||
        !pvr_volcanic_write_instance_bo(cmd_buffer,
-                                       &device->volcanic.shared_spill,
+                                       &device->volcanic.shared_spill[cmd_buffer->is_protected],
                                        &cmd_buffer->spill,
                                        sh_buf, total_sh_dw, spill_size,
                                        (pco_range){ .start = spill_start, .count = spill_count }) ||
@@ -23812,9 +23877,7 @@ pvr_volcanic_try_hw_indexed_indirect(struct pvr_volcanic_cmd_buffer *cmd,
 
    const uint64_t src_va =
       PVR_DEV_ADDR_OFFSET(buf->vma->dev_addr, offset).addr;
-   const uint64_t spill_va = device->compute_local_mem_spill_bo
-      ? device->compute_local_mem_spill_bo->vma->dev_addr.addr
-      : 0ULL;
+   const uint64_t spill_va = pvr_volcanic_wgid_spill_va(cmd);
    const uint64_t ibo_va = cmd->draw.index_buffer_va.addr;
    const uint32_t sh_img[14] = {
       (uint32_t)(src_va & 0xffffffffULL),
@@ -25936,7 +25999,7 @@ static void clear_view(struct pvr_volcanic_cmd_buffer *cmd_buffer,
          /* PBE setup already allocated the pass's spill buffers. */
          uint32_t sh[ALIGN_POT(2 * PVR_MAX_TILE_BUFFER_COUNT, 4)] = { 0 };
          sh_dw = ALIGN_POT(2 * tb_count, 4);
-         pack_tile_buffer_addrs(device, tb_count, sh);
+         pack_tile_buffer_addrs(cmd_buffer, tb_count, sh);
          pvr_dev_addr_t addr;
          if (!pvr_volcanic_cmd_upload(cmd_buffer, PVR_DW_TO_BYTES(sh_dw),
                                       16, sh, &addr))

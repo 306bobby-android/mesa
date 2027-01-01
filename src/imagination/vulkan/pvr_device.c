@@ -123,9 +123,19 @@ static uint32_t pvr_get_tile_buffer_size(const struct pvr_device *device)
 VkResult pvr_device_tile_buffer_ensure_cap(struct pvr_device *device,
                                            uint32_t capacity)
 {
+   return pvr_device_tile_buffer_state_ensure_cap(device,
+                                                  &device->tile_buffer_state,
+                                                  capacity,
+                                                  0U);
+}
+
+VkResult pvr_device_tile_buffer_state_ensure_cap(
+   struct pvr_device *device,
+   struct pvr_device_tile_buffer_state *tile_buffer_state,
+   uint32_t capacity,
+   uint64_t bo_flags)
+{
    uint32_t size_in_bytes = pvr_get_tile_buffer_size(device);
-   struct pvr_device_tile_buffer_state *tile_buffer_state =
-      &device->tile_buffer_state;
    const uint32_t cache_line_size =
       pvr_get_slc_cache_line_size(&device->pdevice->dev_info);
    VkResult result;
@@ -146,7 +156,7 @@ VkResult pvr_device_tile_buffer_ensure_cap(struct pvr_device *device,
                             device->heaps.general_heap,
                             size_in_bytes,
                             cache_line_size,
-                            0,
+                            bo_flags,
                             &tile_buffer_state->buffers[i]);
       if (result != VK_SUCCESS) {
          for (uint32_t j = tile_buffer_state->buffer_count; j < i; j++)
@@ -321,6 +331,8 @@ VkResult pvr_AllocateMemory(VkDevice _device,
 
    const VkMemoryType *mem_type =
       &device->pdevice->memory.memoryTypes[pAllocateInfo->memoryTypeIndex];
+   const bool is_protected =
+      mem_type->propertyFlags & VK_MEMORY_PROPERTY_PROTECTED_BIT;
    const VkMemoryHeap *mem_heap =
       &device->pdevice->memory.memoryHeaps[mem_type->heapIndex];
 
@@ -448,8 +460,12 @@ VkResult pvr_AllocateMemory(VkDevice _device,
          ws_flags |= PVR_WINSYS_BO_FLAG_GPU_UNCACHED;
       if (mem_type->propertyFlags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT)
          ws_flags |= PVR_WINSYS_BO_FLAG_CPU_CACHED;
+      if (is_protected)
+         ws_flags = PVR_WINSYS_BO_FLAG_PROTECTED;
 
-      while (!pvr_device_charge_memory(device, aligned_alloc_size, false)) {
+      /* Only the other heap has to be shared with scratch buffers. */
+      while (!is_protected &&
+             !pvr_device_charge_memory(device, aligned_alloc_size, false)) {
          if (!device->ws->is_volcanic || !pvr_volcanic_scratch_trim(device)) {
             result = vk_error(device, VK_ERROR_OUT_OF_DEVICE_MEMORY);
             goto err_vk_device_memory_destroy;
@@ -463,10 +479,11 @@ VkResult pvr_AllocateMemory(VkDevice _device,
                                               ws_flags,
                                               &mem->bo);
       if (result != VK_SUCCESS) {
-         pvr_device_release_memory(device, aligned_alloc_size, false);
+         if (!is_protected)
+            pvr_device_release_memory(device, aligned_alloc_size, false);
          goto err_vk_device_memory_destroy;
       }
-      mem->heap_charge = aligned_alloc_size;
+      mem->heap_charge = is_protected ? 0U : aligned_alloc_size;
    }
 
    *pMem = pvr_device_memory_to_handle(mem);
@@ -543,7 +560,7 @@ pvr_GetMemoryFdPropertiesKHR(VkDevice _device,
        * https://www.kernel.org/doc/html/latest/driver-api/dma-buf.html#c.dma_buf_ops
        */
       pMemoryFdProperties->memoryTypeBits =
-         (1 << device->pdevice->memory.memoryTypeCount) - 1;
+         pvr_memory_type_bits(device->pdevice, false);
       return VK_SUCCESS;
    default:
       return vk_error(device, VK_ERROR_INVALID_EXTERNAL_HANDLE);
@@ -1299,10 +1316,12 @@ void pvr_GetBufferMemoryRequirements2(
     *    if the memory type 'i' in the VkPhysicalDeviceMemoryProperties
     *    structure for the physical device is supported for the resource.
     *
-    * All types are currently supported for buffers.
+    * Protected buffers need protected memory, others support all other types.
     */
    pMemoryRequirements->memoryRequirements.memoryTypeBits =
-      (1ul << device->pdevice->memory.memoryTypeCount) - 1;
+      pvr_memory_type_bits(device->pdevice,
+                           buffer->vk.create_flags &
+                              VK_BUFFER_CREATE_PROTECTED_BIT);
 
    pMemoryRequirements->memoryRequirements.alignment = buffer->alignment;
 
@@ -1415,7 +1434,10 @@ void pvr_GetImageMemoryRequirements2(VkDevice _device,
     * Host transfers need a CPU mapping, all types are supported otherwise.
     */
    const struct pvr_physical_device *pdevice = device->pdevice;
-   uint32_t memory_types = (1ul << pdevice->memory.memoryTypeCount) - 1;
+   uint32_t memory_types =
+      pvr_memory_type_bits(pdevice,
+                           image->vk.create_flags &
+                              VK_IMAGE_CREATE_PROTECTED_BIT);
    if ((image->vk.usage | image->vk.stencil_usage) &
        VK_IMAGE_USAGE_HOST_TRANSFER_BIT) {
       for (uint32_t i = 0U; i < pdevice->memory.memoryTypeCount; i++) {

@@ -442,10 +442,12 @@ VkResult pvr_android_image_init(struct pvr_device *device,
 
    assert(image->vk.android_buffer_type == ANDROID_BUFFER_HARDWARE);
 
-   /* Request linear allocation when exporting an AHB image because only
-    * DRM_FORMAT_MOD_LINEAR is currently supported for external surfaces.
+   /* Request linear allocation when exporting an AHB image. Protected buffers
+    * can't be forced to be linear, see pvr_android_get_ahb_usage(). They get the
+    * layout of the buffer once there is memory.
     */
-   if (!vk_format_is_depth_or_stencil(image->vk.format))
+   if (!vk_format_is_depth_or_stencil(image->vk.format) &&
+       !(image->vk.create_flags & VK_IMAGE_CREATE_PROTECTED_BIT))
       image->vk.compr_flags |= VK_IMAGE_COMPRESSION_DISABLED_EXT;
 
    if (image->vk.tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT)
@@ -723,7 +725,9 @@ uint64_t pvr_android_get_ahb_usage(VkFormat format,
 {
    uint64_t ahb_usage = vk_image_usage_to_ahb_usage(flags, usage);
 
-   if (!vk_format_is_depth_or_stencil(format))
+   /* Gralloc has no protected buffers with CPU access. */
+   if (!vk_format_is_depth_or_stencil(format) &&
+       !(flags & VK_IMAGE_CREATE_PROTECTED_BIT))
       ahb_usage |= AHARDWAREBUFFER_USAGE_CPU_WRITE_RARELY;
 
    return ahb_usage;
@@ -929,7 +933,10 @@ pvr_GetAndroidHardwareBufferPropertiesANDROID(
       return result;
 
    pProperties->allocationSize = (VkDeviceSize)alloc_size;
-   pProperties->memoryTypeBits = fd_props.memoryTypeBits;
+   pProperties->memoryTypeBits =
+      (desc.usage & AHARDWAREBUFFER_USAGE_PROTECTED_CONTENT)
+         ? pvr_memory_type_bits(device->pdevice, true)
+         : fd_props.memoryTypeBits;
 
    return VK_SUCCESS;
 }

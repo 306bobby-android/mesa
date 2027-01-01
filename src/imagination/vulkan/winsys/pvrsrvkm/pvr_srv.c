@@ -26,6 +26,7 @@
 #endif
 #include <inttypes.h>
 #include <assert.h>
+#include <fcntl.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <unistd.h>
@@ -809,6 +810,8 @@ static void pvr_srv_winsys_destroy(struct pvr_winsys *ws)
                       &srv_ws->presignaled_sync->base);
    }
    simple_mtx_destroy(&srv_ws->presignaled_sync_mtx);
+   if (srv_ws->protected_heap_fd >= 0)
+      close(srv_ws->protected_heap_fd);
 
    if (ws->compute_teardown_unquiesced) {
       /* Close the kernel connection before freeing unquiesced host
@@ -1227,9 +1230,20 @@ VkResult pvr_srv_winsys_create(const int render_fd,
    srv_ws->base.features.supports_threaded_submit = false;
    srv_ws->base.features.volcanic_direct_kmd_info = true;
 
+   /* The job flags for protected jobs are only known for this layout. */
+   srv_ws->protected_heap_fd = -1;
+   if (pvr_volcanic_srv_get_cdm_layout(srv_ws->abi,
+                                       &srv_ws->dev_info,
+                                       srv_ws->ddk26_release_cdm_v2) ==
+       PVR_VOLCANIC_SRV_CDM_LAYOUT_CSF5_DDK25) {
+      srv_ws->protected_heap_fd =
+         open("/dev/dma_heap/vframe-secure", O_RDONLY | O_CLOEXEC);
+   }
+   srv_ws->base.features.protected_memory = srv_ws->protected_heap_fd >= 0;
+
    result = pvr_srv_memctx_init(srv_ws);
    if (result != VK_SUCCESS)
-      goto err_vk_free_srv_ws;
+      goto err_close_protected_heap;
 
    if (srv_ws->abi->has_sync_prim_bridge) {
       result = pvr_srv_sync_prim_block_init(srv_ws);
@@ -1251,6 +1265,10 @@ VkResult pvr_srv_winsys_create(const int render_fd,
 
 err_pvr_srv_memctx_finish:
    pvr_srv_memctx_finish(srv_ws);
+
+err_close_protected_heap:
+   if (srv_ws->protected_heap_fd >= 0)
+      close(srv_ws->protected_heap_fd);
 
 err_vk_free_srv_ws:
    simple_mtx_destroy(&srv_ws->presignaled_sync_mtx);

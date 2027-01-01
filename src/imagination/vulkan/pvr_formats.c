@@ -702,6 +702,13 @@ pvr_get_image_format_properties(struct pvr_physical_device *pdevice,
       goto err_unsupported_format;
    }
 
+   /* The decoded copy of BC6H and BC7 images may be written by the CPU. */
+   if ((info->flags & VK_IMAGE_CREATE_PROTECTED_BIT) &&
+       pvr_vk_format_is_bptc(info->format)) {
+      result = vk_error(pdevice, VK_ERROR_FORMAT_NOT_SUPPORTED);
+      goto err_unsupported_format;
+   }
+
    if (tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT) {
       const VkPhysicalDeviceImageDrmFormatModifierInfoEXT *drm_format_mod_info =
          vk_find_struct_const(info->pNext,

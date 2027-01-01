@@ -1401,6 +1401,8 @@ static uint32_t pvr_volcanic_frag_flags(
       flags |= PVR_VOLCANIC_3DFLAG_SCRATCHBUFFER;
    if (state->flags.prevent_cdm_overlap)
       flags |= PVR_VOLCANIC_3DFLAG_PREVENT_CDM_OVERLAP;
+   if (state->flags.is_protected)
+      flags |= PVR_VOLCANIC_3DFLAG_PROTECTED;
 
    return flags;
 }
@@ -1797,6 +1799,8 @@ static VkResult pvr_volcanic_srv_translate_render_cmds_ex(
       ta_flags |= PVR_VOLCANIC_TAFLAG_FIRSTKICK;
    if (submit_info->geometry.flags.is_last_geometry)
       ta_flags |= PVR_VOLCANIC_TAFLAG_LASTKICK;
+   if (submit_info->protected_3d_state_addr)
+      ta_flags |= PVR_VOLCANIC_TAFLAG_PROTECTED;
    geom_cmd_out->flags = ta_flags;
    if ((ta_flags & (PVR_VOLCANIC_TAFLAG_FIRSTKICK |
                     PVR_VOLCANIC_TAFLAG_LASTKICK)) ==
@@ -1846,6 +1850,8 @@ static VkResult pvr_volcanic_srv_translate_render_cmds_ex(
                                   submit_info->frame_num,
                                   yuv_csc_va,
                                   &pr_cmd_out->v71);
+      pr_cmd_out->v71.context_state_3d_aux_addr =
+         submit_info->protected_3d_state_addr;
       if (submit_info->has_fragment_job) {
          if (frag_cmd_eq_pr) {
             if (frag_cmd_out && !frag_eq_pr_out)
@@ -1858,6 +1864,8 @@ static VkResult pvr_volcanic_srv_translate_render_cmds_ex(
                                         submit_info->frame_num,
                                         yuv_csc_va,
                                         &frag_cmd_out->v71);
+            frag_cmd_out->v71.context_state_3d_aux_addr =
+               submit_info->protected_3d_state_addr;
          }
       }
       *cmd_3d_size_out = sizeof(struct pvr_volcanic_fwif_cmd_3d_71);

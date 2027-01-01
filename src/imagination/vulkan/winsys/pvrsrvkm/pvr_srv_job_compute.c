@@ -768,6 +768,7 @@ VkResult pvr_volcanic_srv_winsys_compute_submit(
          .shared_dwords = submit_info->volcanic_shared_dwords,
          .resume_pds1 = srv_ctx->cdm_resume_pds1,
          .prevent_all_overlap = submit_info->flags.prevent_all_overlap,
+         .protected_csw = submit_info->volcanic_protected_csw,
       };
 
       if (!pvr_volcanic_cdm_ddk25_build(&info, &ddk25_cmd))

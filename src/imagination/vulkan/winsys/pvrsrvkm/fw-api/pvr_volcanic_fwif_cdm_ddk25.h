@@ -36,7 +36,7 @@ struct pvr_volcanic_fwif_cmd_cdm_ddk25 {
    uint32_t usc_task_stride;
    uint64_t reserved_50;
    /* Only used by secure kicks. */
-   uint64_t secure_csw[4];
+   uint64_t secure_csw[4]; /* Store (2x), resume (2x). */
 };
 
 /* Context switch programs, given when the context is created. */
@@ -51,6 +51,7 @@ struct pvr_volcanic_fwif_cdm_ctx_ddk25 {
    uint64_t reserved_38[8];
 };
 
+#define PVR_VOLCANIC_CDM_DDK25_FLAG_PROTECTED BITFIELD_BIT(0U)
 #define PVR_VOLCANIC_CDM_DDK25_FLAG_PREVENT_ALL_OVERLAP BITFIELD_BIT(1U)
 #define PVR_VOLCANIC_CDM_DDK25_FLAG_DEFAULT BITFIELD_BIT(4U)
 
@@ -81,6 +82,8 @@ struct pvr_volcanic_cdm_ddk25_info {
    /* 0 leaves both the task range limit and stride to the firmware. */
    uint32_t task_stride;
    bool prevent_all_overlap;
+   /* NULL, or the context switch programs of a protected job. */
+   const uint64_t *protected_csw;
 };
 
 /* Only valid up to PVR_VOLCANIC_CDM_DDK25_SHARED_ALLOC_MAX_DWORDS. */
@@ -127,6 +130,10 @@ pvr_volcanic_cdm_ddk25_build(const struct pvr_volcanic_cdm_ddk25_info *info,
    cmd->flags = PVR_VOLCANIC_CDM_DDK25_FLAG_DEFAULT;
    if (info->prevent_all_overlap)
       cmd->flags |= PVR_VOLCANIC_CDM_DDK25_FLAG_PREVENT_ALL_OVERLAP;
+   if (info->protected_csw) {
+      cmd->flags |= PVR_VOLCANIC_CDM_DDK25_FLAG_PROTECTED;
+      memcpy(cmd->secure_csw, info->protected_csw, sizeof(cmd->secure_csw));
+   }
 
    if (info->task_stride) {
       cmd->usc_task_range_limit =

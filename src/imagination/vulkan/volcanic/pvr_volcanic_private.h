@@ -191,6 +191,13 @@ struct pvr_volcanic_compute_ctx {
    struct pvr_pds_upload csw_store_pds[2];
    struct pvr_pds_upload csw_resume_pds[2];
    struct pvr_pds_upload csw_terminate_pds;
+
+   /* The same for protected jobs, only if the queue can have them. */
+   struct pvr_bo *protected_context_state_bo;
+   struct pvr_bo *protected_sr_state_bo;
+   struct pvr_suballoc_bo *protected_csw_usc_bo[4];
+   struct pvr_pds_upload protected_csw_pds[4];
+   uint64_t protected_csw[4];
 };
 
 struct pvr_volcanic_deferred_bo_batch {
@@ -210,6 +217,8 @@ struct pvr_volcanic_render_ctx {
    struct pvr_bo *vdm_state_bo;
    struct pvr_bo *geom_state_bo;
    struct pvr_bo *context_state_3d_bo;
+   /* Only if the queue can have protected jobs. */
+   struct pvr_bo *protected_state_3d_bo;
    struct pvr_bo *sr_state_bo;
    struct pvr_bo *reset_status_bo; /* Only allocated for the kick profiler. */
    struct pvr_suballoc_bo *csw_store_usc_bo[2];
@@ -1501,6 +1510,7 @@ struct pvr_volcanic_sub_cmd {
    bool copy_release_pending;
    bool uses_global_shmem;
    bool simultaneous_use;
+   bool is_protected;
    size_t global_shmem_size;
    struct util_dynarray shmem_patches;
    bool last_was_fence;
@@ -2389,6 +2399,7 @@ struct pvr_volcanic_cmd_buffer {
    struct pvr_device *device;
 
    VkCommandBufferUsageFlags usage_flags;
+   bool is_protected;
    VkResult status;
    struct pvr_volcanic_draw_state draw;
    struct {
@@ -2901,13 +2912,16 @@ VkResult pvr_volcanic_compute_ctx_create(
    struct pvr_device *device,
    enum pvr_winsys_ctx_priority priority,
    bool track_resets,
+   bool can_be_protected,
    struct pvr_volcanic_compute_ctx **ctx_out);
 void pvr_volcanic_compute_ctx_destroy(struct pvr_volcanic_compute_ctx *ctx);
 VkResult pvr_volcanic_scratch_bo_alloc(struct pvr_device *device,
                                        uint64_t size,
+                                       bool is_protected,
                                        struct pvr_bo **bo_out);
 VkResult pvr_volcanic_scratch_bo_alloc_wait(struct pvr_device *device,
                                             uint64_t size,
+                                            bool is_protected,
                                             struct pvr_bo **bo_out);
 VkResult
 pvr_volcanic_shared_scratch_get(struct pvr_device *device,
@@ -2925,6 +2939,7 @@ VkResult pvr_volcanic_render_ctx_create(
    struct pvr_device *device,
    enum pvr_winsys_ctx_priority priority,
    bool track_resets,
+   bool can_be_protected,
    struct pvr_volcanic_render_ctx **ctx_out);
 void pvr_volcanic_render_ctx_destroy(struct pvr_volcanic_render_ctx *ctx);
 

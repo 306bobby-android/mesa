@@ -968,7 +968,10 @@ pvr_volcanic_fbcdc_ensure_storage_shadow_locked(struct pvr_device *device,
                                         device->heaps.general_heap,
                                         image->planes[0].size,
                                         image->alignment,
-                                        0U,
+                                        (image->vk.create_flags &
+                                         VK_IMAGE_CREATE_PROTECTED_BIT)
+                                           ? PVR_BO_ALLOC_FLAG_PROTECTED
+                                           : 0U,
                                         &bo);
    if (result != VK_SUCCESS) {
       vk_free(&device->vk.alloc, shadow);

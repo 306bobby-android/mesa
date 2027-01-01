@@ -146,6 +146,12 @@ struct pvr_suballoc_bo {
  * #pvr_device_charge_memory().
  */
 #define PVR_BO_ALLOC_FLAG_SCRATCH BITFIELD_BIT(4U)
+/**
+ * \brief Flag passed to #pvr_bo_alloc() for a buffer that only protected jobs
+ * can access. Protected jobs in turn can't write to any other buffer. It can't
+ * be mapped to the CPU.
+ */
+#define PVR_BO_ALLOC_FLAG_PROTECTED BITFIELD_BIT(5U)
 
 VkResult pvr_bo_alloc(struct pvr_device *device,
                       struct pvr_winsys_heap *heap,

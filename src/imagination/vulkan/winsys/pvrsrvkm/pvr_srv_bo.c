@@ -23,6 +23,7 @@
 
 #include <assert.h>
 #include <fcntl.h>
+#include <linux/dma-heap.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -196,6 +197,10 @@ static uint64_t pvr_srv_get_alloc_flags(bool is_ddk25_plus, uint32_t ws_flags)
    return srv_flags;
 }
 
+static VkResult pvr_srv_protected_buffer_create(struct pvr_winsys *ws,
+                                                uint64_t size,
+                                                struct pvr_winsys_bo **bo_out);
+
 VkResult pvr_srv_winsys_buffer_create(struct pvr_winsys *ws,
                                       uint64_t size,
                                       uint64_t alignment,
@@ -222,6 +227,9 @@ VkResult pvr_srv_winsys_buffer_create(struct pvr_winsys *ws,
    if (size == 0 || size > UINT64_MAX - alignment + 1)
       return vk_error(NULL, VK_ERROR_OUT_OF_DEVICE_MEMORY);
    size = ALIGN_POT(size, alignment);
+
+   if (ws_flags & PVR_WINSYS_BO_FLAG_PROTECTED)
+      return pvr_srv_protected_buffer_create(ws, size, bo_out);
 
    srv_bo = vk_zalloc(ws->alloc,
                       sizeof(*srv_bo),
@@ -278,10 +286,10 @@ err_vk_free_srv_bo:
    return result;
 }
 
-VkResult
-pvr_srv_winsys_buffer_create_from_fd(struct pvr_winsys *ws,
-                                     int fd,
-                                     struct pvr_winsys_bo **const bo_out)
+static VkResult pvr_srv_import_dmabuf(struct pvr_winsys *ws,
+                                      int fd,
+                                      bool is_protected,
+                                      struct pvr_winsys_bo **const bo_out)
 {
    struct pvr_srv_winsys *srv_ws = to_pvr_srv_winsys(ws);
    /* FIXME: PVR_SRV_MEMALLOCFLAG_CPU_UNCACHED_WC should be changed to
@@ -346,7 +354,9 @@ pvr_srv_winsys_buffer_create_from_fd(struct pvr_winsys *ws,
     * either, and only trying tells.
     */
    void *probe;
+   srv_bo->base.is_protected = is_protected;
    srv_bo->base.cpu_accessible =
+      !is_protected &&
       pvr_mmap(NULL, ws->page_size, PROT_READ | PROT_WRITE, MAP_SHARED,
                ws->render_fd, (off_t)srv_bo->pmr << ws->log2_page_size,
                &probe) == VK_SUCCESS;
@@ -366,6 +376,33 @@ err_close_dmabuf_fd:
    close(srv_bo->dmabuf_fd);
 err_vk_free_srv_bo:
    vk_free(ws->alloc, srv_bo);
+
+   return result;
+}
+
+VkResult
+pvr_srv_winsys_buffer_create_from_fd(struct pvr_winsys *ws,
+                                     int fd,
+                                     struct pvr_winsys_bo **const bo_out)
+{
+   return pvr_srv_import_dmabuf(ws, fd, false, bo_out);
+}
+
+static VkResult pvr_srv_protected_buffer_create(struct pvr_winsys *ws,
+                                                uint64_t size,
+                                                struct pvr_winsys_bo **bo_out)
+{
+   struct dma_heap_allocation_data alloc = {
+      .len = size,
+      .fd_flags = O_RDWR | O_CLOEXEC,
+   };
+   const int heap_fd = to_pvr_srv_winsys(ws)->protected_heap_fd;
+
+   if (heap_fd < 0 || drmIoctl(heap_fd, DMA_HEAP_IOCTL_ALLOC, &alloc))
+      return vk_error(NULL, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+
+   VkResult result = pvr_srv_import_dmabuf(ws, alloc.fd, true, bo_out);
+   close(alloc.fd);
 
    return result;
 }

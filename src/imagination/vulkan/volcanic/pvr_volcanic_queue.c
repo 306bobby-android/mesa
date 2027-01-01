@@ -414,6 +414,54 @@ static VkResult pvr_volcanic_compute_ctx_init_csw(
    return VK_SUCCESS;
 }
 
+/* Protected jobs can't save their state to memory which isn't protected. */
+static VkResult
+pvr_volcanic_compute_ctx_init_protected(struct pvr_volcanic_compute_ctx *ctx)
+{
+   struct pvr_device *device = ctx->device;
+   const struct pvr_device_info *dev_info = &device->pdevice->dev_info;
+   const uint32_t slot_size = PVR_VOLCANIC_CDM_CSW_CLUSTER_BYTES *
+                              PVR_GET_FEATURE_VALUE(dev_info, num_clusters, 1U);
+   VkResult result;
+
+   result = pvr_bo_alloc(device,
+                         device->heaps.general_heap,
+                         ctx->context_state_bo->vma->size,
+                         pvr_get_slc_cache_line_size(dev_info),
+                         PVR_BO_ALLOC_FLAG_PROTECTED,
+                         &ctx->protected_context_state_bo);
+   if (result != VK_SUCCESS)
+      return result;
+
+   result = pvr_bo_alloc(device,
+                         device->heaps.general_heap,
+                         slot_size * 2ULL,
+                         pvr_get_slc_cache_line_size(dev_info),
+                         PVR_BO_ALLOC_FLAG_PROTECTED,
+                         &ctx->protected_sr_state_bo);
+   if (result != VK_SUCCESS)
+      return result;
+
+   for (uint32_t i = 0U; i < ARRAY_SIZE(ctx->protected_csw); i++) {
+      const bool store = i < 2U;
+
+      result = pvr_volcanic_upload_cdm_csw(
+         device,
+         PVR_DEV_ADDR_OFFSET(ctx->protected_sr_state_bo->vma->dev_addr,
+                             (uint64_t)(i & 1U) * slot_size),
+         store,
+         &ctx->protected_csw_usc_bo[i],
+         &ctx->protected_csw_pds[i]);
+      if (result != VK_SUCCESS)
+         return result;
+
+      ctx->protected_csw[i] =
+         pvr_volcanic_cdm_csw_pds0(&ctx->protected_csw_pds[i], store);
+   }
+
+   return VK_SUCCESS;
+}
+
 static void pvr_volcanic_compute_ctx_fini_csw(struct pvr_volcanic_compute_ctx *ctx,
                                               bool unquiesced)
 {
@@ -431,6 +479,24 @@ static void pvr_volcanic_compute_ctx_fini_csw(struct pvr_volcanic_compute_ctx *c
       pvr_volcanic_free_suballoc_maybe_unquiesced(
          device, &ctx->csw_store_usc_bo[i], unquiesced);
    }
+   for (uint32_t i = 0U; i < ARRAY_SIZE(ctx->protected_csw); i++) {
+      pvr_volcanic_free_suballoc_maybe_unquiesced(
+         device, &ctx->protected_csw_pds[i].pvr_bo, unquiesced);
+      pvr_volcanic_free_suballoc_maybe_unquiesced(
+         device, &ctx->protected_csw_usc_bo[i], unquiesced);
+   }
+   if (ctx->protected_context_state_bo) {
+      if (unquiesced)
+         pvr_bo_free_unquiesced_host(device, ctx->protected_context_state_bo);
+      else
+         pvr_bo_free(device, ctx->protected_context_state_bo);
+   }
+   if (ctx->protected_sr_state_bo) {
+      if (unquiesced)
+         pvr_bo_free_unquiesced_host(device, ctx->protected_sr_state_bo);
+      else
+         pvr_bo_free(device, ctx->protected_sr_state_bo);
+   }
    if (ctx->sr_state_bo) {
       if (unquiesced)
          pvr_bo_free_unquiesced_host(device, ctx->sr_state_bo);
@@ -443,6 +509,7 @@ VkResult pvr_volcanic_compute_ctx_create(
    struct pvr_device *device,
    enum pvr_winsys_ctx_priority priority,
    bool track_resets,
+   bool can_be_protected,
    struct pvr_volcanic_compute_ctx **ctx_out)
 {
    const struct pvr_device_info *dev_info = &device->pdevice->dev_info;
@@ -489,6 +556,8 @@ VkResult pvr_volcanic_compute_ctx_create(
 
    result = pvr_volcanic_compute_ctx_init_csw(ctx,
                                               &create_info.static_state.volcanic);
+   if (result == VK_SUCCESS && can_be_protected)
+      result = pvr_volcanic_compute_ctx_init_protected(ctx);
    if (result != VK_SUCCESS)
       goto err_free_csw;
 
@@ -624,6 +693,7 @@ VkResult pvr_volcanic_render_ctx_create(
    struct pvr_device *device,
    enum pvr_winsys_ctx_priority priority,
    bool track_resets,
+   bool can_be_protected,
    struct pvr_volcanic_render_ctx **ctx_out)
 {
    const struct pvr_device_info *dev_info = &device->pdevice->dev_info;
@@ -693,6 +763,17 @@ VkResult pvr_volcanic_render_ctx_create(
       goto err_free_geom_state;
 
    memset(ctx->context_state_3d_bo->bo->map, 0, 8192U);
+
+   if (can_be_protected) {
+      result = pvr_bo_alloc(device,
+                            device->heaps.general_heap,
+                            8192U,
+                            MAX2(cache_line_size, 128U),
+                            PVR_BO_ALLOC_FLAG_PROTECTED,
+                            &ctx->protected_state_3d_bo);
+      if (result != VK_SUCCESS)
+         goto err_free_3d_state;
+   }
 
    /* Upload a 1-instruction CTRL.END USC shader + DOUTU(end=1) PDS program
     * for unused DDM/TES/GS secondary context-switch tasks (task1) so every
@@ -890,6 +971,7 @@ err_free_csw_noop_pds:
 err_free_csw_noop_usc:
    pvr_bo_suballoc_free(ctx->csw_noop_usc_bo);
 err_free_3d_state:
+   pvr_bo_free(device, ctx->protected_state_3d_bo);
    pvr_bo_free(device, ctx->context_state_3d_bo);
 err_free_geom_state:
    pvr_bo_free(device, ctx->geom_state_bo);
@@ -935,6 +1017,12 @@ void pvr_volcanic_render_ctx_destroy(struct pvr_volcanic_render_ctx *ctx)
       ctx->device, &ctx->csw_noop_pds.pvr_bo, unquiesced);
    pvr_volcanic_free_suballoc_maybe_unquiesced(
       ctx->device, &ctx->csw_noop_usc_bo, unquiesced);
+   if (ctx->protected_state_3d_bo) {
+      if (unquiesced)
+         pvr_bo_free_unquiesced_host(ctx->device, ctx->protected_state_3d_bo);
+      else
+         pvr_bo_free(ctx->device, ctx->protected_state_3d_bo);
+   }
    if (ctx->context_state_3d_bo) {
       if (unquiesced)
          pvr_bo_free_unquiesced_host(ctx->device, ctx->context_state_3d_bo);
@@ -1374,6 +1462,21 @@ pvr_volcanic_shared_scratch_trim_locked(struct pvr_device *device,
    return true;
 }
 
+static bool
+pvr_volcanic_shared_scratch_trim_all_locked(struct pvr_device *device)
+{
+   bool freed = false;
+
+   for (uint32_t i = 0U; i < ARRAY_SIZE(device->volcanic.shared_spill); i++) {
+      freed |= pvr_volcanic_shared_scratch_trim_locked(
+         device, &device->volcanic.shared_spill[i]);
+      freed |= pvr_volcanic_shared_scratch_trim_locked(
+         device, &device->volcanic.shared_private[i]);
+   }
+
+   return freed;
+}
+
 /* Frees memory of shaders that is only kept for later. Returns false if there
  * was none.
  */
@@ -1382,10 +1485,7 @@ bool pvr_volcanic_scratch_trim(struct pvr_device *device)
    bool freed = pvr_volcanic_shmem_pool_trim(device);
 
    simple_mtx_lock(&device->volcanic.shared_scratch_mtx);
-   freed |= pvr_volcanic_shared_scratch_trim_locked(
-      device, &device->volcanic.shared_spill);
-   freed |= pvr_volcanic_shared_scratch_trim_locked(
-      device, &device->volcanic.shared_private);
+   freed |= pvr_volcanic_shared_scratch_trim_all_locked(device);
    simple_mtx_unlock(&device->volcanic.shared_scratch_mtx);
 
    /* Finished jobs keep their scratch buffers alive until the next submit
@@ -1397,10 +1497,7 @@ bool pvr_volcanic_scratch_trim(struct pvr_device *device)
    if (pvr_volcanic_reclaim_completed_bo_batches(device)) {
       freed = true;
       simple_mtx_lock(&device->volcanic.shared_scratch_mtx);
-      freed |= pvr_volcanic_shared_scratch_trim_locked(
-         device, &device->volcanic.shared_spill);
-      freed |= pvr_volcanic_shared_scratch_trim_locked(
-         device, &device->volcanic.shared_private);
+      freed |= pvr_volcanic_shared_scratch_trim_all_locked(device);
       simple_mtx_unlock(&device->volcanic.shared_scratch_mtx);
    }
 
@@ -1409,25 +1506,28 @@ bool pvr_volcanic_scratch_trim(struct pvr_device *device)
 
 static VkResult pvr_volcanic_scratch_bo_try_alloc(struct pvr_device *device,
                                                   uint64_t size,
+                                                  bool is_protected,
                                                   struct pvr_bo **bo_out)
 {
    return pvr_bo_alloc(device,
                        device->heaps.general_heap,
                        size,
                        4096U,
-                       PVR_BO_ALLOC_FLAG_SCRATCH,
+                       PVR_BO_ALLOC_FLAG_SCRATCH |
+                          (is_protected ? PVR_BO_ALLOC_FLAG_PROTECTED : 0U),
                        bo_out);
 }
 
 /* Allocates memory that running shaders use for private or shared memory. */
 VkResult pvr_volcanic_scratch_bo_alloc(struct pvr_device *device,
                                        uint64_t size,
+                                       bool is_protected,
                                        struct pvr_bo **bo_out)
 {
    VkResult result;
 
    do {
-      result = pvr_volcanic_scratch_bo_try_alloc(device, size, bo_out);
+      result = pvr_volcanic_scratch_bo_try_alloc(device, size, is_protected, bo_out);
    } while (result == VK_ERROR_OUT_OF_DEVICE_MEMORY &&
             pvr_volcanic_scratch_trim(device));
 
@@ -1458,13 +1558,15 @@ pvr_volcanic_shared_scratch_try_get(struct pvr_device *device,
       pvr_volcanic_shared_scratch_trim_locked(device, shared);
 
       do {
-         result = pvr_volcanic_scratch_bo_try_alloc(device, size, &bo);
+         result = pvr_volcanic_scratch_bo_try_alloc(
+            device,
+            size,
+            shared == &device->volcanic.shared_spill[1] ||
+               shared == &device->volcanic.shared_private[1],
+            &bo);
       } while (result == VK_ERROR_OUT_OF_DEVICE_MEMORY &&
                (pvr_volcanic_shmem_pool_trim(device) ||
-                pvr_volcanic_shared_scratch_trim_locked(
-                   device, &device->volcanic.shared_spill) ||
-                pvr_volcanic_shared_scratch_trim_locked(
-                   device, &device->volcanic.shared_private)));
+                pvr_volcanic_shared_scratch_trim_all_locked(device)));
 
       if (result == VK_SUCCESS) {
          pvr_bo_free(device, shared->bo);
@@ -1499,6 +1601,7 @@ bool pvr_volcanic_shared_scratch_is_current(
 static VkResult
 pvr_volcanic_shmem_slot_try_acquire(struct pvr_device *device,
                                     size_t required_size,
+                                    bool is_protected,
                                     struct pvr_volcanic_shmem_slot **slot_out)
 {
    struct list_head to_destroy;
@@ -1515,7 +1618,8 @@ pvr_volcanic_shmem_slot_try_acquire(struct pvr_device *device,
                         slot,
                         &device->compute_shmem_idle_slots,
                         link) {
-      if (slot->size >= required_size &&
+      if (slot->bo->bo->is_protected == is_protected &&
+          slot->size >= required_size &&
           (!chosen || slot->size < chosen->size)) {
          chosen = slot;
       }
@@ -1565,7 +1669,10 @@ pvr_volcanic_shmem_slot_try_acquire(struct pvr_device *device,
       list_inithead(&chosen->transient_suballoc_bos);
 
       VkResult res =
-         pvr_volcanic_scratch_bo_alloc(device, alloc_size, &chosen->bo);
+         pvr_volcanic_scratch_bo_alloc(device,
+                                       alloc_size,
+                                       is_protected,
+                                       &chosen->bo);
       if (res != VK_SUCCESS) {
          chosen->bo = NULL;
          pvr_volcanic_shmem_slot_destroy(device, chosen);
@@ -1642,7 +1749,7 @@ static bool pvr_volcanic_shmem_pool_wait(struct pvr_device *device,
  * that use the old one keep it alive.
  *
  * \param[in] device      Logical device pointer.
- * \param[in,out] shared  shared_spill or shared_private of the device.
+ * \param[in,out] shared  A shared_spill or shared_private of the device.
  * \param[in] min_stride  Number of bytes each instance needs.
  * \param[out] out        The buffer, with a reference for the caller, and the
  *                        number of bytes per instance that shaders have to use.
@@ -1682,6 +1789,7 @@ pvr_volcanic_shared_scratch_get(struct pvr_device *device,
  */
 VkResult pvr_volcanic_scratch_bo_alloc_wait(struct pvr_device *device,
                                             uint64_t size,
+                                            bool is_protected,
                                             struct pvr_bo **bo_out)
 {
    const int64_t deadline = os_time_get_absolute_timeout(
@@ -1689,7 +1797,7 @@ VkResult pvr_volcanic_scratch_bo_alloc_wait(struct pvr_device *device,
    VkResult result;
 
    do {
-      result = pvr_volcanic_scratch_bo_alloc(device, size, bo_out);
+      result = pvr_volcanic_scratch_bo_alloc(device, size, is_protected, bo_out);
    } while (result == VK_ERROR_OUT_OF_DEVICE_MEMORY &&
             os_time_get_nano() < deadline &&
             (pvr_volcanic_shmem_pool_wait(device, deadline) ||
@@ -1701,6 +1809,7 @@ VkResult pvr_volcanic_scratch_bo_alloc_wait(struct pvr_device *device,
 static VkResult
 pvr_volcanic_shmem_slot_acquire(struct pvr_device *device,
                                 size_t required_size,
+                                bool is_protected,
                                 struct pvr_volcanic_shmem_slot **slot_out)
 {
    VkResult result;
@@ -1712,7 +1821,10 @@ pvr_volcanic_shmem_slot_acquire(struct pvr_device *device,
     */
    do {
       result =
-         pvr_volcanic_shmem_slot_try_acquire(device, required_size, slot_out);
+         pvr_volcanic_shmem_slot_try_acquire(device,
+                                             required_size,
+                                             is_protected,
+                                             slot_out);
    } while (result == VK_ERROR_OUT_OF_DEVICE_MEMORY &&
             (pvr_volcanic_reclaim_completed_bo_batches(device) ||
              pvr_volcanic_shmem_pool_wait(device,
@@ -3051,6 +3163,7 @@ static VkResult pvr_volcanic_submit_compute_on_ctx(
    if (sub_cmd->uses_global_shmem) {
       result = pvr_volcanic_shmem_slot_acquire(device,
                                                sub_cmd->global_shmem_size,
+                                               sub_cmd->is_protected,
                                                &shmem_slot);
       if (result != VK_SUCCESS) {
          vk_sync_destroy(&device->vk, signal_sync);
@@ -3092,7 +3205,9 @@ static VkResult pvr_volcanic_submit_compute_on_ctx(
       .border_color_table_addr = pvr_volcanic_border_color_table_addr(device),
       .cdm_ctrl_stream_base = ctrl_stream_base,
       .cdm_context_state_base =
-         compute_ctx->context_state_bo->vma->dev_addr,
+         sub_cmd->is_protected
+            ? compute_ctx->protected_context_state_bo->vma->dev_addr
+            : compute_ctx->context_state_bo->vma->dev_addr,
       /* Volcanic CDM: encode shared-register count in 64-dw blocks at
        * CMDCDM +0x28 (cdm_resume_pds1[..:13]) for context-switch save/restore.
        */
@@ -3116,6 +3231,8 @@ static VkResult pvr_volcanic_submit_compute_on_ctx(
       submit_info.fw_stream,
       sizeof(submit_info.fw_stream));
    submit_info.volcanic_shared_dwords = sub_cmd->num_shared_regs;
+   if (sub_cmd->is_protected)
+      submit_info.volcanic_protected_csw = compute_ctx->protected_csw;
    /* An API barrier after the last dispatch only affects later jobs, which
     * wait for this one if they have to (including CSF5 copy_to_copy_barrier
     * splits emitted by begin_image_copy()). Barriers in shaders only order the
@@ -3596,6 +3713,7 @@ VkResult pvr_volcanic_run_internal_compute(
       VkResult ctx_res = pvr_volcanic_compute_ctx_create(
          device,
          PVR_WINSYS_CTX_PRIORITY_MEDIUM,
+         false,
          false,
          &device->volcanic.internal_compute_ctx);
       if (ctx_res != VK_SUCCESS) {
@@ -5619,7 +5737,13 @@ static VkResult pvr_volcanic_submit_graphics_sub_cmd(
       .disable_pixel_merging =
          sub_cmd->disable_pixel_merging ||
          sub_cmd->samples > VK_SAMPLE_COUNT_1_BIT,
+      .is_protected = sub_cmd->is_protected,
    };
+   if (sub_cmd->is_protected) {
+      assert(render_ctx->protected_state_3d_bo);
+      submit_info.protected_3d_state_addr =
+         render_ctx->protected_state_3d_bo->vma->dev_addr.addr;
+   }
 
    struct pvr_volcanic_kmd_frag_stream_info pr_frag_info;
    const struct pvr_volcanic_kmd_frag_stream_info *pr_frag_ptr = &frag_info;
@@ -7447,6 +7571,7 @@ static VkResult pvr_volcanic_submit_indirect(struct pvr_queue *queue,
       work.xfb_query = *xfb_query;
    work.expand_queue = queue;
    work.expand_accepted = false;
+   work.is_protected = recorded->is_protected;
    /* The large host-side draw caches are scratch, not part of the recorded
     * stream. An exclusively pending command buffer can lend their storage to
     * each expansion. Never reuse entries: their GPU addresses belong to the
@@ -9315,10 +9440,14 @@ static VkResult pvr_volcanic_queue_init(
    if (result != VK_SUCCESS)
       goto err_vk_queue_finish;
 
+   const bool can_be_protected =
+      pCreateInfo->flags & VK_DEVICE_QUEUE_CREATE_PROTECTED_BIT;
+
    queue->kick_prof = pvr_kick_prof_create();
    result = pvr_volcanic_compute_ctx_create(device,
                                             ws_priority,
                                             queue->kick_prof != NULL,
+                                            can_be_protected,
                                             &compute_ctx);
    if (result != VK_SUCCESS)
       goto err_kick_prof_destroy;
@@ -9326,6 +9455,7 @@ static VkResult pvr_volcanic_queue_init(
    result = pvr_volcanic_render_ctx_create(device,
                                            ws_priority,
                                            queue->kick_prof != NULL,
+                                           can_be_protected,
                                            &gfx_ctx);
    if (result != VK_SUCCESS)
       goto err_compute_ctx_destroy;
@@ -9534,35 +9664,42 @@ static void pvr_volcanic_queue_finish(struct pvr_queue *queue)
 VkResult pvr_volcanic_queues_create(struct pvr_device *device,
                                     const VkDeviceCreateInfo *pCreateInfo)
 {
-   device->queue_count = 0U;
-   if (pCreateInfo->queueCreateInfoCount == 0U)
-      return VK_SUCCESS;
-
-   const VkDeviceQueueCreateInfo *queue_create =
-      &pCreateInfo->pQueueCreateInfos[0];
+   uint32_t count = 0U;
    VkResult result;
 
-   assert(pCreateInfo->queueCreateInfoCount == 1);
-   assert(queue_create->queueFamilyIndex == 0);
-   assert(queue_create->queueCount <= PVR_MAX_QUEUES);
+   device->queue_count = 0U;
+   /* There is only one family, but the protected queues are separate. */
+   for (uint32_t i = 0U; i < pCreateInfo->queueCreateInfoCount; i++) {
+      assert(pCreateInfo->pQueueCreateInfos[i].queueFamilyIndex == 0);
+      count += pCreateInfo->pQueueCreateInfos[i].queueCount;
+   }
+   if (count == 0U)
+      return VK_SUCCESS;
+
+   assert(count <= PVR_MAX_QUEUES);
 
    device->queues = vk_alloc(&device->vk.alloc,
-                             queue_create->queueCount * sizeof(*device->queues),
+                             count * sizeof(*device->queues),
                              8,
                              VK_SYSTEM_ALLOCATION_SCOPE_DEVICE);
    if (!device->queues)
       return vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
 
-   for (uint32_t i = 0U; i < queue_create->queueCount; i++) {
-      result = pvr_volcanic_queue_init(device,
-                                       &device->queues[i],
-                                       queue_create,
-                                       i);
-      if (result != VK_SUCCESS) {
-         pvr_volcanic_queues_destroy(device);
-         return result;
+   for (uint32_t i = 0U; i < pCreateInfo->queueCreateInfoCount; i++) {
+      const VkDeviceQueueCreateInfo *queue_create =
+         &pCreateInfo->pQueueCreateInfos[i];
+
+      for (uint32_t j = 0U; j < queue_create->queueCount; j++) {
+         result = pvr_volcanic_queue_init(device,
+                                          &device->queues[device->queue_count],
+                                          queue_create,
+                                          j);
+         if (result != VK_SUCCESS) {
+            pvr_volcanic_queues_destroy(device);
+            return result;
+         }
+         device->queue_count++;
       }
-      device->queue_count++;
    }
 
    return VK_SUCCESS;

@@ -22,6 +22,7 @@ struct pvr_volcanic_implicit_ms {
    VkFormat format;
    VkSampleCountFlagBits samples;
    uint32_t level, layer, layer_count;
+   VkImageCreateFlags flags;
    VkImage image;
    VkDeviceMemory memory;
    VkImageView view;
@@ -49,6 +50,7 @@ static VkResult init_implicit_ms(struct pvr_device *device,
 
    const VkImageCreateInfo image_info = {
       .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+      .flags = ms->flags,
       .imageType = VK_IMAGE_TYPE_2D,
       .format = ms->format,
       .extent = { extent.width, extent.height, 1U },
@@ -131,6 +133,7 @@ pvr_volcanic_implicit_ms_view(struct pvr_device *device,
          ms->level = view->vk.base_mip_level;
          ms->layer = view->vk.base_array_layer;
          ms->layer_count = view->vk.layer_count;
+         ms->flags = image->vk.create_flags & VK_IMAGE_CREATE_PROTECTED_BIT;
          if (init_implicit_ms(device, ms, view->vk.extent) == VK_SUCCESS) {
             ms->next = image->implicit_ms;
             image->implicit_ms = ms;

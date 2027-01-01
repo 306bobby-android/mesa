@@ -131,6 +131,11 @@ enum pvr_winsys_bo_type {
  * around CPU access.
  */
 #define PVR_WINSYS_BO_FLAG_CPU_CACHED BITFIELD_BIT(3U)
+/**
+ * \brief Flag passed to #pvr_winsys_ops.buffer_create to request memory that
+ * only protected jobs can access. Needs pvr_winsys.features.protected_memory.
+ */
+#define PVR_WINSYS_BO_FLAG_PROTECTED BITFIELD_BIT(4U)
 
 struct pvr_winsys_bo {
    struct pvr_winsys *ws;
@@ -141,6 +146,7 @@ struct pvr_winsys_bo {
    uint64_t size;
 
    bool cpu_accessible;
+   bool is_protected;
    bool cpu_cached;
    bool is_imported;
    bool is_exported;
@@ -389,6 +395,11 @@ struct pvr_winsys_compute_submit_info {
    /* Volcanic only. Size of the largest shared register allocation in dwords. */
    uint32_t volcanic_shared_dwords;
 
+   /* Volcanic only. Set for protected jobs: the context switch store programs,
+    * then the resume programs, which use protected memory.
+    */
+   const uint64_t *volcanic_protected_csw;
+
    struct pvr_winsys_compute_submit_flags {
       bool prevent_all_overlap : 1;
       bool use_single_core : 1;
@@ -402,6 +413,11 @@ struct pvr_winsys_render_submit_info {
    uint32_t frame_num;
    uint32_t job_num;
    bool has_fragment_job;
+
+   /* Volcanic only. Set for protected jobs: protected memory for the state of a
+    * fragment job that is switched out.
+    */
+   uint64_t protected_3d_state_addr;
 
    struct pvr_winsys_geometry_state {
       /* Firmware stream buffer. This is the maximum possible size taking into
@@ -440,6 +456,7 @@ struct pvr_winsys_render_submit_info {
          bool get_vis_results : 1;
          bool has_spm_scratch_buffer : 1;
          bool disable_pixel_merging : 1;
+         bool is_protected : 1;
       } flags;
 
       const struct pvr_volcanic_kmd_frag_stream_info *volcanic_info;
@@ -575,6 +592,7 @@ struct pvr_winsys {
    struct {
       bool supports_threaded_submit : 1;
       bool volcanic_direct_kmd_info : 1;
+      bool protected_memory : 1;
    } features;
 
    bool is_volcanic;
