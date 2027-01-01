@@ -19942,6 +19942,8 @@ static void test_volcanic_pck_prog_and_smp_wrt(pco_ctx *volcanic_ctx)
          { GLSL_SAMPLER_DIM_1D, true, 7U, 2U },
          { GLSL_SAMPLER_DIM_2D, false, 2U, 2U },
          { GLSL_SAMPLER_DIM_2D, true, 3U, 3U },
+         { GLSL_SAMPLER_DIM_MS, false, 10U, 3U },
+         { GLSL_SAMPLER_DIM_MS, true, 11U, 4U },
          { GLSL_SAMPLER_DIM_3D, false, 3U, 3U },
          { GLSL_SAMPLER_DIM_CUBE, false, 3U, 3U },
          { GLSL_SAMPLER_DIM_CUBE, true, 3U, 3U },

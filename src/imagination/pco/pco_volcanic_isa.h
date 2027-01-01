@@ -593,7 +593,7 @@ struct pco_volcanic_tap {
    uint8_t fence_wait;
    uint8_t fence_set;
    bool oob_pred_en;
-   uint8_t dim_flags; /* {w1[21], w1[2], w0[17]}: 2=2D, 3=2D-Array/3D, 6=1D, 7=1D-Array */
+   uint8_t dim_flags; /* {w1[7], w1[21], w1[2], w0[17]}: 2=2D, 3=2D-Array/3D, 6=1D, 7=1D-Array, |8=multisampled */
    struct pco_volcanic_reg dst;
    struct pco_volcanic_reg img_base;
    struct pco_volcanic_reg img_off;

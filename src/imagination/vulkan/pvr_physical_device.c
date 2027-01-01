@@ -349,7 +349,7 @@ static void pvr_physical_device_get_supported_features(
       .shaderTessellationAndGeometryPointSize = is_volcanic,
       .shaderImageGatherExtended = true,
       .shaderStorageImageExtendedFormats = true,
-      .shaderStorageImageMultisample = false,
+      .shaderStorageImageMultisample = is_volcanic,
       .shaderStorageImageReadWithoutFormat = true,
       .shaderStorageImageWriteWithoutFormat = true,
       .shaderUniformBufferArrayDynamicIndexing = true,
@@ -1061,7 +1061,8 @@ static bool pvr_physical_device_get_properties(
       .sampledImageIntegerSampleCounts = max_sample_bits,
       .sampledImageDepthSampleCounts = max_sample_bits,
       .sampledImageStencilSampleCounts = max_sample_bits,
-      .storageImageSampleCounts = VK_SAMPLE_COUNT_1_BIT, /* Requires shaderStorageImageMultisample */
+      .storageImageSampleCounts =
+         is_volcanic ? max_sample_bits : VK_SAMPLE_COUNT_1_BIT,
       .maxSampleMaskWords = 1U,
       .timestampComputeAndGraphics =
          dev_info->ident.arch == PVR_DEVICE_ARCH_VOLCANIC,

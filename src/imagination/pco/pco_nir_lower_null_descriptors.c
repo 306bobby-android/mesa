@@ -257,14 +257,21 @@ volcanic_invalid_access(nir_builder *b,
       case nir_intrinsic_image_deref_store:
          coord = intr->src[1].ssa;
          /* Non-buffer Volcanic image stores already drop OOB lanes via
-          * TAP.oob_pred_en -> DMA.ST under !p0.
+          * TAP.oob_pred_en -> DMA.ST under !p0. That ignores the sample.
           */
+         if (nir_intrinsic_image_dim(intr) == GLSL_SAMPLER_DIM_MS) {
+            sample_index = intr->src[2].ssa;
+            check_oob = !!(options & pco_nir_lower_volcanic_robust_images);
+         }
          break;
       case nir_intrinsic_image_deref_atomic:
       case nir_intrinsic_image_deref_atomic_swap:
          coord = intr->src[1].ssa;
+         if (nir_intrinsic_image_dim(intr) == GLSL_SAMPLER_DIM_MS)
+            sample_index = intr->src[2].ssa;
          check_oob = !!(options & pco_nir_lower_volcanic_robust_images);
          break;
+      case nir_intrinsic_image_deref_samples:
       case nir_intrinsic_image_deref_size:
          break;
       default:

@@ -2170,6 +2170,7 @@ unsigned pco_volcanic_encode_tap(const struct pco_volcanic_tap *in,
    vbit_set(w, 0, 17, in->dim_flags & 1U);
    vbit_set(w, 1, 2, (in->dim_flags >> 1) & 1U);
    vbit_set(w, 1, 21, (in->dim_flags >> 2) & 1U);
+   vbit_set(w, 1, 7, (in->dim_flags >> 3) & 1U);
    vbits_put(w, tap_dst_bits, 9, ds);
    vbits_put(w, tap_img_bits, 10, im);
    vbits_put(w, tap_imgoff_bits, 11, io);
@@ -2199,7 +2200,8 @@ bool pco_volcanic_decode_tap(const uint32_t *words,
    out->oob_pred_en = vbit_get(w, 1, 5) != 0U;
    out->dim_flags = (uint8_t)(vbit_get(w, 0, 17) |
                               (vbit_get(w, 1, 2) << 1) |
-                              (vbit_get(w, 1, 21) << 2));
+                              (vbit_get(w, 1, 21) << 2) |
+                              (vbit_get(w, 1, 7) << 3));
 
    if (!vslot_decode(tap_dst_ranges, ARRAY_SIZE(tap_dst_ranges),
                      vbits_get(w, tap_dst_bits, 9), &out->dst) ||
@@ -12783,7 +12785,7 @@ static bool vparse_compute_smp_wrt(struct vemit_ctx *vc, pco_instr *instr,
    default:
       return false;
    }
-   if (dim == PCO_DIM_3D && is_array)
+   if ((dim == PCO_DIM_3D && is_array) || pco_instr_get_sno(instr))
       return false;
 
    struct pco_volcanic_reg img, coord;
@@ -17678,7 +17680,13 @@ imadd64_unfolded:
          return false;
       }
 
-      unsigned tap_coord_count = base_coords + (is_array ? 1U : 0U);
+      /* The lookup word with the sample number follows the coordinates. */
+      const bool is_ms = pco_instr_get_sno(instr);
+      assert(!is_ms || (!pco_instr_get_proj(instr) &&
+                        !pco_instr_get_pplod(instr) &&
+                        !pco_instr_get_tao(instr) && !pco_instr_get_soo(instr)));
+      unsigned tap_coord_count =
+         base_coords + (is_array ? 1U : 0U) + (is_ms ? 1U : 0U);
       unsigned data_off = base_coords;
       if (pco_instr_get_proj(instr))
          data_off++;
@@ -17726,7 +17734,8 @@ imadd64_unfolded:
 
       const uint8_t dim_flags =
          (uint8_t)(((dim == PCO_DIM_1D) ? 4U : 0U) | 2U |
-                   ((dim == PCO_DIM_3D || is_array) ? 1U : 0U));
+                   ((dim == PCO_DIM_3D || is_array) ? 1U : 0U) |
+                   (is_ms ? 8U : 0U));
       struct pco_volcanic_tap tap = {
          .cc = tap_cc,
          .sf = PCO_VOLCANIC_SF_1,

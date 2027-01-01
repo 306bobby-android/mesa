@@ -1998,6 +1998,7 @@ lower_image(nir_builder *b, nir_intrinsic_instr *intr, void *cb_data)
       lod = intr->src[1].ssa;
       break;
 
+   case nir_intrinsic_image_deref_samples:
    case nir_intrinsic_image_deref_atomic:
    case nir_intrinsic_image_deref_atomic_swap:
       lod = nir_imm_int(b, 0);
@@ -2025,6 +2026,31 @@ lower_image(nir_builder *b, nir_intrinsic_instr *intr, void *cb_data)
    unsigned binding = nir_scalar_as_uint(scalar);
 
    nir_def *elem = nir_channel(b, intr->src[0].ssa, 2);
+
+   if (intr->intrinsic == nir_intrinsic_image_deref_samples) {
+      nir_def *samples;
+      if (dev_info->ident.arch == PVR_DEVICE_ARCH_VOLCANIC) {
+         samples = usclib_volcanic_tex_state_samples(
+            b,
+            nir_load_tex_meta_pco(b,
+                                  2U,
+                                  elem,
+                                  .desc_set = desc_set,
+                                  .binding = binding));
+      } else {
+         samples = usclib_tex_state_samples(
+            b,
+            nir_load_tex_state_pco(b,
+                                   ROGUE_NUM_TEXSTATE_DWORDS,
+                                   elem,
+                                   .desc_set = desc_set,
+                                   .binding = binding));
+      }
+      data->common.uses.usclib = true;
+      nir_def_rewrite_uses(&intr->def, samples);
+      nir_instr_remove(&intr->instr);
+      return true;
+   }
 
    if (intr->intrinsic == nir_intrinsic_image_deref_size) {
       if (image_dim == GLSL_SAMPLER_DIM_BUF) {
@@ -2365,6 +2391,8 @@ lower_image(nir_builder *b, nir_intrinsic_instr *intr, void *cb_data)
          is_array = true;
       } else if (image_dim == GLSL_SAMPLER_DIM_BUF) {
          image_dim = GLSL_SAMPLER_DIM_1D;
+      } else if (image_dim == GLSL_SAMPLER_DIM_MS) {
+         image_dim = GLSL_SAMPLER_DIM_2D;
       }
 
       nir_def *twiddled_offset = NULL;
@@ -2433,6 +2461,16 @@ lower_image(nir_builder *b, nir_intrinsic_instr *intr, void *cb_data)
                            nir_channel(b, size_comps, 0), depth));
                twiddled_offset = nir_bcsel(b, nir_ieq_imm(b, depth, 0),
                                            twiddled_offset, offset3d);
+            }
+
+            /* The samples of a texel are next to each other. */
+            if (msaa) {
+               twiddled_offset = nir_iadd(
+                  b,
+                  nir_imul(b,
+                           twiddled_offset,
+                           usclib_volcanic_tex_state_samples(b, tex_word2)),
+                  sample_index);
             }
          } else {
             size_comps = usclib_tex_state_size(b,
