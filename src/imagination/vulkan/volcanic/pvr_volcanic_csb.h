@@ -182,6 +182,7 @@ struct pvr_volcanic_tex_image_info {
    uint32_t baselevel;
    uint32_t smpcnt;
    uint32_t fmt_flags;
+   bool sparse_residency;
    uint32_t fbc_mode;
    bool mipmaps_present;
    bool astc_ldr;

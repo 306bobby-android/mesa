@@ -320,8 +320,7 @@ VkResult PVR_PER_ARCH(CreateImageView)(VkDevice _device,
       .smpcnt = pvr_volcanic_smpcnt_from_samples(image->vk.samples),
       .fbc_mode = use_fbcdc ? image->fbcdc.tile_shape
                             : VOLCANIC_TEXSTATE_FBC_MODE_NONE,
-      /* Array layers start at pages. */
-      .fmt_flags =
+      .sparse_residency =
          !!(image->vk.create_flags & VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT),
       .mipmaps_present = image->vk.mip_levels > 1U,
       .astc_ldr = tex_desc->layout == UTIL_FORMAT_LAYOUT_ASTC &&

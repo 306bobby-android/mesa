@@ -1250,10 +1250,10 @@ void pvr_volcanic_pack_tex_image_words(
       w1.alpha_msb = !info->alpha_lsb;
       w1.mipmaps_present = info->mipmaps_present;
       w1.depth = info->depth > 0U ? info->depth - 1U : 0U;
-      /* WORD1 bit 47 changes layer/face addressing on mipmapped images.
-       * Select sRGB conversion in WORD2 only, as for strided textures.
+      /* Starts array layers and cube faces at pages. sRGB conversion is
+       * selected in WORD2, as for strided textures.
        */
-      w1.srgb_or_aux_flag = false;
+      w1.srgb_or_aux_flag = info->sparse_residency;
       w1.texaddr_top = (uint32_t)((info->texaddr.addr >> 47) & 1U);
       w1.texaddr = PVR_DEV_ADDR(info->texaddr.addr & ((UINT64_C(1) << 45) - 1U));
    }
