@@ -931,7 +931,11 @@ VkResult pvr_GetPhysicalDeviceImageFormatProperties2(
                              (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
                               VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT));
          perf->optimalDeviceAccess = same;
-         perf->identicalMemoryLayout = same;
+         /* BC6H and BC7 uploads skip the compressed blocks if nobody can read
+          * them back.
+          */
+         perf->identicalMemoryLayout =
+            same && !pvr_vk_format_is_bptc(pImageFormatInfo->format);
          break;
       }
 #if defined(VK_USE_PLATFORM_ANDROID_KHR) && ANDROID_API_LEVEL >= 26
