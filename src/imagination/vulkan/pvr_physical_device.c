@@ -135,6 +135,7 @@ static void pvr_physical_device_get_supported_extensions(
       .KHR_bind_memory2 = true,
       .KHR_buffer_device_address = is_volcanic,
       .KHR_calibrated_timestamps = is_volcanic,
+      .KHR_compute_shader_derivatives = is_volcanic,
       .KHR_cooperative_matrix = is_volcanic,
       .KHR_copy_commands2 = true,
       .KHR_create_renderpass2 = true,
@@ -455,6 +456,10 @@ static void pvr_physical_device_get_supported_features(
 
       /* VK_KHR_maintenance7 */
       .maintenance7 = true,
+
+      /* VK_KHR_compute_shader_derivatives */
+      .computeDerivativeGroupLinear = is_volcanic,
+      .computeDerivativeGroupQuads = is_volcanic,
 
       /* VK_KHR_maintenance8 */
       .maintenance8 = is_volcanic,

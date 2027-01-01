@@ -2202,6 +2202,16 @@ void pco_preprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
    NIR_PASS(_, nir, nir_lower_system_values);
 
    if (nir->info.stage == MESA_SHADER_COMPUTE) {
+      /* The option below would skip the shuffle. */
+      if (nir->info.derivative_group == DERIVATIVE_GROUP_QUADS) {
+         NIR_PASS(_,
+                  nir,
+                  nir_lower_compute_system_values,
+                  &(nir_lower_compute_system_values_options){
+                     .shuffle_local_ids_for_quad_derivatives = true,
+                     .lower_local_invocation_index = true,
+                  });
+      }
       NIR_PASS(_,
                nir,
                nir_lower_compute_system_values,
