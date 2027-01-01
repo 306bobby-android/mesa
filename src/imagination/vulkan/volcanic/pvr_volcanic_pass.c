@@ -746,6 +746,8 @@ VkResult PVR_PER_ARCH(CreateRenderPass2)(
                                       PVR_VOLCANIC_MAX_COLOR_ATTACHMENTS);
 
          sp->view_mask = sp_desc->viewMask;
+         sp->dithering =
+            sp_desc->flags & VK_SUBPASS_DESCRIPTION_ENABLE_LEGACY_DITHERING_BIT_EXT;
          sp->color_attachment_count = ccount;
          for (uint32_t c = 0; c < ccount; c++) {
             sp->color_attachments[c] =
@@ -818,6 +820,7 @@ VkResult PVR_PER_ARCH(CreateRenderPass2)(
          /* A resolve must see precisely the samples at this subpass boundary. */
          if (sp->ds_resolve_aspects || prev->ds_resolve_aspects ||
              sp->view_mask != prev->view_mask ||
+             sp->dithering != prev->dithering ||
              sp->input_attachment_count > 0U ||
              sp->color_attachment_count != prev->color_attachment_count ||
              sp->depth_stencil_attachment != prev->depth_stencil_attachment)

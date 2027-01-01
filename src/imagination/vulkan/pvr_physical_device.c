@@ -260,6 +260,7 @@ static void pvr_physical_device_get_supported_extensions(
       .EXT_image_sliced_view_of_3d = true,
       .EXT_index_type_uint8 = true,
       .EXT_inline_uniform_block = true,
+      .EXT_legacy_dithering = is_volcanic,
       .EXT_line_rasterization = true,
       .EXT_load_store_op_none = true,
       .EXT_map_memory_placed = true,
@@ -597,6 +598,9 @@ static void pvr_physical_device_get_supported_features(
       .descriptorBuffer = is_volcanic,
       .descriptorBufferImageLayoutIgnored = is_volcanic,
       .descriptorBufferPushDescriptors = is_volcanic,
+
+      /* VK_EXT_legacy_dithering */
+      .legacyDithering = is_volcanic,
 
       /* VK_EXT_mutable_descriptor_type */
       .mutableDescriptorType = is_volcanic,

@@ -1415,6 +1415,7 @@ static void pvr_volcanic_cmd_buffer_reset_state_ex(
    cmd_buffer->render_pass = NULL;
    cmd_buffer->draw.framebuffer = NULL;
    cmd_buffer->in_render_pass = false;
+   cmd_buffer->dithering = false;
    cmd_buffer->in_dynamic_rendering = false;
    cmd_buffer->dyn_color_store_mask = 0U;
    cmd_buffer->dyn_depth_store = false;
@@ -13487,6 +13488,7 @@ static void pvr_volcanic_setup_render_pass_pbe_isp(
          rt_loc->in_tile_buffer ? rt_loc->offset_dw : rt_loc->pout_or_tb;
       pbe_info.source_format = fmt_props.source_format;
       pbe_info.norm = fmt_props.norm;
+      pbe_info.dither = cmd_buffer->dithering && fmt_props.norm;
       /* On Volcanic silicon, PBESTATE_REG_WORD0[5] (gamma_reg) enables
        * linear-to-sRGB encoding, whereas setting STATE_WORD1[29] triggers
        * 2x2 PBE downscale on sRGB render targets.
@@ -18665,6 +18667,7 @@ static void begin_subpass(struct pvr_volcanic_cmd_buffer *cmd,
     */
    if (cmd->render_pass->geom_chain_dep && cmd->geom_hazard_check_pending)
       cmd->geom_wait_frag_pending = true;
+   cmd->dithering = cmd->render_pass->subpasses[cmd->subpass_idx].dithering;
    for (uint32_t i = 0U; i < cmd->render_pass->attachment_count; i++) {
       const struct pvr_image_view *view = cmd->attachments[i].view;
       pvr_volcanic_fbcdc_storage_access(
@@ -18889,6 +18892,7 @@ describe_legacy_render(const struct pvr_volcanic_cmd_buffer *cmd,
    VK_FROM_HANDLE(pvr_volcanic_render_pass, pass, begin->renderPass);
    VK_FROM_HANDLE(pvr_volcanic_framebuffer, fb, begin->framebuffer);
    if (!pass || !fb || pass->subpass_count != 1U ||
+       pass->subpasses[0].dithering ||
        pass->max_samples > VK_SAMPLE_COUNT_1_BIT ||
        fb->samples > VK_SAMPLE_COUNT_1_BIT)
       return false;
@@ -19501,6 +19505,7 @@ void PVR_PER_ARCH(CmdEndRenderPass2)(VkCommandBuffer commandBuffer,
    cmd_buffer->attachments = NULL;
    cmd_buffer->render_sub_cmd = NULL;
    cmd_buffer->in_render_pass = false;
+   cmd_buffer->dithering = false;
    cmd_buffer->render_pass = NULL;
    cmd_buffer->ds_view = NULL;
    cmd_buffer->draw.framebuffer = NULL;
@@ -19860,6 +19865,8 @@ void PVR_PER_ARCH(CmdBeginRendering)(VkCommandBuffer commandBuffer,
    cmd_buffer->in_dynamic_rendering = true;
    cmd_buffer->render_area = pRenderingInfo->renderArea;
    cmd_buffer->dyn_view_mask = pRenderingInfo->viewMask;
+   cmd_buffer->dithering =
+      pRenderingInfo->flags & VK_RENDERING_ENABLE_LEGACY_DITHERING_BIT_EXT;
    cmd_buffer->resolve_mask = 0;
    cmd_buffer->dyn_color_store_mask = 0U;
    cmd_buffer->dyn_depth_store = false;
@@ -20103,6 +20110,7 @@ static void end_rendering(struct pvr_volcanic_cmd_buffer *cmd_buffer,
       end_render_with_resolves(cmd_buffer);
    }
    cmd_buffer->in_render_pass = false;
+   cmd_buffer->dithering = false;
    cmd_buffer->in_dynamic_rendering = false;
    cmd_buffer->dyn_color_store_mask = 0U;
    cmd_buffer->dyn_depth_store = false;

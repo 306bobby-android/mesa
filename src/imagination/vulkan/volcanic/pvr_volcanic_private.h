@@ -779,6 +779,7 @@ struct pvr_volcanic_subpass {
    uint32_t input_attachment_count;
    uint32_t ds_input_mask; /* Input attachments that are this subpass's depth/stencil. */
    bool merges_with_prev;
+   bool dithering;
 };
 
 struct pvr_volcanic_render_pass {
@@ -2430,6 +2431,7 @@ struct pvr_volcanic_cmd_buffer {
    bool in_render_pass;
    bool in_dynamic_rendering;
    uint32_t dyn_view_mask;
+   bool dithering; /* VK_EXT_legacy_dithering, for the current render. */
    uint32_t dyn_color_store_mask;
    bool dyn_depth_store;
    bool dyn_stencil_store;
