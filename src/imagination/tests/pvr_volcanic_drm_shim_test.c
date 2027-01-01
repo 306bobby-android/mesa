@@ -69374,6 +69374,8 @@ run_cs_sh_tmpl_cache_child(void)
    LOAD_DEV(vkCmdPushConstants);
    LOAD_DEV(vkCmdDispatch);
    LOAD_DEV(vkCmdDispatchIndirect);
+   LOAD_DEV(vkCmdBeginRendering);
+   LOAD_DEV(vkCmdEndRendering);
    LOAD_DEV(vkCmdPipelineBarrier);
 
    VkBuffer ssbo = VK_NULL_HANDLE, ind_buf = VK_NULL_HANDLE;
@@ -69887,6 +69889,19 @@ run_cs_sh_tmpl_cache_child(void)
                                  struct pvr_volcanic_shmem_patch);
    assert(cmd->shared_pds_upload.bo == pds_bo && cmd->shared_pds_upload.next_offset == pds_off);
    assert(patch_n1 == patch_n0 + 1U && cmd->current_sub_cmd->uses_global_shmem);
+
+   /* Submitting patches the pool address, so the next job can't share it. */
+   const uint32_t *job0_sh_img = cmd->caches->last_cs_sh_tmpl->sh_img;
+   const struct pvr_volcanic_sub_cmd *job0 = cmd->current_sub_cmd;
+   p_vkCmdBeginRendering(cb, &(VkRenderingInfo){
+      .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
+      .renderArea.extent = { 8U, 8U },
+      .layerCount = 1U,
+   });
+   p_vkCmdEndRendering(cb);
+   p_vkCmdDispatch(cb, 1U, 1U, 1U);
+   assert(cmd->current_sub_cmd != job0 &&
+          cmd->caches->last_cs_sh_tmpl->sh_img != job0_sh_img);
 
    /* 10. update_gen invalidation. */
    p_vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipes[CP_MAIN]);

@@ -5807,6 +5807,23 @@ pvr_volcanic_cs_sh_tmpl_matches(const struct pvr_volcanic_cs_sh_tmpl *cand,
    return true;
 }
 
+/* Submitting writes the address of the shared memory pool into the registers of
+ * a job. A later job needs its own copy, as earlier ones may not have read
+ * theirs yet.
+ */
+static inline bool
+pvr_volcanic_sub_cmd_has_shmem_regs(const struct pvr_volcanic_sub_cmd *sub_cmd,
+                                    const uint32_t *sh_img)
+{
+   util_dynarray_foreach_reverse (&sub_cmd->shmem_patches,
+                                  struct pvr_volcanic_shmem_patch,
+                                  patch) {
+      if (patch->sh_img == sh_img)
+         return true;
+   }
+   return false;
+}
+
 static inline uint32_t
 pvr_volcanic_cs_sh_tmpl_bucket(const struct pvr_volcanic_cs_sh_tmpl_key *key)
 {
@@ -6156,7 +6173,9 @@ static VkResult pvr_volcanic_emit_compute_shared_load(
          struct pvr_volcanic_cs_sh_tmpl *hit = NULL;
          struct pvr_volcanic_cs_sh_tmpl *mru = caches->last_cs_sh_tmpl;
          if (mru && pvr_volcanic_cs_sh_tmpl_matches(mru, &tmpl_key,
-                                                    cmd_buffer->cache_gen)) {
+                                                    cmd_buffer->cache_gen) &&
+             (!need_global_shmem ||
+              pvr_volcanic_sub_cmd_has_shmem_regs(sub_cmd, mru->sh_img))) {
             hit = mru;
          } else {
             tmpl_bucket = pvr_volcanic_cs_sh_tmpl_bucket(&tmpl_key);
@@ -6167,7 +6186,10 @@ static VkResult pvr_volcanic_emit_compute_shared_load(
                   &caches->cs_sh_tmpl[base_slot + w];
                if (cand != mru &&
                    pvr_volcanic_cs_sh_tmpl_matches(cand, &tmpl_key,
-                                                   cmd_buffer->cache_gen)) {
+                                                   cmd_buffer->cache_gen) &&
+                   (!need_global_shmem ||
+                    pvr_volcanic_sub_cmd_has_shmem_regs(sub_cmd,
+                                                        cand->sh_img))) {
                   hit = cand;
                   caches->last_cs_sh_tmpl = cand;
                   break;
