@@ -340,7 +340,7 @@ VkResult PVR_PER_ARCH(CreateImageView)(VkDevice _device,
       };
       swizzle_mapping = &ycbcr_mapping;
 
-      if (swap_chroma)
+      if (swap_chroma != image->chroma_swapped)
          tex_info.texformat = pvr_volcanic_chroma_swap_format(tex_info.texformat);
 
       tex_info.csc_coeff_index = !shader_converted
@@ -355,6 +355,18 @@ VkResult PVR_PER_ARCH(CreateImageView)(VkDevice _device,
          tex_info.plane3_addr = PVR_DEV_ADDR_OFFSET(
             image->dev_addr,
             image->planes[2].offset + layer * image->planes[2].layer_size);
+      }
+
+      /* Tags for the compressed planes, like for any compressed image. */
+      pvr_dev_addr_t *const plane_addrs[] = {
+         &tex_info.texaddr, &tex_info.plane2_addr, &tex_info.plane3_addr,
+      };
+      for (unsigned p = 0; p < image->plane_count; p++) {
+         VK_FROM_HANDLE(pvr_image, plane_image, image->plane_images[p]);
+         if (plane_image) {
+            *plane_addrs[p] = plane_image->fbcdc.encoded_addr;
+            tex_info.fbc_mode = plane_image->fbcdc.tile_shape;
+         }
       }
    }
 

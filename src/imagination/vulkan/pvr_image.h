@@ -72,6 +72,12 @@ struct pvr_image {
 
    uint8_t plane_count;
    struct pvr_image_plane planes[PVR_MAX_PLANE_COUNT];
+   /* The second plane holds Cr before Cb (NV21 hardware buffers). */
+   bool chroma_swapped;
+   /* Compressed multi-planar images have one of these per plane, since each
+    * plane is compressed on its own.
+    */
+   VkImage plane_images[PVR_MAX_PLANE_COUNT];
 
    /* Volcanic decodes BPTC (BC6H/BC7) blocks into a twiddled shadow plane so
     * hardware without TPU BPTC (and linear/edge-case blocks) samples exact

@@ -492,8 +492,7 @@ VkResult pvr_validate_explicit_linear_layout(
 
    const uint32_t plane_count = vk_format_get_plane_count(format);
    if (plane_count == 0 || plane_count > PVR_MAX_PLANE_COUNT ||
-       mod->drmFormatModifierPlaneCount != plane_count ||
-       (is_fbcdc_mod && plane_count != 1U)) {
+       mod->drmFormatModifierPlaneCount != plane_count) {
       return vk_error(device, handle_err);
    }
 
@@ -807,10 +806,72 @@ static VkResult pvr_bind_bptc_shadow(struct pvr_device *device,
    return VK_SUCCESS;
 }
 
+/* Creates the images for the planes of a compressed multi-planar image. */
+static VkResult pvr_bind_plane_images(struct pvr_device *device,
+                                      struct pvr_image *image,
+                                      struct pvr_device_memory *mem,
+                                      VkDeviceSize offset)
+{
+   const struct vk_format_ycbcr_info *info =
+      vk_format_get_ycbcr_info(image->vk.format);
+
+   for (unsigned p = 0; p < image->plane_count; p++) {
+      const VkFormat plane_format = vk_format_get_plane_format(image->vk.format, p);
+      const unsigned cpp = vk_format_get_blocksize(plane_format);
+      const VkFormat format = plane_format == VK_FORMAT_R10X6_UNORM_PACK16
+                                 ? VK_FORMAT_R16_UNORM
+                              : plane_format == VK_FORMAT_R10X6G10X6_UNORM_2PACK16
+                                 ? VK_FORMAT_R16G16_UNORM : plane_format;
+      const VkSubresourceLayout layout = {
+         .rowPitch = (VkDeviceSize)image->planes[p].physical_extent.width * cpp,
+      };
+      const VkImageDrmFormatModifierExplicitCreateInfoEXT mod = {
+         .sType = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT,
+         .drmFormatModifier = image->vk.drm_format_mod,
+         .drmFormatModifierPlaneCount = 1U,
+         .pPlaneLayouts = &layout,
+      };
+      const VkImageCreateInfo create_info = {
+         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+         .pNext = &mod,
+         .imageType = VK_IMAGE_TYPE_2D,
+         .format = format,
+         .extent = {
+            DIV_ROUND_UP(image->vk.extent.width, info->planes[p].denominator_scales[0]),
+            DIV_ROUND_UP(image->vk.extent.height, info->planes[p].denominator_scales[1]),
+            1U,
+         },
+         .mipLevels = 1U,
+         .arrayLayers = 1U,
+         .samples = VK_SAMPLE_COUNT_1_BIT,
+         .tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
+         .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+      };
+      VkResult result = pvr_CreateImage(pvr_device_to_handle(device), &create_info,
+                                        NULL, &image->plane_images[p]);
+      if (result != VK_SUCCESS)
+         return result;
+
+      /* Not through BindImageMemory2, which applies the whole buffer's layout. */
+      struct pvr_image *plane = pvr_image_from_handle(image->plane_images[p]);
+      const VkDeviceSize plane_offset = offset + image->planes[p].offset;
+      result = pvr_bind_memory(device, device->heaps.general_heap, mem, plane_offset,
+                               plane->total_size, plane->alignment, &plane->vma,
+                               &plane->dev_addr);
+      if (result == VK_SUCCESS)
+         result = pvr_volcanic_fbcdc_bind_image(device, plane, mem, plane_offset);
+      if (result != VK_SUCCESS)
+         return result;
+   }
+   return VK_SUCCESS;
+}
+
 void pvr_image_fini(struct pvr_device *device, struct pvr_image *image)
 {
    pvr_volcanic_implicit_ms_finish(device, image);
    pvr_volcanic_fbcdc_unbind_image(device, image);
+   for (unsigned p = 0; p < ARRAY_SIZE(image->plane_images); p++)
+      pvr_DestroyImage(pvr_device_to_handle(device), image->plane_images[p], NULL);
 
    struct pvr_bo *shadow = image->bptc_shadow_bo;
    if (shadow) {
@@ -927,6 +988,10 @@ VkResult pvr_BindImageMemory2(VkDevice _device,
                result = pvr_bind_bptc_shadow(device, image);
             else if (image->fbcdc.requested)
                result = pvr_volcanic_fbcdc_bind_image(device, image, mem, offset);
+            else if (image->plane_count > 1U &&
+                     image->vk.drm_format_mod != DRM_FORMAT_MOD_INVALID &&
+                     image->vk.drm_format_mod != DRM_FORMAT_MOD_LINEAR)
+               result = pvr_bind_plane_images(device, image, mem, offset);
 
             if (result != VK_SUCCESS) {
                pvr_unbind_memory(device, image->vma);

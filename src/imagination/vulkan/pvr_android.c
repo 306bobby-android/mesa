@@ -535,9 +535,13 @@ static VkResult pvr_android_apply_ahb_layout(
       image->planes[p].has_explicit_layout = true;
    }
 
-   if (drm_modifier != DRM_FORMAT_MOD_LINEAR) {
-      if (image->plane_count == 0U ||
-          !pvr_volcanic_fbcdc_setup_external_image(
+   if (drm_modifier != DRM_FORMAT_MOD_LINEAR && image->plane_count != 1U) {
+      if (image->plane_count == 0U || image->vk.array_layers != 1U)
+         return vk_error(device, VK_ERROR_INVALID_EXTERNAL_HANDLE);
+      /* The planes get images of their own once there is memory. */
+      memset(&image->fbcdc, 0, sizeof(image->fbcdc));
+   } else if (drm_modifier != DRM_FORMAT_MOD_LINEAR) {
+      if (!pvr_volcanic_fbcdc_setup_external_image(
              device, image, drm_modifier, image->planes[0].physical_extent.width)) {
          return vk_error(device, VK_ERROR_INVALID_EXTERNAL_HANDLE);
       }
@@ -547,6 +551,15 @@ static VkResult pvr_android_apply_ahb_layout(
 
    pvr_image_setup_mip_levels(image);
    return VK_SUCCESS;
+}
+
+/* NV21 has no Vulkan format, so it is imported as NV12 with swapped chroma. */
+static void set_chroma_order(struct pvr_image *image,
+                             const struct AHardwareBuffer *ahb)
+{
+   AHardwareBuffer_Desc desc;
+   AHardwareBuffer_describe(ahb, &desc);
+   image->chroma_swapped = desc.format == HAL_PIXEL_FORMAT_YCrCb_420_SP;
 }
 
 VkResult pvr_android_bind_image_memory(struct pvr_device *device,
@@ -581,6 +594,7 @@ VkResult pvr_android_bind_image_memory(struct pvr_device *device,
       *mem = pvr_device_memory_from_handle(image->vk.anb_memory);
       *offset = 0;
    } else if (*mem && (*mem)->has_ahb_layout) {
+      set_chroma_order(image, (*mem)->vk.ahardware_buffer);
       if ((*mem)->ahb_plane_count != image->plane_count)
          return vk_error(device, VK_ERROR_INVALID_EXTERNAL_HANDLE);
 
@@ -602,6 +616,7 @@ VkResult pvr_android_bind_image_memory(struct pvr_device *device,
       if (plane_count != image->plane_count)
          return vk_error(device, VK_ERROR_INVALID_EXTERNAL_HANDLE);
 
+      set_chroma_order(image, (*mem)->vk.ahardware_buffer);
       return pvr_android_apply_ahb_layout(
          device, image, drm_modifier, layouts, plane_count);
    }
@@ -842,7 +857,9 @@ pvr_GetAndroidHardwareBufferPropertiesANDROID(
       p->suggestedXChromaOffset = VK_CHROMA_LOCATION_MIDPOINT;
       p->suggestedYChromaOffset = VK_CHROMA_LOCATION_MIDPOINT;
 
-      p->format = vk_ahb_format_to_image_format(desc.format);
+      p->format = desc.format == HAL_PIXEL_FORMAT_RAW16
+                     ? VK_FORMAT_R16_UINT
+                     : vk_ahb_format_to_image_format(desc.format);
       VkFormat ext_format = p->format;
 
       if (ext_format == VK_FORMAT_UNDEFINED) {
