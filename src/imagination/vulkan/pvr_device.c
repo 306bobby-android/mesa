@@ -295,6 +295,13 @@ void pvr_device_release_memory(struct pvr_device *device,
    }
 }
 
+/* Importing the same hardware buffer again has to report the same object. */
+static uint64_t pvr_memory_object_id(const struct pvr_device_memory *mem)
+{
+   return mem->vk.ahardware_buffer ? (uintptr_t)mem->vk.ahardware_buffer
+                                   : (uintptr_t)mem->bo;
+}
+
 VkResult pvr_AllocateMemory(VkDevice _device,
                             const VkMemoryAllocateInfo *pAllocateInfo,
                             const VkAllocationCallbacks *pAllocator,
@@ -466,7 +473,7 @@ VkResult pvr_AllocateMemory(VkDevice _device,
 
    vk_device_memory_report_emit(&device->vk, VK_SUCCESS, /* is_alloc */ true,
                                 mem->vk.import_handle_type != 0,
-                                mem->bo ? (uintptr_t)mem->bo : 0,
+                                pvr_memory_object_id(mem),
                                 mem->vk.size ? mem->vk.size : 0,
                                 VK_OBJECT_TYPE_DEVICE_MEMORY,
                                 (uintptr_t)mem, mem_type->heapIndex);
@@ -487,7 +494,7 @@ err_vk_device_memory_destroy:
 
    vk_device_memory_report_emit(&device->vk, result, /* is_alloc */ true,
                                 mem->vk.import_handle_type != 0,
-                                mem->bo ? (uintptr_t)mem->bo : 0,
+                                pvr_memory_object_id(mem),
                                 mem->vk.size ? mem->vk.size : 0,
                                 VK_OBJECT_TYPE_DEVICE_MEMORY,
                                 (uintptr_t)mem, mem_type->heapIndex);
@@ -558,7 +565,7 @@ void pvr_FreeMemory(VkDevice _device,
 
    vk_device_memory_report_emit(&device->vk, VK_SUCCESS, /* is_alloc */ false,
                                 mem->vk.import_handle_type != 0,
-                                (uintptr_t)mem->bo, mem->bo->size,
+                                pvr_memory_object_id(mem), mem->bo->size,
                                 VK_OBJECT_TYPE_DEVICE_MEMORY,
                                 (uintptr_t)mem, mem_type->heapIndex);
 
