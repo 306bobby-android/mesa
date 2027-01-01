@@ -3175,6 +3175,7 @@ struct pvr_volcanic_gs_params {
    uint32_t index_count;
    uint32_t draw_id;
    uint32_t draw_count; /* Vertices or indices per instance. */
+   uint32_t view_index;
    struct pvr_volcanic_gs_vbo_desc vbos[PVR_VOLCANIC_MAX_VERTEX_BINDINGS];
 };
 
@@ -3223,6 +3224,7 @@ struct pvr_volcanic_tess_params {
    uint32_t chunk_vtx_limit;
    uint32_t chunk_idx_limit;
    uint32_t tes_threads;
+   uint32_t view_index;
 
    uint64_t index_buf_va;
    uint64_t vs_scratch_va;
@@ -3259,7 +3261,7 @@ struct pvr_gs_vs_rewrite_ctx {
    nir_def *base_v;
    nir_def *inst_idx;
    nir_def *first_inst;
-   nir_def *draw_id;
+   nir_def *draw_view; /* Draw ID, view index. */
    nir_def *k_idx;
    nir_def *vbo_addr[PVR_VOLCANIC_MAX_VERTEX_BINDINGS];
    nir_def *vbo_stride[PVR_VOLCANIC_MAX_VERTEX_BINDINGS];
@@ -3278,6 +3280,7 @@ struct pvr_gs_body_rewrite_ctx {
    nir_variable *stream_strip_len_var[PVR_VOLCANIC_XFB_MAX_STREAMS];
    nir_variable *emitted_verts_var;
    nir_def *prim_id;
+   nir_def *view_index;
    nir_def *invocation_id;
    nir_def *slot_base;
    nir_def *stream_vbo_va[PVR_VOLCANIC_XFB_MAX_STREAMS];

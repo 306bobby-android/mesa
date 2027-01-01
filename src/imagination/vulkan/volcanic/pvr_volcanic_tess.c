@@ -1242,7 +1242,7 @@ struct pvr_tess_tcs_rewrite_ctx {
    nir_def *inst_id;
    nir_def *first_inst;
    nir_def *patch_cp;
-   nir_def *draw_id;
+   nir_def *draw_view;
 };
 
 static bool
@@ -1268,7 +1268,10 @@ pvr_tess_rewrite_tcs_intrinsics(nir_builder *b, nir_intrinsic_instr *intr, void 
       nir_def_replace(&intr->def, ctx->first_inst);
       return true;
    case nir_intrinsic_load_draw_id:
-      nir_def_replace(&intr->def, ctx->draw_id);
+      nir_def_replace(&intr->def, nir_channel(b, ctx->draw_view, 0));
+      return true;
+   case nir_intrinsic_load_view_index:
+      nir_def_replace(&intr->def, nir_channel(b, ctx->draw_view, 1));
       return true;
 
    case nir_intrinsic_barrier:
@@ -1459,7 +1462,7 @@ struct pvr_tess_tes_rewrite_ctx {
    nir_def *prim_id;
    nir_def *inst_id;
    nir_def *first_inst;
-   nir_def *draw_id;
+   nir_def *draw_view;
 };
 
 static bool
@@ -1492,7 +1495,10 @@ pvr_tess_rewrite_tes_intrinsics(nir_builder *b, nir_intrinsic_instr *intr, void 
       nir_def_replace(&intr->def, ctx->first_inst);
       return true;
    case nir_intrinsic_load_draw_id:
-      nir_def_replace(&intr->def, ctx->draw_id);
+      nir_def_replace(&intr->def, nir_channel(b, ctx->draw_view, 0));
+      return true;
+   case nir_intrinsic_load_view_index:
+      nir_def_replace(&intr->def, nir_channel(b, ctx->draw_view, 1));
       return true;
 
    case nir_intrinsic_load_tess_level_outer:
@@ -2783,7 +2789,7 @@ pvr_tess_build_pass1_cs(struct pvr_device *device,
       { .num_components = 1, .bit_size = 32 }, /* 2: base_v */
       { .num_components = 1, .bit_size = 32 }, /* 3: inst_idx */
       { .num_components = 1, .bit_size = 32 }, /* 4: first_inst */
-      { .num_components = 1, .bit_size = 32 }, /* 5: draw_id */
+      { .num_components = 2, .bit_size = 32 }, /* 5: draw_view */
       { .num_components = 1, .bit_size = 32 }, /* 6: k_idx */
       { .num_components = 2, .bit_size = 32 }, /* 7: vs_global_va */
       { .num_components = 1, .bit_size = 32 }, /* 8: sh_patch */
@@ -2806,7 +2812,7 @@ pvr_tess_build_pass1_cs(struct pvr_device *device,
          .base_v = nir_load_param(&vb, 2),
          .inst_idx = nir_load_param(&vb, 3),
          .first_inst = nir_load_param(&vb, 4),
-         .draw_id = nir_load_param(&vb, 5),
+         .draw_view = nir_load_param(&vb, 5),
          .k_idx = nir_load_param(&vb, 6),
       };
       struct util_dynarray vs_intrs = UTIL_DYNARRAY_INIT;
@@ -2830,7 +2836,7 @@ pvr_tess_build_pass1_cs(struct pvr_device *device,
       { .num_components = 1, .bit_size = 32 }, /* 2: inst_id */
       { .num_components = 1, .bit_size = 32 }, /* 3: first_inst */
       { .num_components = 1, .bit_size = 32 }, /* 4: patch_cp */
-      { .num_components = 1, .bit_size = 32 }, /* 5: draw_id */
+      { .num_components = 2, .bit_size = 32 }, /* 5: draw_view */
       { .num_components = 2, .bit_size = 32 }, /* 6: vs_global_va */
       { .num_components = 2, .bit_size = 32 }, /* 7: tcs_global_va */
       { .num_components = 1, .bit_size = 32 }, /* 8: sh_patch */
@@ -2859,7 +2865,7 @@ pvr_tess_build_pass1_cs(struct pvr_device *device,
          .inst_id = nir_load_param(&tb, 2),
          .first_inst = nir_load_param(&tb, 3),
          .patch_cp = nir_load_param(&tb, 4),
-         .draw_id = nir_load_param(&tb, 5),
+         .draw_view = nir_load_param(&tb, 5),
       };
       struct util_dynarray tcs_intrs = UTIL_DYNARRAY_INIT;
       pvr_gs_collect_intrinsics(tcs_impl, &tcs_intrs);
@@ -2917,8 +2923,9 @@ pvr_tess_build_pass1_cs(struct pvr_device *device,
       pvr_gs_load_u32(&b, params_va, (uint32_t)offsetof(struct pvr_volcanic_tess_params, prim_restart));
    nir_def *index_count =
       pvr_gs_load_u32(&b, params_va, (uint32_t)offsetof(struct pvr_volcanic_tess_params, index_count));
-   nir_def *draw_id =
-      pvr_gs_load_u32(&b, params_va, (uint32_t)offsetof(struct pvr_volcanic_tess_params, draw_id));
+   nir_def *draw_view = nir_vec2(
+      &b, pvr_gs_load_u32(&b, params_va, offsetof(struct pvr_volcanic_tess_params, draw_id)),
+      pvr_gs_load_u32(&b, params_va, offsetof(struct pvr_volcanic_tess_params, view_index)));
    nir_def *index_buf_va =
       pvr_gs_load_u64(&b, params_va, (uint32_t)offsetof(struct pvr_volcanic_tess_params, index_buf_va));
    nir_def *vs_scratch_va =
@@ -2975,7 +2982,7 @@ pvr_tess_build_pass1_cs(struct pvr_device *device,
                                                     index_count, valid_var);
 
          nir_def *vs_args[9] = {
-            params_va, v_idx, base_v, inst_idx, first_inst, draw_id, k, vs_patch_va,
+            params_va, v_idx, base_v, inst_idx, first_inst, draw_view, k, vs_patch_va,
             sh_patch,
          };
          nir_inline_function_impl(&b, vs_impl, vs_args, vs_remap);
@@ -3007,7 +3014,7 @@ pvr_tess_build_pass1_cs(struct pvr_device *device,
       nir_def *tcs_args[9] = {
          lid, nir_iadd(&b, prim_idx, pvr_gs_load_u32(
                  &b, params_va, offsetof(struct pvr_volcanic_tess_params, first_patch))),
-         inst_idx, first_inst, patch_cp, draw_id, vs_patch_va, tcs_patch_va, sh_patch,
+         inst_idx, first_inst, patch_cp, draw_view, vs_patch_va, tcs_patch_va, sh_patch,
       };
       nir_inline_function_impl(&b, tcs_impl, tcs_args, tcs_remap);
    }
@@ -3191,7 +3198,8 @@ pvr_tess_build_eval_vs(pco_ctx *ctx, nir_function_impl *impl, nir_variable *plac
    nir_def *patch = pvr_gs_addr_add(&b, patches, nir_imul_imm(&b, id, patch_stride_dw * 4));
    nir_def *zero = nir_imm_int(&b, 0);
    nir_def *zero2 = nir_vec2(&b, zero, zero);
-   nir_def *args[] = { patch, zero2, nir_channels(&b, coord, 3), zero, zero, zero2 };
+   nir_def *args[] = { patch, zero2, nir_channels(&b, coord, 3), zero, zero,
+                       nir_vec3(&b, zero, zero, zero) };
    nir_variable *out = nir_variable_create(b.shader, nir_var_shader_temp,
                                             placeholder->type, "tes_out");
    struct hash_table *remap = _mesa_pointer_hash_table_create(mem_ctx);
@@ -3246,7 +3254,7 @@ pvr_tess_build_pass3(struct pvr_device *device,
       { .num_components = 2, .bit_size = 32 }, /* 2: tess_coord_xy */
       { .num_components = 1, .bit_size = 32 }, /* 3: prim_id */
       { .num_components = 1, .bit_size = 32 }, /* 4: inst_id */
-      { .num_components = 2, .bit_size = 32 }, /* 5: first_inst_draw_id */
+      { .num_components = 3, .bit_size = 32 }, /* 5: first_inst_draw_view */
    };
    tes_fn->num_params = ARRAY_SIZE(tes_param_specs);
    tes_fn->params = ralloc_array(tes_nir, nir_parameter, tes_fn->num_params);
@@ -3268,7 +3276,7 @@ pvr_tess_build_pass3(struct pvr_device *device,
          .prim_id = nir_load_param(&eb, 3),
          .inst_id = nir_load_param(&eb, 4),
          .first_inst = nir_channel(&eb, fi_di, 0),
-         .draw_id = nir_channel(&eb, fi_di, 1),
+         .draw_view = nir_channels(&eb, fi_di, 0x6),
       };
       struct util_dynarray tes_intrs = UTIL_DYNARRAY_INIT;
       pvr_gs_collect_intrinsics(tes_impl, &tes_intrs);
@@ -3318,8 +3326,9 @@ pvr_tess_build_pass3(struct pvr_device *device,
       pvr_gs_load_u32(&b, params_va, (uint32_t)offsetof(struct pvr_volcanic_tess_params, prims_per_instance));
    nir_def *first_inst =
       pvr_gs_load_u32(&b, params_va, (uint32_t)offsetof(struct pvr_volcanic_tess_params, first_instance));
-   nir_def *draw_id =
-      pvr_gs_load_u32(&b, params_va, (uint32_t)offsetof(struct pvr_volcanic_tess_params, draw_id));
+   nir_def *draw_view = nir_vec2(
+      &b, pvr_gs_load_u32(&b, params_va, offsetof(struct pvr_volcanic_tess_params, draw_id)),
+      pvr_gs_load_u32(&b, params_va, offsetof(struct pvr_volcanic_tess_params, view_index)));
    nir_def *tes_threads =
       pvr_gs_load_u32(&b, params_va, (uint32_t)offsetof(struct pvr_volcanic_tess_params, tes_threads));
 
@@ -3393,7 +3402,8 @@ pvr_tess_build_pass3(struct pvr_device *device,
             nir_iadd(&b, prim_idx, pvr_gs_load_u32(
                &b, params_va, offsetof(struct pvr_volcanic_tess_params, first_patch))),
             inst_idx,
-            nir_vec2(&b, first_inst, draw_id),
+            nir_vec3(&b, first_inst, nir_channel(&b, draw_view, 0),
+                     nir_channel(&b, draw_view, 1)),
          };
          nir_inline_function_impl(&b, tes_impl, tes_args, tes_remap);
 

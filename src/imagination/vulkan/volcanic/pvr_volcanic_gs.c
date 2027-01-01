@@ -726,7 +726,10 @@ pvr_gs_rewrite_vs_intrinsics(nir_builder *b, nir_intrinsic_instr *intr, void *da
       nir_def_replace(&intr->def, ctx->first_inst);
       return true;
    case nir_intrinsic_load_draw_id:
-      nir_def_replace(&intr->def, ctx->draw_id);
+      nir_def_replace(&intr->def, nir_channel(b, ctx->draw_view, 0));
+      return true;
+   case nir_intrinsic_load_view_index:
+      nir_def_replace(&intr->def, nir_channel(b, ctx->draw_view, 1));
       return true;
 
    case nir_intrinsic_load_input: {
@@ -1017,6 +1020,9 @@ pvr_gs_rewrite_gs_intrinsics(nir_builder *b, nir_intrinsic_instr *intr, void *da
    case nir_intrinsic_load_invocation_id:
       nir_def_replace(&intr->def, ctx->invocation_id);
       return true;
+   case nir_intrinsic_load_view_index:
+      nir_def_replace(&intr->def, ctx->view_index);
+      return true;
 
    case nir_intrinsic_load_per_vertex_input: {
       const gl_varying_slot loc = nir_intrinsic_io_semantics(intr).location;
@@ -1159,6 +1165,8 @@ pvr_gs_lower_body(nir_function_impl *impl, nir_variable *inputs,
       .emitted_verts_var = nir_local_variable_create(impl, glsl_uint_type(), "gs_emit"),
       .prim_id = nir_load_param(&b, 0),
       .invocation_id = nir_load_param(&b, 1),
+      .view_index = pvr_gs_load_u32(
+         &b, params, offsetof(struct pvr_volcanic_gs_params, view_index)),
       .output_prim = shader->info.gs.output_primitive,
       .max_vertices = shader->info.gs.vertices_out,
    };
@@ -1604,7 +1612,7 @@ pvr_volcanic_build_gs_shaders(struct pvr_device *device,
       { .num_components = 1, .bit_size = 32 }, /* 2: base_v */
       { .num_components = 1, .bit_size = 32 }, /* 3: inst_idx */
       { .num_components = 1, .bit_size = 32 }, /* 4: first_inst */
-      { .num_components = 1, .bit_size = 32 }, /* 5: draw_id */
+      { .num_components = 2, .bit_size = 32 }, /* 5: draw_view */
       { .num_components = 1, .bit_size = 32 }, /* 6: k_idx */
    };
    vs_fn->num_params = ARRAY_SIZE(vs_param_specs);
@@ -1622,7 +1630,7 @@ pvr_volcanic_build_gs_shaders(struct pvr_device *device,
          .base_v = nir_load_param(&vb, 2),
          .inst_idx = nir_load_param(&vb, 3),
          .first_inst = nir_load_param(&vb, 4),
-         .draw_id = nir_load_param(&vb, 5),
+         .draw_view = nir_load_param(&vb, 5),
          .k_idx = nir_load_param(&vb, 6),
       };
       struct util_dynarray vs_intrs = UTIL_DYNARRAY_INIT;
@@ -1667,8 +1675,9 @@ pvr_volcanic_build_gs_shaders(struct pvr_device *device,
       pvr_gs_load_u32(&b, params_va, (uint32_t)offsetof(struct pvr_volcanic_gs_params, prim_restart));
    nir_def *index_count =
       pvr_gs_load_u32(&b, params_va, (uint32_t)offsetof(struct pvr_volcanic_gs_params, index_count));
-   nir_def *draw_id =
-      pvr_gs_load_u32(&b, params_va, (uint32_t)offsetof(struct pvr_volcanic_gs_params, draw_id));
+   nir_def *draw_view = nir_vec2(
+      &b, pvr_gs_load_u32(&b, params_va, offsetof(struct pvr_volcanic_gs_params, draw_id)),
+      pvr_gs_load_u32(&b, params_va, offsetof(struct pvr_volcanic_gs_params, view_index)));
 
    nir_def *draw_count =
       pvr_gs_load_u32(&b, params_va, (uint32_t)offsetof(struct pvr_volcanic_gs_params, draw_count));
@@ -1720,7 +1729,7 @@ pvr_volcanic_build_gs_shaders(struct pvr_device *device,
 
          for (uint32_t k = 0U; k < k_verts; k++) {
             nir_def *vs_args[7] = {
-               params_va, v_idx[k], base_v, inst_idx, first_inst, draw_id,
+               params_va, v_idx[k], base_v, inst_idx, first_inst, draw_view,
                nir_imm_int(&b, k),
             };
             nir_inline_function_impl(&b, vs_impl, vs_args, vs_remap);

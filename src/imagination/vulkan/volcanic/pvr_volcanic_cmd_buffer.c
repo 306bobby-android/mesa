@@ -22476,6 +22476,7 @@ pvr_volcanic_encode_tess_prepass(struct pvr_volcanic_cmd_buffer *cmd,
       .chunk_vtx_limit = alloc_vtx,
       .chunk_idx_limit = alloc_idx,
       .tes_threads = tes_threads,
+      .view_index = cmd->render_sub_cmd ? cmd->render_sub_cmd->view_index : 0U,
       .index_buf_va = indexed ? cmd->draw.index_buffer_va.addr : 0ULL,
       .vs_scratch_va = vs_scratch_va,
       .patch_buf_va = patch_buf_va,
@@ -23072,6 +23073,7 @@ pvr_volcanic_fill_gs_params(const struct pvr_volcanic_cmd_buffer *cmd,
       .index_count = 0U,
       .draw_id = draw_id,
       .draw_count = count,
+      .view_index = cmd->render_sub_cmd ? cmd->render_sub_cmd->view_index : 0U,
    };
    if (indexed) {
       const uint64_t ib_bytes = cmd->draw.index_buffer ? cmd->draw.index_buffer_size : 0U;
@@ -23386,6 +23388,7 @@ pvr_volcanic_try_record_direct_gs_hw_indirect(struct pvr_volcanic_cmd_buffer *cm
    gs_params.counts_va = counts_va;
    gs_params.stream_va[0] = slot_vbo_va;
    gs_params.slot_count = slots;
+   gs_params.view_index = gfx_sub->view_index;
    gs_params.first_prim = 0U;
    gs_params.instance_offset = 0U;
 
@@ -23523,7 +23526,9 @@ static void record_direct_draw(struct pvr_volcanic_cmd_buffer *cmd, bool indexed
    pvr_volcanic_fbcdc_storage_draw(cmd);
    const bool cond = cmd->cond.buffer != NULL;
    const bool is_tess = cmd->draw.gfx_pipeline && cmd->draw.gfx_pipeline->graphics.is_tess;
-   if (is_tess && !cond) {
+   /* The pre-passes read ViewIndex too, so they have to run once per view. */
+   const bool per_view = util_bitcount(pvr_volcanic_current_view_mask(cmd)) > 1;
+   if (is_tess && !cond && !per_view) {
       pvr_volcanic_record_tess_draw(cmd, indexed, count, instances, first,
                                     vertex_offset, first_instance);
       return;
@@ -23549,7 +23554,7 @@ static void record_direct_draw(struct pvr_volcanic_cmd_buffer *cmd, bool indexed
    /* The pre-passes of tessellation and geometry shaders can write memory, so
     * conditional draws only run them at submit.
     */
-   if (!cmd->xfb.active && !cond &&
+   if (!cmd->xfb.active && !cond && !per_view &&
        pvr_volcanic_try_record_direct_gs_hw_indirect(cmd, indexed, count, instances,
                                                      first, vertex_offset, first_instance))
       return;
@@ -25081,6 +25086,7 @@ pvr_volcanic_expand_tess_draw(
             .tess_coord_va = c_coord_va,
             .prim_count = params_map->prims_per_instance,
             .first_patch = params_map->first_patch,
+            .view_index = params_map->view_index,
          };
          res = pvr_volcanic_run_gs(work, &gs, chunk_prims, NULL, NULL);
          if (res != VK_SUCCESS)
