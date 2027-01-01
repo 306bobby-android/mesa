@@ -21,6 +21,7 @@
 #include "pvr_sampler.h"
 #include "pvr_volcanic_csb.h"
 #include "pvr_volcanic_private.h"
+#include "pvr_nir_lower_ycbcr.h"
 #include "pvr_ycbcr.h"
 #include "util/format/u_format.h"
 #include "util/u_math.h"
@@ -32,20 +33,24 @@
 static unsigned int
 pvr_volcanic_ycbcr_csc_index(const struct vk_ycbcr_conversion *conversion)
 {
-#define MAPPING(vk, slot_full, slot_narrow)     \
-   [VK_SAMPLER_YCBCR_MODEL_CONVERSION_##vk] = { \
-      PVR_YCBCR_SLOT_##slot_full,               \
-      PVR_YCBCR_SLOT_##slot_narrow              \
+#define MAPPING(vk, full, narrow, full_10, narrow_10)                       \
+   [VK_SAMPLER_YCBCR_MODEL_CONVERSION_##vk] = {                             \
+      { PVR_YCBCR_SLOT_##full, PVR_YCBCR_SLOT_##narrow },                   \
+      { PVR_YCBCR_SLOT_##full_10, PVR_YCBCR_SLOT_##narrow_10 }              \
    }
 
-   static const unsigned int mapping[][2] = {
-      MAPPING(RGB_IDENTITY, RGB_IDENTITY, RGB_IDENTITY),
-      MAPPING(YCBCR_IDENTITY, YCBCR_IDENTITY_FULL, YCBCR_IDENTITY),
-      MAPPING(YCBCR_709, YCBCR_709_FULL, YCBCR_709),
-      MAPPING(YCBCR_601, YCBCR_601_FULL, YCBCR_601),
-      MAPPING(YCBCR_2020, YCBCR_2020_FULL, YCBCR_2020),
+   static const uint8_t mapping[][2][2] = {
+      MAPPING(RGB_IDENTITY, RGB_IDENTITY, RGB_IDENTITY, RGB_IDENTITY, RGB_IDENTITY),
+      MAPPING(YCBCR_IDENTITY, YCBCR_IDENTITY_FULL, YCBCR_IDENTITY,
+              YCBCR_IDENTITY_FULL, YCBCR_IDENTITY_10),
+      MAPPING(YCBCR_709, YCBCR_709_FULL, YCBCR_709, YCBCR_709_FULL_10, YCBCR_709_10),
+      MAPPING(YCBCR_601, YCBCR_601_FULL, YCBCR_601, YCBCR_601_FULL_10, YCBCR_601_10),
+      MAPPING(YCBCR_2020, YCBCR_2020_FULL, YCBCR_2020, YCBCR_2020_FULL_10,
+              YCBCR_2020_10),
    };
-   return mapping[conversion->state.ycbcr_model][conversion->state.ycbcr_range];
+   const bool is_10bit =
+      conversion->state.format == VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16;
+   return mapping[conversion->state.ycbcr_model][is_10bit][conversion->state.ycbcr_range];
 
 #undef MAPPING
 }
@@ -319,6 +324,10 @@ VkResult PVR_PER_ARCH(CreateImageView)(VkDevice _device,
       VK_FROM_HANDLE(vk_ycbcr_conversion, conversion,
                      pConversion ? pConversion->conversion : VK_NULL_HANDLE);
       assert(conversion);
+      const bool shader_converted =
+         pvr_ycbcr_is_shader_converted(&conversion->state);
+      const bool swap_chroma = !shader_converted &&
+                               conversion->state.mapping[0] == VK_COMPONENT_SWIZZLE_B;
 
       /* UV swizzle is handled by chroma swap instead. */
       ycbcr_mapping = (VkComponentMapping){
@@ -331,10 +340,12 @@ VkResult PVR_PER_ARCH(CreateImageView)(VkDevice _device,
       };
       swizzle_mapping = &ycbcr_mapping;
 
-      if (conversion->state.mapping[0] == VK_COMPONENT_SWIZZLE_B)
+      if (swap_chroma)
          tex_info.texformat = pvr_volcanic_chroma_swap_format(tex_info.texformat);
 
-      tex_info.csc_coeff_index = pvr_volcanic_ycbcr_csc_index(conversion);
+      tex_info.csc_coeff_index = !shader_converted
+                                    ? pvr_volcanic_ycbcr_csc_index(conversion)
+                                    : PVR_YCBCR_SLOT_RGB_IDENTITY;
       if (image->plane_count >= 2U) {
          tex_info.plane2_addr = PVR_DEV_ADDR_OFFSET(
             image->dev_addr,

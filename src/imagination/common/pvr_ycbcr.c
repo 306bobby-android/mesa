@@ -7,7 +7,7 @@
 #include "util/macros.h"
 
 /* number of slots occupied */
-#define PVR_YCBCR_SLOTS 9
+#define PVR_YCBCR_SLOTS 16
 
 struct pvr_ycbcr_csc_table_entry {
    uint16_t value[32];
@@ -80,6 +80,56 @@ static const uint16_t YCBCR_2020[] = {
    0x35b1, 0xeb32, 0x0000,
    0xe2d4, 0x0b12, 0xdb6c,
 };
+
+/* For 10 bit components, which reach 1.0 and the midpoint at other ratios. */
+static const uint16_t YCBCR_IDENTITY_10[] = {
+   0x0000, 0x255f, 0x0000,
+   0x0000, 0x0000, 0x2489,
+   0x2489, 0x0000, 0x0000,
+   0xfdb7, 0xfdaa, 0xfdb7,
+};
+
+static const uint16_t YCBCR_709_FULL_10[] = {
+   0x2000, 0x2000, 0x2000,
+   0x0000, 0xfa01, 0x3b61,
+   0x3265, 0xf105, 0x0000,
+   0xe6ce, 0x0a7d, 0xe24f,
+};
+
+static const uint16_t YCBCR_709_10[] = {
+   0x255f, 0x255f, 0x255f,
+   0x0000, 0xf928, 0x43cc,
+   0x3989, 0xeee6, 0x0000,
+   0xe0e5, 0x09a3, 0xdbc4,
+};
+
+static const uint16_t YCBCR_601_FULL_10[] = {
+   0x2000, 0x2000, 0x2000,
+   0x0000, 0xf4fd, 0x38b4,
+   0x2cdd, 0xe926, 0x0000,
+   0xe991, 0x10ef, 0xe3a6,
+};
+
+static const uint16_t YCBCR_601_10[] = {
+   0x255f, 0x255f, 0x255f,
+   0x0000, 0xf36d, 0x40be,
+   0x3339, 0xe5e9, 0x0000,
+   0xe40e, 0x10ff, 0xdd4b,
+};
+
+static const uint16_t YCBCR_2020_FULL_10[] = {
+   0x2000, 0x2000, 0x2000,
+   0x0000, 0xfabc, 0x3c34,
+   0x2f30, 0xedb7, 0x0000,
+   0xe868, 0x0bc6, 0xe1e6,
+};
+
+static const uint16_t YCBCR_2020_10[] = {
+   0x255f, 0x255f, 0x255f,
+   0x0000, 0xf9fd, 0x44bd,
+   0x35e0, 0xeb20, 0x0000,
+   0xe2ba, 0x0b1c, 0xdb4c,
+};
 /* clang-format on */
 
 #define fill_slot(table, entry) \
@@ -98,4 +148,11 @@ void pvr_setup_static_yuv_csc_table(uint8_t *map, uint64_t offset)
    fill_slot(table, YCBCR_601);
    fill_slot(table, YCBCR_2020_FULL);
    fill_slot(table, YCBCR_2020);
+   fill_slot(table, YCBCR_IDENTITY_10);
+   fill_slot(table, YCBCR_709_FULL_10);
+   fill_slot(table, YCBCR_709_10);
+   fill_slot(table, YCBCR_601_FULL_10);
+   fill_slot(table, YCBCR_601_10);
+   fill_slot(table, YCBCR_2020_FULL_10);
+   fill_slot(table, YCBCR_2020_10);
 }

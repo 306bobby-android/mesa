@@ -577,11 +577,18 @@ pvr_volcanic_hash_pipeline_layout(struct mesa_blake3 *ctx,
          for (uint32_t i = 0U;
               lb->immutable_samplers && i < lb->immutable_sampler_count; i++) {
             const struct pvr_sampler *sampler = lb->immutable_samplers[i];
-            const bool ycbcr_identity =
-               sampler && sampler->vk.ycbcr_conversion &&
-               sampler->vk.ycbcr_conversion->state.ycbcr_model ==
-                  VK_SAMPLER_YCBCR_MODEL_CONVERSION_YCBCR_IDENTITY;
-            _mesa_blake3_update(ctx, &ycbcr_identity, sizeof(ycbcr_identity));
+            const struct vk_ycbcr_conversion_state *ycbcr =
+               sampler && sampler->vk.ycbcr_conversion
+                  ? &sampler->vk.ycbcr_conversion->state : NULL;
+            const bool converted = ycbcr && pvr_ycbcr_is_shader_converted(ycbcr);
+            const uint32_t ycbcr_meta[] = {
+               ycbcr && ycbcr->ycbcr_model ==
+                           VK_SAMPLER_YCBCR_MODEL_CONVERSION_YCBCR_IDENTITY,
+               converted,
+               converted ? ycbcr->ycbcr_model : 0U,
+               converted ? ycbcr->ycbcr_range : 0U,
+            };
+            _mesa_blake3_update(ctx, ycbcr_meta, sizeof(ycbcr_meta));
          }
       }
    }

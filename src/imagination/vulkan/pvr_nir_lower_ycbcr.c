@@ -11,12 +11,19 @@
 #include "pvr_nir_lower_ycbcr.h"
 
 #include "nir_builder.h"
+#include "vk_nir_convert_ycbcr.h"
 #include "vk_ycbcr_conversion.h"
 
 struct lower_ycbcr_tex_state {
    nir_pvr_ycbcr_conversion_lookup_cb cb;
    const void *cb_data;
 };
+
+bool pvr_ycbcr_is_shader_converted(const struct vk_ycbcr_conversion_state *state)
+{
+   return state->format == VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16 &&
+          state->mapping[0] == VK_COMPONENT_SWIZZLE_B;
+}
 
 static bool
 lower_ycbcr_tex_instr(nir_builder *b, nir_tex_instr *tex, void *_state)
@@ -51,6 +58,19 @@ lower_ycbcr_tex_instr(nir_builder *b, nir_tex_instr *tex, void *_state)
       state->cb(state->cb_data, set, binding, array_index);
    if (conversion == NULL)
       return false;
+
+   if (pvr_ycbcr_is_shader_converted(conversion)) {
+      b->cursor = nir_after_instr(&tex->instr);
+      const unsigned swapped[] = { 2, 1, 0, 3 };
+      nir_def *color = nir_swizzle(b, &tex->def, swapped, 4);
+      if (conversion->ycbcr_model != VK_SAMPLER_YCBCR_MODEL_CONVERSION_RGB_IDENTITY) {
+         uint32_t bpcs[] = { 10, 10, 10 };
+         color = nir_convert_ycbcr_to_rgb(b, conversion->ycbcr_model,
+                                          conversion->ycbcr_range, color, bpcs);
+      }
+      nir_def_rewrite_uses_after(&tex->def, color);
+      return true;
+   }
 
    /* Range expansion fix only needed for YCbCr Identity */
    if (conversion->ycbcr_model !=
