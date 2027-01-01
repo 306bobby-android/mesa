@@ -11,6 +11,7 @@
 #include "util/bitscan.h"
 #include "util/simple_mtx.h"
 #include "vk_alloc.h"
+#include "vk_android.h"
 #include "vk_format.h"
 
 /* Owned by the application's image: a render can be suspended in one command
@@ -107,8 +108,10 @@ pvr_volcanic_implicit_ms_view(struct pvr_device *device,
 {
    struct pvr_image *image = container_of(view->vk.image, struct pvr_image, vk);
    /* Depth and stencil can come from different views of the same image. */
-   const VkFormat format = vk_format_is_depth_or_stencil(image->vk.format)
-                              ? image->vk.format : view->vk.format;
+   VkFormat format = vk_format_is_depth_or_stencil(image->vk.format)
+                        ? image->vk.format : view->vk.format;
+   if (vk_format_get_ycbcr_info(format))
+      format = vk_external_format_to_efr_format(format);
    struct pvr_volcanic_implicit_ms *ms;
 
    simple_mtx_lock(&device->volcanic.implicit_ms_mtx);

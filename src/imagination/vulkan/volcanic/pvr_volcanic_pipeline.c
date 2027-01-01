@@ -49,6 +49,7 @@
 #include "vk_blend.h"
 #include "util/u_math.h"
 #include "vk_alloc.h"
+#include "vk_android.h"
 #include "vk_format.h"
 #include "vk_log.h"
 #include "vk_object.h"
@@ -11668,6 +11669,12 @@ static void pvr_volcanic_init_color_attachments(
 
    const VkPipelineRenderingCreateInfo *rendering =
       vk_find_struct_const(info->pNext, PIPELINE_RENDERING_CREATE_INFO);
+   VkPipelineRenderingCreateInfo external_rendering;
+   VkFormat external_color;
+   if (rendering && vk_android_is_efr_pipeline_rendering_info(info, rendering)) {
+      rendering = vk_android_get_efr_pipeline_rendering_info(
+         info, rendering, &external_rendering, &external_color);
+   }
    switch (rendering ? rendering->depthAttachmentFormat : VK_FORMAT_UNDEFINED) {
    case VK_FORMAT_D16_UNORM:
    case VK_FORMAT_D16_UNORM_S8_UINT:

@@ -29,6 +29,7 @@
 #include "util/u_math.h"
 #include "vulkan/util/vk_enum_to_str.h"
 #include "vk_alloc.h"
+#include "vk_android.h"
 #include "vk_format.h"
 #include "vk_log.h"
 #include "vk_object.h"
@@ -707,6 +708,10 @@ VkResult PVR_PER_ARCH(CreateRenderPass2)(
 {
    VK_FROM_HANDLE(pvr_device, device, _device);
    struct pvr_volcanic_render_pass *pass;
+
+   /* Calls back with the resolve attachments as color attachments. */
+   if (vk_android_is_efr_rp(&device->vk, pCreateInfo))
+      return vk_android_create_efr_rp(&device->vk, pCreateInfo, pAllocator, pRenderPass);
 
    pass = vk_object_zalloc(&device->vk,
                            pAllocator,

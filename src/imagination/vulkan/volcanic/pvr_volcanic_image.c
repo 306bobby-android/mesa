@@ -323,10 +323,12 @@ VkResult PVR_PER_ARCH(CreateImageView)(VkDevice _device,
                               SAMPLER_YCBCR_CONVERSION_INFO);
       VK_FROM_HANDLE(vk_ycbcr_conversion, conversion,
                      pConversion ? pConversion->conversion : VK_NULL_HANDLE);
-      assert(conversion);
+      /* Attachments see the stored values, even without a conversion. */
+      const bool opaque_alpha =
+         !conversion || conversion->state.mapping[3] != VK_COMPONENT_SWIZZLE_ZERO;
       const bool shader_converted =
-         pvr_ycbcr_is_shader_converted(&conversion->state);
-      const bool swap_chroma = !shader_converted &&
+         conversion && pvr_ycbcr_is_shader_converted(&conversion->state);
+      const bool swap_chroma = conversion && !shader_converted &&
                                conversion->state.mapping[0] == VK_COMPONENT_SWIZZLE_B;
 
       /* UV swizzle is handled by chroma swap instead. */
@@ -334,16 +336,14 @@ VkResult PVR_PER_ARCH(CreateImageView)(VkDevice _device,
          .r = VK_COMPONENT_SWIZZLE_R,
          .g = VK_COMPONENT_SWIZZLE_G,
          .b = VK_COMPONENT_SWIZZLE_B,
-         .a = (conversion->state.mapping[3] == VK_COMPONENT_SWIZZLE_ZERO)
-                 ? VK_COMPONENT_SWIZZLE_ZERO
-                 : VK_COMPONENT_SWIZZLE_ONE,
+         .a = opaque_alpha ? VK_COMPONENT_SWIZZLE_ONE : VK_COMPONENT_SWIZZLE_ZERO,
       };
       swizzle_mapping = &ycbcr_mapping;
 
       if (swap_chroma != image->chroma_swapped)
          tex_info.texformat = pvr_volcanic_chroma_swap_format(tex_info.texformat);
 
-      tex_info.csc_coeff_index = !shader_converted
+      tex_info.csc_coeff_index = conversion && !shader_converted
                                     ? pvr_volcanic_ycbcr_csc_index(conversion)
                                     : PVR_YCBCR_SLOT_RGB_IDENTITY;
       if (image->plane_count >= 2U) {

@@ -35,6 +35,7 @@
 #include "pvr_physical_device.h"
 #include "pvr_query.h"
 #include "pvr_queue.h"
+#include "pvr_ycbcr.h"
 #include "pvr_volcanic_csb.h"
 #include "pvr_volcanic_diag_telemetry.h"
 #include "pvr_volcanic_draw_attr.h"
@@ -51,6 +52,7 @@
 #include "util/u_math.h"
 #include "util/u_overflow.h"
 #include "vk_alloc.h"
+#include "vk_android.h"
 #include "vk_command_buffer.h"
 #include "vk_command_pool.h"
 #include "vk_common_entrypoints.h"
@@ -11974,18 +11976,27 @@ pvr_volcanic_bgnd_load_prepare_image(const struct pvr_image_view *iview,
       word1.depth = layers - 1U;
       pvr_cmd_pack(TEXSTATE_IMAGE_WORD1)(img_words + 1, &word1);
    }
-   const unsigned bytes = vk_format_get_blocksize(iview->vk.format);
+   const bool ycbcr = vk_format_get_ycbcr_info(iview->vk.format) != NULL;
+   const VkFormat format = ycbcr ? vk_external_format_to_efr_format(iview->vk.format)
+                                 : iview->vk.format;
+   if (ycbcr) {
+      /* Load the stored values even if the view has a conversion. */
+      pvr_cmd_struct(TEXSTATE_IMAGE_WORD2) word2 =
+         pvr_csb_unpack(img_words + 2, TEXSTATE_IMAGE_WORD2);
+      word2.csc_coeff_index = PVR_YCBCR_SLOT_RGB_IDENTITY;
+      pvr_cmd_pack(TEXSTATE_IMAGE_WORD2)(img_words + 2, &word2);
+   }
+   const unsigned bytes = vk_format_get_blocksize(format);
    const enum pvr_pbe_accum_format accum_fmt =
-      pvr_rogue_get_pbe_accum_format(iview->vk.format);
-   const unsigned accum_bytes =
-      pvr_get_pbe_accum_format_size_in_bytes(iview->vk.format);
+      pvr_rogue_get_pbe_accum_format(format);
+   const unsigned accum_bytes = pvr_get_pbe_accum_format_size_in_bytes(format);
    /* A normalized fetch and signed repack maps INT_MIN to -INT_MAX.
     * Fetch sub-dword SINT texels as one unsigned lane instead: R8G8_SINT
     * already has both bytes in the order needed by the accumulator.
     */
-   const bool narrow_sint = bytes <= 2U && vk_format_is_sint(iview->vk.format);
+   const bool narrow_sint = bytes <= 2U && vk_format_is_sint(format);
    const bool raw =
-      bytes == accum_bytes &&
+      !ycbcr && bytes == accum_bytes &&
       (narrow_sint || bytes == 4U || bytes == 8U || bytes == 12U || bytes == 16U) &&
       accum_fmt != PVR_PBE_ACCUM_FORMAT_U8 &&
       accum_fmt != PVR_PBE_ACCUM_FORMAT_S8;
@@ -18647,8 +18658,11 @@ static bool is_implicit_ms(const struct pvr_volcanic_cmd_buffer *cmd,
                            const struct pvr_volcanic_subpass *sp,
                            unsigned index)
 {
-   return sp->implicit_samples && cmd->attachments[index].view &&
-          cmd->render_pass->attachments[index].samples == VK_SAMPLE_COUNT_1_BIT;
+   const struct pvr_image_view *view = cmd->attachments[index].view;
+   return view &&
+          (vk_format_get_ycbcr_info(view->vk.format) ||
+           (sp->implicit_samples &&
+            cmd->render_pass->attachments[index].samples == VK_SAMPLE_COUNT_1_BIT));
 }
 
 static const struct pvr_image_view *
@@ -18799,11 +18813,13 @@ static void begin_subpass_view(struct pvr_volcanic_cmd_buffer *cmd,
       const struct pvr_volcanic_render_pass_attachment *att = &pass->attachments[index];
       const bool implicit = is_implicit_ms(cmd, sp, index);
       const struct pvr_image_view *color_view =
-         implicit ? get_implicit_ms_view(cmd, state->view, sp->implicit_samples)
+         implicit ? get_implicit_ms_view(cmd, state->view, MAX2(sp->implicit_samples, 1U))
                   : state->view;
-      sub->samples = implicit ? sp->implicit_samples : att->samples;
+      if (implicit && !color_view)
+         return;
+      sub->samples = implicit ? MAX2(sp->implicit_samples, 1U) : att->samples;
       sub->load_views[i] = implicit ? state->view : NULL;
-      color_formats[i] = state->view ? state->view->vk.format : att->format;
+      color_formats[i] = color_view ? color_view->vk.format : att->format;
       if ((state->used_views & view) || att->load_op == VK_ATTACHMENT_LOAD_OP_LOAD) {
          if (!(i == 0 && skip_color0_load))
             sub->color_load_mask |= BITFIELD_BIT(i);
@@ -19142,6 +19158,7 @@ describe_render_view(const struct pvr_volcanic_cmd_buffer *cmd,
       return true;
    const struct pvr_image *image = pvr_image_view_get_image(iv);
    if (!image || image->vk.samples != VK_SAMPLE_COUNT_1_BIT || !image->vma ||
+       vk_format_get_ycbcr_info(iv->vk.format) ||
        !image->vma->bo || image->vma->bo->is_imported ||
        image->vma->bo->is_exported || image->fbcdc.shadow_of ||
        (image->fbcdc.storage_id &&
@@ -20138,7 +20155,8 @@ replace_single_sampled(struct pvr_volcanic_cmd_buffer *cmd,
                        VkResolveModeFlagBits default_mode)
 {
    const struct pvr_image_view *view = pvr_image_view_from_handle(att->imageView);
-   if (!view || view->vk.image->samples != VK_SAMPLE_COUNT_1_BIT)
+   if (!view || view->vk.image->samples != VK_SAMPLE_COUNT_1_BIT ||
+       (samples == VK_SAMPLE_COUNT_1_BIT && !vk_format_get_ycbcr_info(view->vk.format)))
       return NULL;
    const struct pvr_image_view *ms = get_implicit_ms_view(cmd, view, samples);
    if (!ms)
@@ -20230,12 +20248,22 @@ void PVR_PER_ARCH(CmdBeginRendering)(VkCommandBuffer commandBuffer,
       pvr_volcanic_flush_deferred_render(cmd_buffer);
    }
 
+   VkRenderingInfo external_info;
+   VkRenderingAttachmentInfo external_color;
+   const bool external_resolve = vk_android_is_efr_rendering_info(pRenderingInfo);
+   if (external_resolve) {
+      pRenderingInfo = vk_android_get_efr_rendering_info(
+         pRenderingInfo, &external_info, &external_color);
+   }
+
    const VkRenderingInfo *const api_info = pRenderingInfo;
    const VkSampleCountFlagBits implicit_samples =
       pvr_volcanic_rendering_implicit_samples(pRenderingInfo);
+   const bool implicit = implicit_samples || external_resolve;
    struct implicit_ms_rendering implicit_ms;
-   if (implicit_samples) {
-      setup_implicit_ms_rendering(cmd_buffer, pRenderingInfo, implicit_samples,
+   if (implicit) {
+      setup_implicit_ms_rendering(cmd_buffer, pRenderingInfo,
+                                  MAX2(implicit_samples, VK_SAMPLE_COUNT_1_BIT),
                                   &implicit_ms);
       if (cmd_buffer->status != VK_SUCCESS)
          return;
@@ -20310,7 +20338,7 @@ void PVR_PER_ARCH(CmdBeginRendering)(VkCommandBuffer commandBuffer,
             cmd_buffer, pvr_image_view_from_handle(att->imageView));
          color_views[i] = iv;
          sub_cmd->load_views[i] =
-            implicit_samples && implicit_ms.color_src[i]
+            implicit && implicit_ms.color_src[i]
                ? pvr_volcanic_fbcdc_storage_attachment(cmd_buffer,
                                                        implicit_ms.color_src[i])
                : NULL;

@@ -344,6 +344,10 @@ void PVR_PER_ARCH(CmdBlitImage2)(VkCommandBuffer commandBuffer,
    }
 }
 
+static void store_external_image(struct pvr_volcanic_cmd_buffer *cmd, VkImage src,
+                                 VkImage dst, VkFormat format,
+                                 const VkImageResolve2 *r);
+
 void pvr_volcanic_resolve_image(struct pvr_volcanic_cmd_buffer *cmd,
                                  VkImage src, VkImage dst, VkFormat format,
                                  const VkImageResolve2 *r,
@@ -364,6 +368,10 @@ void pvr_volcanic_resolve_image(struct pvr_volcanic_cmd_buffer *cmd,
                                      r->dstOffset.y + r->extent.height,
                                      r->dstOffset.z + 1 } },
    };
+   if (vk_format_get_ycbcr_info(pvr_image_from_handle(dst)->vk.format)) {
+      store_external_image(cmd, src, dst, format, r);
+      return;
+   }
    if (!pvr_volcanic_try_gpu_blit_2d(cmd, src, dst, &blit, VK_FILTER_NEAREST, format, mode) &&
        cmd->status == VK_SUCCESS)
       cmd->status = vk_error(cmd->device, VK_ERROR_OUT_OF_DEVICE_MEMORY);
@@ -2881,6 +2889,51 @@ static nir_shader *build_resolve_fs(VkFormat format, unsigned samples,
    return b.shader;
 }
 
+/* Writes one plane of a YCbCr image from the RGB image that holds Cr, Y and Cb.
+ * The aspect is the plane of the first component: 2 component formats store
+ * Cb and Cr in either order.
+ */
+static nir_shader *build_external_fs(VkFormat format, VkImageAspectFlags aspect)
+{
+   nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_FRAGMENT, NULL,
+                                                  "pvr_external_store");
+   nir_variable *tex = nir_variable_create(
+      b.shader, nir_var_uniform,
+      glsl_sampler_type(GLSL_SAMPLER_DIM_2D, false, false, GLSL_TYPE_FLOAT), "image");
+   tex->data.binding = 0;
+   tex->data.descriptor_set = 0;
+   nir_deref_instr *t = nir_build_deref_var(&b, tex);
+   nir_def *coord = nir_f2i32(&b, nir_trim_vector(&b, nir_load_frag_coord(&b), 2));
+   nir_def *value;
+   if (aspect == VK_IMAGE_ASPECT_PLANE_0_BIT) {
+      value = nir_channel(&b, nir_txf(&b, coord, .texture_deref = t), 1);
+   } else {
+      /* The last column and row of odd sizes have no second texel. */
+      nir_def *last = nir_iadd_imm(&b, nir_txs(&b, .texture_deref = t), -1);
+      nir_def *sum = NULL;
+      for (unsigned i = 0; i < 4; i++) {
+         nir_def *c = nir_iadd(&b, nir_ishl_imm(&b, coord, 1),
+                               nir_imm_ivec2(&b, i & 1, i >> 1));
+         nir_def *texel = nir_txf(&b, nir_imin(&b, c, last), .texture_deref = t);
+         sum = sum ? nir_fadd(&b, sum, texel) : texel;
+      }
+      value = nir_fmul_imm(&b, sum, 0.25f);
+      value = aspect == VK_IMAGE_ASPECT_PLANE_1_BIT
+                 ? nir_vec2(&b, nir_channel(&b, value, 2), nir_channel(&b, value, 0))
+                 : nir_vec2(&b, nir_channel(&b, value, 0), nir_channel(&b, value, 2));
+   }
+   /* 10 bit components are in the upper bits of 16. */
+   if (format == VK_FORMAT_R16_UNORM || format == VK_FORMAT_R16G16_UNORM)
+      value = nir_fmul_imm(&b, nir_fround_even(&b, nir_fmul_imm(&b, value, 1023.0f)),
+                           64.0f / 65535.0f);
+   nir_variable *out = nir_variable_create(b.shader, nir_var_shader_out,
+                                           glsl_vec4_type(), "color");
+   out->data.location = FRAG_RESULT_DATA0;
+   nir_store_var(&b, out, nir_pad_vector_imm_int(&b, value, 0, 4), 0xf);
+   nir_shader_gather_info(b.shader, nir_shader_get_entrypoint(b.shader));
+   return b.shader;
+}
+
 static VkPipeline pvr_volcanic_get_cached_gfx_xfer_pipeline_locked(
    struct pvr_device *device,
    VkFormat dst_fmt,
@@ -2905,8 +2958,12 @@ static VkPipeline pvr_volcanic_get_cached_gfx_xfer_pipeline_locked(
 
    const bool depth = aspect == VK_IMAGE_ASPECT_DEPTH_BIT;
    const bool stencil = aspect == VK_IMAGE_ASPECT_STENCIL_BIT;
-   const bool color = aspect == VK_IMAGE_ASPECT_COLOR_BIT;
-   nir_shader *resolve = samples > 1 || dst_samples > 1
+   const bool external = aspect & (VK_IMAGE_ASPECT_PLANE_0_BIT |
+                                   VK_IMAGE_ASPECT_PLANE_1_BIT |
+                                   VK_IMAGE_ASPECT_PLANE_2_BIT);
+   const bool color = aspect == VK_IMAGE_ASPECT_COLOR_BIT || external;
+   nir_shader *resolve = external ? build_external_fs(dst_fmt, aspect) :
+                         samples > 1 || dst_samples > 1
                             ? build_resolve_fs(dst_fmt, samples, aspect, mode) : NULL;
    const VkPipelineShaderStageCreateInfo stages[2] = {
       {
@@ -3536,6 +3593,147 @@ destroy_views:
    cmd_buffer->draw = saved_draw;
    cmd_buffer->vk.dynamic_graphics_state = saved_dyn;
    return true;
+}
+
+/* Writes a render's RGB image to the planes of the YCbCr image it stands for. */
+static void store_external_image(struct pvr_volcanic_cmd_buffer *cmd, VkImage src,
+                                 VkImage dst, VkFormat format,
+                                 const VkImageResolve2 *r)
+{
+   VK_FROM_HANDLE(pvr_image, dst_image, dst);
+   struct pvr_device *device = cmd->device;
+   VkDevice dev_h = pvr_device_to_handle(device);
+   VkCommandBuffer cb_h = pvr_volcanic_cmd_buffer_to_handle(cmd);
+   const struct vk_format_ycbcr_info *info = vk_format_get_ycbcr_info(dst_image->vk.format);
+   const bool wide = vk_format_get_blocksize(
+                        vk_format_get_plane_format(dst_image->vk.format, 0)) == 2U;
+   const VkExtent3D extent = dst_image->vk.extent;
+   const uint32_t x1 = MIN2(r->dstOffset.x + r->extent.width, extent.width);
+   const uint32_t y1 = MIN2(r->dstOffset.y + r->extent.height, extent.height);
+
+   const struct pvr_volcanic_draw_state saved_draw = cmd->draw;
+   const struct vk_dynamic_graphics_state saved_dyn = cmd->vk.dynamic_graphics_state;
+   const VkRect2D saved_area = cmd->render_area;
+   cmd->draw.occlusion_pool = NULL;
+   cmd->draw.framebuffer = NULL;
+
+   for (uint32_t i = 0U; i < r->dstSubresource.layerCount * info->n_planes; i++) {
+      const uint32_t p = i % info->n_planes, layer = i / info->n_planes;
+      const struct vk_format_ycbcr_plane *plane = &info->planes[p];
+      const bool pair = p == 1U && info->n_planes == 2U;
+      const VkImage plane_image = dst_image->plane_images[p];
+      const VkFormat plane_format =
+         pair ? (wide ? VK_FORMAT_R16G16_UNORM : VK_FORMAT_R8G8_UNORM)
+              : (wide ? VK_FORMAT_R16_UNORM : VK_FORMAT_R8_UNORM);
+      const unsigned first = pair && dst_image->chroma_swapped ? 2U : p;
+      const uint32_t sw = plane->denominator_scales[0];
+      const uint32_t sh = plane->denominator_scales[1];
+      const VkRect2D area = {
+         .offset = { r->dstOffset.x / sw, r->dstOffset.y / sh },
+         .extent = { DIV_ROUND_UP(x1, sw) - r->dstOffset.x / sw,
+                     DIV_ROUND_UP(y1, sh) - r->dstOffset.y / sh },
+      };
+      VkPipeline pipe = pvr_volcanic_get_gpu_blit_pipeline(
+         device, plane_format, VK_SAMPLE_COUNT_1_BIT, VK_SAMPLE_COUNT_1_BIT,
+         VK_IMAGE_ASPECT_PLANE_0_BIT << first, VK_RESOLVE_MODE_NONE);
+
+      const VkImageViewCreateInfo src_info = {
+         .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+         .image = src,
+         .viewType = VK_IMAGE_VIEW_TYPE_2D,
+         .format = format,
+         .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0U, 1U,
+                               r->srcSubresource.baseArrayLayer + layer, 1U },
+      };
+      const VkImageViewCreateInfo dst_info = {
+         .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+         .flags = VK_IMAGE_VIEW_CREATE_DRIVER_INTERNAL_BIT_MESA,
+         .image = plane_image ? plane_image : dst,
+         .viewType = VK_IMAGE_VIEW_TYPE_2D,
+         .format = plane_format,
+         .subresourceRange = { plane_image ? VK_IMAGE_ASPECT_COLOR_BIT
+                                           : VK_IMAGE_ASPECT_PLANE_0_BIT << p,
+                               0U, 1U,
+                               r->dstSubresource.baseArrayLayer + layer, 1U },
+      };
+      VkImageView src_view = VK_NULL_HANDLE, dst_view = VK_NULL_HANDLE;
+      if (pipe == VK_NULL_HANDLE ||
+          PVR_PER_ARCH(CreateImageView)(dev_h, &src_info, NULL, &src_view) != VK_SUCCESS ||
+          PVR_PER_ARCH(CreateImageView)(dev_h, &dst_info, NULL, &dst_view) != VK_SUCCESS) {
+         PVR_PER_ARCH(DestroyImageView)(dev_h, src_view, NULL);
+         cmd->status = vk_error(device, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+         break;
+      }
+
+      uint8_t set_storage[256] = { 0 };
+      struct pvr_descriptor_set set = {
+         /* Getting the pipeline creates the layout. */
+         .layout = pvr_descriptor_set_layout_from_handle(device->volcanic.blit_dsl),
+         .mapping = set_storage,
+         .update_gen = ++cmd->desc_tmpl_gen_next,
+      };
+      const VkDescriptorImageInfo image_info = {
+         .sampler = device->volcanic.blit_samplers[0],
+         .imageView = src_view,
+         .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+      };
+      const VkWriteDescriptorSet write = {
+         .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+         .descriptorCount = 1U,
+         .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+         .pImageInfo = &image_info,
+      };
+      pvr_volcanic_write_descriptor_set(device, &set, &write);
+
+      const VkRenderingAttachmentInfo att = {
+         .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+         .imageView = dst_view,
+         .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+         .loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+         .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+      };
+      const VkRenderingInfo rendering = {
+         .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
+         .renderArea = area,
+         .layerCount = 1U,
+         .colorAttachmentCount = 1U,
+         .pColorAttachments = &att,
+      };
+      const VkViewport viewport = {
+         .x = area.offset.x,
+         .y = area.offset.y,
+         .width = area.extent.width,
+         .height = area.extent.height,
+         .maxDepth = 1.0f,
+      };
+      /* Cover the viewport. The shader doesn't use the source coordinates. */
+      const float pc[8] = { -1.0f, -1.0f, 2.0f, 2.0f };
+      const VkPushConstantsInfoKHR push = {
+         .sType = VK_STRUCTURE_TYPE_PUSH_CONSTANTS_INFO_KHR,
+         .layout = device->volcanic.blit_pl,
+         .stageFlags = VK_SHADER_STAGE_VERTEX_BIT,
+         .size = sizeof(pc),
+         .pValues = pc,
+      };
+
+      PVR_PER_ARCH(CmdBeginRendering)(cb_h, &rendering);
+      PVR_PER_ARCH(CmdBindPipeline)(cb_h, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+      vk_common_CmdSetViewport(cb_h, 0U, 1U, &viewport);
+      vk_common_CmdSetScissor(cb_h, 0U, 1U, &area);
+      PVR_PER_ARCH(CmdPushConstants2KHR)(cb_h, &push);
+      cmd->draw.gfx_desc_sets[0] = &set;
+      pvr_volcanic_internal_draw(cb_h, 4U);
+      pvr_volcanic_cmd_end_rendering_now(cmd);
+
+      PVR_PER_ARCH(DestroyImageView)(dev_h, src_view, NULL);
+      PVR_PER_ARCH(DestroyImageView)(dev_h, dst_view, NULL);
+      if (cmd->status != VK_SUCCESS)
+         break;
+   }
+
+   cmd->render_area = saved_area;
+   cmd->draw = saved_draw;
+   cmd->vk.dynamic_graphics_state = saved_dyn;
 }
 
 static void pvr_volcanic_dispatch_internal_compute(

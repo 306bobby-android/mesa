@@ -808,6 +808,7 @@ pvr_GetAndroidHardwareBufferPropertiesANDROID(
 
    VkAndroidHardwareBufferFormatPropertiesANDROID *format_prop = NULL;
    VkAndroidHardwareBufferFormatProperties2ANDROID *format_prop2 = NULL;
+   VkAndroidHardwareBufferFormatResolvePropertiesANDROID *format_resolve = NULL;
 
    vk_foreach_struct (sType, ext, pProperties->pNext) {
       switch (sType) {
@@ -817,13 +818,16 @@ pvr_GetAndroidHardwareBufferPropertiesANDROID(
       case VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_FORMAT_PROPERTIES_2_ANDROID:
          format_prop2 = ext;
          break;
+      case VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_FORMAT_RESOLVE_PROPERTIES_ANDROID:
+         format_resolve = ext;
+         break;
       default:
          vk_debug_ignored_stype(sType);
          break;
       }
    }
 
-   if (format_prop || format_prop2) {
+   if (format_prop || format_prop2 || format_resolve) {
       struct pvr_gralloc_meta meta;
       const bool has_meta = pvr_android_read_dual_fd_metadata(handle,
                                                               desc.width,
@@ -891,6 +895,13 @@ pvr_GetAndroidHardwareBufferPropertiesANDROID(
          fmt_props3.optimalTilingFeatures |
          VK_FORMAT_FEATURE_2_MIDPOINT_CHROMA_SAMPLES_BIT;
       p->externalFormat = (uint64_t)ext_format;
+
+      const VkFormat resolve_format = vk_external_format_to_efr_format(ext_format);
+      if (vk_format_get_ycbcr_info(ext_format) &&
+          resolve_format != VK_FORMAT_UNDEFINED)
+         p->formatFeatures |= VK_FORMAT_FEATURE_2_COLOR_ATTACHMENT_BIT;
+      if (format_resolve)
+         format_resolve->colorAttachmentFormat = resolve_format;
 
       if (format_prop) {
          format_prop->format = p->format;

@@ -222,6 +222,7 @@ static void pvr_physical_device_get_supported_extensions(
       .KHR_workgroup_memory_explicit_layout = true,
       .KHR_zero_initialize_workgroup_memory = true,
 #ifdef VK_USE_PLATFORM_ANDROID_KHR
+      .ANDROID_external_format_resolve = is_volcanic,
       .ANDROID_external_memory_android_hardware_buffer = true,
       .ANDROID_native_buffer = true,
 #endif
@@ -614,6 +615,9 @@ static void pvr_physical_device_get_supported_features(
 
       /* VK_EXT_subpass_merge_feedback */
       .subpassMergeFeedback = is_volcanic,
+
+      /* VK_ANDROID_external_format_resolve */
+      .externalFormatResolve = is_volcanic && DETECT_OS_ANDROID,
 
       /* VK_KHR_fragment_shading_rate */
       .pipelineFragmentShadingRate = pvr_has_shading_rate(dev_info),
@@ -1298,6 +1302,12 @@ static bool pvr_physical_device_get_properties(
 
       /* Vulkan 1.2 / VK_KHR_timeline_semaphore */
       .maxTimelineSemaphoreValueDifference = UINT64_MAX,
+
+      /* VK_ANDROID_external_format_resolve */
+      .nullColorAttachmentWithExternalFormatResolve =
+         is_volcanic && DETECT_OS_ANDROID,
+      .externalFormatResolveChromaOffsetX = VK_CHROMA_LOCATION_MIDPOINT,
+      .externalFormatResolveChromaOffsetY = VK_CHROMA_LOCATION_MIDPOINT,
 
       /* VK_KHR_fragment_shading_rate */
       .minFragmentShadingRateAttachmentTexelSize = { 8U, 8U },

@@ -13,8 +13,9 @@ struct pvr_device;
 struct pvr_image;
 struct pvr_image_view;
 
-/* The multisampled image that takes the place of a single sampled attachment in
- * VK_EXT_multisampled_render_to_single_sampled renders. NULL if out of memory.
+/* The image that takes the place of a single sampled attachment in
+ * VK_EXT_multisampled_render_to_single_sampled renders, or of a YCbCr one in
+ * VK_ANDROID_external_format_resolve renders. NULL if out of memory.
  */
 const struct pvr_image_view *
 pvr_volcanic_implicit_ms_view(struct pvr_device *device,
