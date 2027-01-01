@@ -108,6 +108,7 @@ SR = enum_type('sr', [
    ('timer_80ns', 160),
    ('timer_80ns_hi', 161), # Volcanic only, where the tick is not 80 ns
    ('shading_rate', 162), # Volcanic only
+   ('task_slot_num', 163), # Volcanic only, also in compute shaders unlike slot_num
 
    ('pixout4', 164),
    ('pixout5', 165),

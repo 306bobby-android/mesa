@@ -6830,6 +6830,9 @@ static bool vmap_sr(const struct pvr_device_info *dev_info,
                             : PCO_VOLCANIC_SR_LOCAL_ADDR_INST_NUM;
       return true;
    }
+   case PCO_SR_TASK_SLOT_NUM:
+      *volcanic_sr_out = PCO_VOLCANIC_SR_SLOT_NUM;
+      return true;
    case PCO_SR_CLUSTER_NUM:
       /* Volcanic SR[9] is the 6-cluster ID (0..5), matching coeff_usc spill. */
       *volcanic_sr_out = PCO_VOLCANIC_SR_LOCAL_MEM_BASE;
@@ -8664,9 +8667,10 @@ static bool vemit_stage_floor(struct vemit_ctx *vc, enum pco_volcanic_cc cc,
  * compute local-memory spill only). Compute the flat instance index in place
  * using only silicon-proven SC U8 multiplies, INT.IADD, and BIT_LUT16 masks
  * (zero CTRL.LIMM, zero SLOT, at most one SR per instruction):
- *   flat_inst_id = (((sr9 & 7) * 64 + sr11) * 128 + sr14) & 0xffff
+ *   flat_inst_id = ((sr11 * 8 + (sr9 & 7)) * 128 + sr14) & 0xffff
  * where sr9=cluster (0..5), sr11=slot (0..63), sr14=lane (0..127), strictly
  * bounded to 0..65,535 (fitting within 65,536 * scratch_size).
+ * The slot is first, so jobs limited to fewer slots need less memory.
  * Without add_instance, this is the index of the first instance of the task.
  */
 static bool vemit_flat_id(struct vemit_ctx *vc,
@@ -8674,9 +8678,9 @@ static bool vemit_flat_id(struct vemit_ctx *vc,
                           struct pco_volcanic_reg dst,
                           bool add_instance)
 {
-   uint16_t sc64_idx = 0U, sc128_idx = 0U;
-   uint8_t sc64_elem = 0U, sc128_elem = 0U;
-   if (!pco_volcanic_sc_lookup_u8(64U, &sc64_idx, &sc64_elem) ||
+   uint16_t sc8_idx = 0U, sc128_idx = 0U;
+   uint8_t sc8_elem = 0U, sc128_elem = 0U;
+   if (!pco_volcanic_sc_lookup_u8(8U, &sc8_idx, &sc8_elem) ||
        !pco_volcanic_sc_lookup_u8(128U, &sc128_idx, &sc128_elem))
       return false;
 
@@ -8697,14 +8701,11 @@ static bool vemit_flat_id(struct vemit_ctx *vc,
    };
    if (!vemit_bit(vc, mask_cluster) ||
        !vemit_int_mul_or_mad_ext(vc, cc, PCO_VOLCANIC_INT_FMT_U32, dst,
-                                 dst, false, false,
-                                 pco_vreg(PCO_VOLCANIC_BANK_SC, sc64_idx),
-                                 false, false, (int)sc64_elem,
-                                 false, sc0, false, false) ||
-       !vemit_int_add(vc, cc, PCO_VOLCANIC_INT_FMT_U32, dst,
-                      dst, false, false,
-                      pco_vreg(PCO_VOLCANIC_BANK_SR, PCO_VOLCANIC_SR_SLOT_NUM),
-                      false, false) ||
+                                 pco_vreg(PCO_VOLCANIC_BANK_SR, PCO_VOLCANIC_SR_SLOT_NUM),
+                                 false, false,
+                                 pco_vreg(PCO_VOLCANIC_BANK_SC, sc8_idx),
+                                 false, false, (int)sc8_elem,
+                                 true, dst, false, false) ||
        !vemit_int_mul_or_mad_ext(vc, cc, PCO_VOLCANIC_INT_FMT_U32, dst,
                                  dst, false, false,
                                  pco_vreg(PCO_VOLCANIC_BANK_SC, sc128_idx),

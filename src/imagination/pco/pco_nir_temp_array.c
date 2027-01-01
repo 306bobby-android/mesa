@@ -10,6 +10,7 @@
  * \brief Keeps small indexed arrays in a fixed range of Volcanic temps.
  */
 
+#include "hwdef/volcanic_hw_defs.h"
 #include "nir/nir.h"
 #include "nir/nir_builder.h"
 #include "nir/nir_deref.h"
@@ -23,7 +24,7 @@
 #define MIN_ELEMS 3U
 /* Up to this size, selecting from constants once is as cheap as storing them. */
 #define MAX_SELECT_TABLE 8U
-#define MAX_DWORDS 208U
+#define MAX_DWORDS PCO_TEMP_ARRAY_MAX_DWORDS
 /* Temps the rest of a shader needs to compile well. */
 #define MIN_FREE_TEMPS 32U
 
@@ -432,4 +433,59 @@ bool pco_nir_limit_temp_arrays(nir_shader *shader, unsigned max_temps)
 
    ralloc_free(vars);
    return nir_progress(progress, impl, nir_metadata_control_flow);
+}
+
+static bool interleave_scratch(nir_builder *b, nir_intrinsic_instr *intr, UNUSED void *data)
+{
+   const bool load = intr->intrinsic == nir_intrinsic_load_scratch;
+   if (!load && intr->intrinsic != nir_intrinsic_store_scratch)
+      return false;
+
+   b->cursor = nir_before_instr(&intr->instr);
+   nir_def *value = load ? &intr->def : intr->src[0].ssa;
+   const unsigned bits = value->bit_size;
+   const unsigned dwords = bits == 64U ? 2U : 1U;
+   nir_def *offset = nir_imul_imm(b, intr->src[load ? 0 : 1].ssa,
+                                  VOLCANIC_MAX_INSTANCES_PER_TASK);
+   nir_def *comps[NIR_MAX_VEC_COMPONENTS];
+
+   for (unsigned c = 0U; c < value->num_components; c++) {
+      if (!load && !(nir_intrinsic_write_mask(intr) & BITFIELD_BIT(c)))
+         continue;
+      nir_def *comp = load ? NULL : nir_channel(b, value, c);
+      nir_def *words[2];
+      for (unsigned w = 0U; w < dwords; w++) {
+         nir_def *addr =
+            nir_iadd_imm(b, offset,
+                         (c * dwords + w) * 4U * VOLCANIC_MAX_INSTANCES_PER_TASK);
+         if (load) {
+            words[w] = nir_load_scratch(b, 1, 32, addr, .align_mul = 4U);
+         } else {
+            nir_def *word = dwords == 2U ? nir_unpack_64_2x32_split_x(b, comp)
+                                         : nir_u2u32(b, comp);
+            if (w)
+               word = nir_unpack_64_2x32_split_y(b, comp);
+            nir_store_scratch(b, word, addr, .align_mul = 4U);
+         }
+      }
+      if (load)
+         comps[c] = dwords == 2U ? nir_pack_64_2x32_split(b, words[0], words[1])
+                                 : nir_u2uN(b, words[0], bits);
+   }
+
+   if (load)
+      nir_def_replace(value, nir_vec(b, comps, value->num_components));
+   else
+      nir_instr_remove(&intr->instr);
+   return true;
+}
+
+/* Store a dword of all instances in a task contiguously, like spilled registers,
+ * see emit_spill_addr_setup(). Smaller types get a dword as well, which is how
+ * glsl_get_word_size_align_bytes() lays them out.
+ */
+bool pco_nir_interleave_scratch(nir_shader *shader)
+{
+   return nir_shader_intrinsics_pass(shader, interleave_scratch,
+                                     nir_metadata_control_flow, NULL);
 }

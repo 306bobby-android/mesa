@@ -13741,11 +13741,8 @@ static void test_volcanic_barrier_temps(pco_ctx *csf5_ctx, pco_ctx *csf4_ctx)
    test_check(max_unspilled_barrier_values(csf5_ctx, 129U, false, 110U) == csf5,
               "barrier_temps partly filled second slot");
 
-   /* The scratch address may need the encoder's larger block of temps, so the
-    * limit stays the same.
-    */
-   test_check(max_unspilled_barrier_values(csf5_ctx, 256U, true, 114U) ==
-                 max_unspilled_barrier_values(csf4_ctx, 256U, true, 114U),
+   test_check(max_unspilled_barrier_values(csf5_ctx, 256U, true, 110U) ==
+                 max_unspilled_barrier_values(csf4_ctx, 256U, true, 106U) + 4U,
               "barrier_temps scratch memory");
 
    /* 3, 4 and 8 slots. */

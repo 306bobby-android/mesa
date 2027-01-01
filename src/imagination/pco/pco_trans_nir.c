@@ -12,6 +12,7 @@
 
 #include "compiler/shader_enums.h"
 #include "hwdef/rogue_hw_defs.h"
+#include "hwdef/volcanic_hw_defs.h"
 #include "pco.h"
 #include "pco_builder.h"
 #include "pco_internal.h"
@@ -60,6 +61,7 @@ typedef struct _trans_ctx {
    struct util_dynarray in_memory_descs; /** in_memory_desc, current function. */
    struct util_dynarray heap_indices; /** heap_index, current block. */
    nir_block *nir_block; /** Block being translated. */
+   pco_ref scratch_offset; /** Offset of this instance's private memory, or null. */
 } trans_ctx;
 
 /** Index of an image or a sampler in the texture state heap. */
@@ -2690,6 +2692,89 @@ static pco_instr *trans_global_atomic_buffer(trans_ctx *tctx,
    UNREACHABLE("");
 }
 
+/* Offset of the first dword of this instance, see pco_nir_interleave_scratch():
+ *    first instance of the task * stride + instance * 4
+ * The samples of a pixel share an instance number, so each needs its own part.
+ */
+static void emit_volcanic_scratch_offset(trans_ctx *tctx)
+{
+   const pco_common_data *common = &tctx->shader->data.common;
+   pco_func *func = tctx->func;
+   pco_builder b = pco_builder_create(
+      func,
+      pco_cursor_before_block(pco_func_first_block(func)));
+   const bool per_sample = tctx->stage == MESA_SHADER_FRAGMENT &&
+                           pco_volcanic_fs_per_sample(&tctx->shader->data);
+
+   /* The same number as in vemit_flat_id(). */
+   pco_ref cluster = pco_ref_new_ssa32(func);
+   pco_mov(&b, cluster, pco_ref_hwreg(PCO_SR_CLUSTER_NUM, PCO_REG_CLASS_SPEC));
+   pco_ref cluster_mask = pco_ref_new_ssa32(func);
+   pco_movi32(&b, cluster_mask, pco_ref_imm32(7));
+   pco_ref cluster_id = pco_ref_new_ssa32(func);
+   pco_logical(&b,
+               cluster_id,
+               pco_ref_null(),
+               cluster,
+               pco_ref_null(),
+               cluster_mask,
+               .logiop = PCO_LOGIOP_AND);
+   pco_ref slot = pco_ref_new_ssa32(func);
+   pco_mov(&b, slot, pco_ref_hwreg(PCO_SR_TASK_SLOT_NUM, PCO_REG_CLASS_SPEC));
+   pco_ref task = pco_ref_new_ssa32(func);
+   pco_imadd32(&b, task, slot, pco_ref_hwreg(8, PCO_REG_CLASS_CONST), cluster_id, pco_ref_null());
+   pco_ref task_size = pco_ref_new_ssa32(func);
+   pco_movi32(&b, task_size, pco_ref_imm32(VOLCANIC_MAX_INSTANCES_PER_TASK));
+   pco_ref first = pco_ref_new_ssa32(func);
+   pco_imadd32(&b, first, task, task_size, pco_zero, pco_ref_null());
+
+   pco_ref inst = pco_ref_new_ssa32(func);
+   pco_mov(&b, inst, pco_ref_hwreg(PCO_SR_INST_NUM, PCO_REG_CLASS_SPEC));
+   pco_ref inst_offset = pco_ref_new_ssa32(func);
+   pco_imadd32(&b, inst_offset, inst, pco_4, pco_zero, pco_ref_null());
+
+   pco_ref offset = per_sample ? pco_ref_new_ssa32(func) : tctx->scratch_offset;
+   pco_imadd32(&b,
+               offset,
+               first,
+               pco_ref_hwreg(common->scratch_info.start + 2, PCO_REG_CLASS_SHARED),
+               inst_offset,
+               pco_ref_null());
+
+   if (per_sample) {
+      pco_ref size = pco_ref_new_ssa32(func);
+      pco_movi32(&b,
+                 size,
+                 pco_ref_imm32(common->scratch * VOLCANIC_MAX_INSTANCES_PER_TASK));
+      pco_ref sample = pco_ref_new_ssa32(func);
+      pco_mov(&b, sample, pco_ref_hwreg(PCO_SR_SAMP_NUM, PCO_REG_CLASS_SPEC));
+      pco_imadd32(&b, tctx->scratch_offset, sample, size, offset, pco_ref_null());
+   }
+}
+
+static void trans_volcanic_scratch_addr(trans_ctx *tctx,
+                                        pco_ref offset_src,
+                                        pco_ref addr[2])
+{
+   const unsigned base = tctx->shader->data.common.scratch_info.start;
+   pco_ref base_addr[2];
+   pco_ref_hwreg_addr_comps(base, PCO_REG_CLASS_SHARED, base_addr);
+
+   if (pco_ref_is_null(tctx->scratch_offset))
+      tctx->scratch_offset = pco_ref_new_ssa32(tctx->func);
+
+   pco_ref offset = pco_ref_new_ssa32(tctx->func);
+   pco_iadd32(&tctx->b, offset, tctx->scratch_offset, offset_src, pco_ref_null());
+   pco_add64_32(&tctx->b,
+                addr[0],
+                addr[1],
+                base_addr[0],
+                base_addr[1],
+                offset,
+                pco_ref_null(),
+                .s = false);
+}
+
 static pco_instr *trans_scratch(trans_ctx *tctx,
                                 nir_intrinsic_instr *intr,
                                 pco_ref dest,
@@ -2699,6 +2784,17 @@ static pco_instr *trans_scratch(trans_ctx *tctx,
    const pco_common_data *common = &tctx->shader->data.common;
 
    assert(common->scratch_info.count > 0);
+
+   const bool volcanic =
+      tctx->pco_ctx->dev_info->ident.arch == PVR_DEVICE_ARCH_VOLCANIC;
+   pco_ref addr_data_comps[3];
+   pco_ref_new_ssa_addr_comps(tctx->func, addr_data_comps);
+
+   if (volcanic) {
+      trans_volcanic_scratch_addr(tctx, offset_src, addr_data_comps);
+      goto access;
+   }
+
    unsigned base_addr_idx = common->scratch_info.start;
    unsigned block_size_idx = common->scratch_info.start + 2;
 
@@ -2721,25 +2817,6 @@ static pco_instr *trans_scratch(trans_ctx *tctx,
                base_addr[1],
                pco_ref_null());
 
-   if (tctx->stage == MESA_SHADER_FRAGMENT &&
-       tctx->pco_ctx->dev_info->ident.arch == PVR_DEVICE_ARCH_VOLCANIC &&
-       pco_volcanic_fs_per_sample(&tctx->shader->data)) {
-      pco_ref size = pco_ref_new_ssa32(tctx->func);
-      pco_movi32(&tctx->b, size, pco_ref_imm32(common->scratch));
-
-      pco_ref sample_offset = pco_ref_new_ssa32(tctx->func);
-      pco_imadd32(&tctx->b,
-                  sample_offset,
-                  pco_ref_hwreg(PCO_SR_SAMP_NUM, PCO_REG_CLASS_SPEC),
-                  size,
-                  offset_src,
-                  pco_ref_null());
-      offset_src = sample_offset;
-   }
-
-   pco_ref addr_data_comps[3];
-   pco_ref_new_ssa_addr_comps(tctx->func, addr_data_comps);
-
    pco_add64_32(&tctx->b,
                 addr_data_comps[0],
                 addr_data_comps[1],
@@ -2749,6 +2826,7 @@ static pco_instr *trans_scratch(trans_ctx *tctx,
                 pco_ref_null(),
                 .s = true);
 
+access:;
    bool is_load = pco_ref_is_null(data_src);
    if (is_load) {
       ASSERTED unsigned bits = pco_ref_get_bits(dest);
@@ -2785,7 +2863,10 @@ static pco_instr *trans_scratch(trans_ctx *tctx,
                    pco_ref_imm8(chans),
                    addr_data,
                    pco_ref_null(),
-                   .mcu_cache_mode_st = get_st_cache_mode(intr, tctx));
+                   /* See emit_spill_store(). */
+                   .mcu_cache_mode_st = volcanic
+                                           ? PCO_MCU_CACHE_MODE_ST_WRITE_BACK
+                                           : get_st_cache_mode(intr, tctx));
 }
 
 static inline enum pco_reg_class
@@ -6709,7 +6790,10 @@ static pco_func *trans_func(trans_ctx *tctx, nir_function_impl *impl)
    nir_metadata_require(impl, nir_metadata_dominance);
 
    tctx->flag = PCO_CF_NODE_FLAG_BODY;
+   tctx->scratch_offset = pco_ref_null();
    trans_cf_nodes(tctx, &func->cf_node, &func->body, &impl->body);
+   if (!pco_ref_is_null(tctx->scratch_offset))
+      emit_volcanic_scratch_offset(tctx);
 
    ralloc_free(tctx->float_types);
    ralloc_free(tctx->int_types);

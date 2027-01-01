@@ -2397,8 +2397,17 @@ void pco_preprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
    if (is_volcanic && !internal &&
        (nir->info.stage == MESA_SHADER_VERTEX ||
         nir->info.stage == MESA_SHADER_FRAGMENT ||
-        nir->info.stage == MESA_SHADER_COMPUTE))
+        nir->info.stage == MESA_SHADER_COMPUTE)) {
       NIR_PASS(_, nir, pco_nir_lower_temp_arrays);
+      /* Larger arrays never fit in registers, not even one at a time. */
+      NIR_PASS(_,
+               nir,
+               nir_lower_vars_to_scratch,
+               PCO_TEMP_ARRAY_MAX_DWORDS * 4U,
+               glsl_get_word_size_align_bytes,
+               glsl_get_word_size_align_bytes);
+      NIR_PASS(_, nir, pco_nir_interleave_scratch);
+   }
 
    /* Volcanic cannot encode Rogue's indexed shared-register moves. Split
     * push constant array accesses while the derefs still carry their bounds

@@ -1905,7 +1905,9 @@ bool pco_nir_lower_shared_atomics_to_cs(nir_shader *shader,
                                         unsigned max_instances);
 bool pco_nir_make_images_coherent(nir_shader *shader);
 bool pco_nir_order_image_loads(nir_shader *shader);
+#define PCO_TEMP_ARRAY_MAX_DWORDS 208U
 bool pco_nir_lower_temp_arrays(nir_shader *shader);
+bool pco_nir_interleave_scratch(nir_shader *shader);
 bool pco_nir_limit_temp_arrays(nir_shader *shader, unsigned max_temps);
 unsigned pco_nir_temp_array_dwords(nir_shader *shader);
 unsigned pco_max_wg_temps(const pco_ctx *ctx,
