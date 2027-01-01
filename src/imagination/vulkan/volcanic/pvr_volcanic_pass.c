@@ -27,6 +27,7 @@
 #include "util/u_atomic.h"
 #include "pvr_volcanic_private.h"
 #include "util/u_math.h"
+#include "vulkan/util/vk_enum_to_str.h"
 #include "vk_alloc.h"
 #include "vk_format.h"
 #include "vk_log.h"
@@ -652,6 +653,52 @@ err_free:
    return result;
 }
 
+/* VK_EXT_subpass_merge_feedback */
+static void
+pvr_volcanic_pass_merge_feedback(const struct pvr_volcanic_render_pass *pass,
+                                 const VkRenderPassCreateInfo2 *info,
+                                 bool pass_disallows_merging)
+{
+   uint32_t index = 0U;
+
+   for (uint32_t s = 0U; s < pass->subpass_count; s++) {
+      const struct pvr_volcanic_subpass *sp = &pass->subpasses[s];
+      const VkRenderPassSubpassFeedbackCreateInfoEXT *feedback =
+         vk_find_struct_const(info->pSubpasses[s].pNext,
+                              RENDER_PASS_SUBPASS_FEEDBACK_CREATE_INFO_EXT);
+      const VkRenderPassCreationControlEXT *control =
+         vk_find_struct_const(info->pSubpasses[s].pNext,
+                              RENDER_PASS_CREATION_CONTROL_EXT);
+      VkSubpassMergeStatusEXT status = sp->merge_status;
+
+      if (s > 0U && !sp->merges_with_prev)
+         index++;
+      if (s == 0U) {
+         if (pass_disallows_merging || (control && control->disallowMerging))
+            status = VK_SUBPASS_MERGE_STATUS_DISALLOWED_EXT;
+         else if (pass->subpass_count == 1U)
+            status = VK_SUBPASS_MERGE_STATUS_NOT_MERGED_SINGLE_SUBPASS_EXT;
+         else if (pass->subpasses[1].merges_with_prev)
+            status = VK_SUBPASS_MERGE_STATUS_MERGED_EXT;
+         else
+            status = VK_SUBPASS_MERGE_STATUS_NOT_MERGED_UNSPECIFIED_EXT;
+      }
+
+      if (feedback && feedback->pSubpassFeedback) {
+         VkRenderPassSubpassFeedbackInfoEXT *out = feedback->pSubpassFeedback;
+         out->subpassMergeStatus = status;
+         snprintf(out->description, sizeof(out->description), "%s",
+                  vk_SubpassMergeStatusEXT_to_str(status));
+         out->postMergeIndex = index;
+      }
+   }
+
+   const VkRenderPassCreationFeedbackCreateInfoEXT *feedback =
+      vk_find_struct_const(info->pNext, RENDER_PASS_CREATION_FEEDBACK_CREATE_INFO_EXT);
+   if (feedback && feedback->pRenderPassFeedback)
+      feedback->pRenderPassFeedback->postMergeSubpassCount = index + 1U;
+}
+
 VkResult PVR_PER_ARCH(CreateRenderPass2)(
    VkDevice _device,
    const VkRenderPassCreateInfo2 *pCreateInfo,
@@ -810,6 +857,11 @@ VkResult PVR_PER_ARCH(CreateRenderPass2)(
          sp->merges_with_prev = false;
       }
 
+      const VkRenderPassCreationControlEXT *pass_control =
+         vk_find_struct_const(pCreateInfo->pNext, RENDER_PASS_CREATION_CONTROL_EXT);
+      const bool pass_disallows_merging =
+         pass_control && pass_control->disallowMerging;
+
       /* Determine which consecutive subpasses can merge into the same
        * Volcanic on-chip TBDR hardware render pass without splitting into a
        * separate 3D kick + DRAM PBE/ZLS round-trip.
@@ -817,13 +869,26 @@ VkResult PVR_PER_ARCH(CreateRenderPass2)(
       for (uint32_t s = 1U; s < pass->subpass_count; s++) {
          struct pvr_volcanic_subpass *sp = &pass->subpasses[s];
          const struct pvr_volcanic_subpass *prev = &pass->subpasses[s - 1U];
+         const VkRenderPassCreationControlEXT *control =
+            vk_find_struct_const(pCreateInfo->pSubpasses[s].pNext,
+                                 RENDER_PASS_CREATION_CONTROL_EXT);
+         VkSubpassMergeStatusEXT status = VK_SUBPASS_MERGE_STATUS_MERGED_EXT;
          /* A resolve must see precisely the samples at this subpass boundary. */
-         if (sp->ds_resolve_aspects || prev->ds_resolve_aspects ||
-             sp->view_mask != prev->view_mask ||
-             sp->dithering != prev->dithering ||
-             sp->input_attachment_count > 0U ||
-             sp->color_attachment_count != prev->color_attachment_count ||
-             sp->depth_stencil_attachment != prev->depth_stencil_attachment)
+         if (pass_disallows_merging || (control && control->disallowMerging))
+            status = VK_SUBPASS_MERGE_STATUS_DISALLOWED_EXT;
+         else if (sp->ds_resolve_aspects || prev->ds_resolve_aspects)
+            status = VK_SUBPASS_MERGE_STATUS_NOT_MERGED_RESOLVE_ATTACHMENT_REUSE_EXT;
+         else if (sp->view_mask != prev->view_mask)
+            status = VK_SUBPASS_MERGE_STATUS_NOT_MERGED_VIEWS_MISMATCH_EXT;
+         else if (sp->input_attachment_count > 0U)
+            status = VK_SUBPASS_MERGE_STATUS_NOT_MERGED_INCOMPATIBLE_INPUT_ATTACHMENT_EXT;
+         else if (sp->depth_stencil_attachment != prev->depth_stencil_attachment)
+            status = VK_SUBPASS_MERGE_STATUS_NOT_MERGED_DEPTH_STENCIL_COUNT_EXT;
+         else if (sp->dithering != prev->dithering ||
+                  sp->color_attachment_count != prev->color_attachment_count)
+            status = VK_SUBPASS_MERGE_STATUS_NOT_MERGED_UNSPECIFIED_EXT;
+         sp->merge_status = status;
+         if (status != VK_SUBPASS_MERGE_STATUS_MERGED_EXT)
             continue;
          bool same_colors = true;
          for (uint32_t c = 0U; c < sp->color_attachment_count; c++) {
@@ -834,8 +899,10 @@ VkResult PVR_PER_ARCH(CreateRenderPass2)(
                break;
             }
          }
-         if (!same_colors)
+         if (!same_colors) {
+            sp->merge_status = VK_SUBPASS_MERGE_STATUS_NOT_MERGED_UNSPECIFIED_EXT;
             continue;
+         }
 
          bool deps_mergeable = true;
          for (uint32_t d = 0U; d < pCreateInfo->dependencyCount; d++) {
@@ -871,7 +938,10 @@ VkResult PVR_PER_ARCH(CreateRenderPass2)(
             }
          }
          sp->merges_with_prev = deps_mergeable;
+         if (!deps_mergeable)
+            sp->merge_status = VK_SUBPASS_MERGE_STATUS_NOT_MERGED_DEPENDENCIES_EXT;
       }
+      pvr_volcanic_pass_merge_feedback(pass, pCreateInfo, pass_disallows_merging);
    }
 
    for (uint32_t d = 0U; d < pCreateInfo->dependencyCount; d++) {

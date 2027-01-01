@@ -779,6 +779,7 @@ struct pvr_volcanic_subpass {
    uint32_t input_attachment_count;
    uint32_t ds_input_mask; /* Input attachments that are this subpass's depth/stencil. */
    bool merges_with_prev;
+   VkSubpassMergeStatusEXT merge_status;
    bool dithering;
 };
 

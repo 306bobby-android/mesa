@@ -287,6 +287,7 @@ static void pvr_physical_device_get_supported_extensions(
       .EXT_shader_subgroup_vote = true,
       .EXT_shader_viewport_index_layer = false,
       .EXT_subgroup_size_control = true,
+      .EXT_subpass_merge_feedback = is_volcanic,
       .EXT_texel_buffer_alignment = true,
       .EXT_texture_compression_astc_hdr = is_volcanic,
       .EXT_tooling_info = true,
@@ -602,6 +603,9 @@ static void pvr_physical_device_get_supported_features(
 
       /* VK_EXT_image_compression_control */
       .imageCompressionControl = is_volcanic,
+
+      /* VK_EXT_subpass_merge_feedback */
+      .subpassMergeFeedback = is_volcanic,
 
       /* VK_EXT_legacy_dithering */
       .legacyDithering = is_volcanic,
