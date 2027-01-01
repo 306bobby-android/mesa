@@ -987,6 +987,19 @@ void pvr_GetImageSubresourceLayout2(VkDevice device,
    if (memcpy_size)
       memcpy_size->size =
          pvr_volcanic_host_memcpy_size(image, &pSubresource->imageSubresource);
+
+   VkImageCompressionPropertiesEXT *compression =
+      vk_find_struct(pLayout->pNext, IMAGE_COMPRESSION_PROPERTIES_EXT);
+   if (compression) {
+      /* Binding memory may fall back to no compression. */
+      const bool compressed =
+         image->vma ? image->fbcdc.bound : image->fbcdc.requested;
+      compression->imageCompressionFlags =
+         compressed ? VK_IMAGE_COMPRESSION_DEFAULT_EXT
+                    : VK_IMAGE_COMPRESSION_DISABLED_EXT;
+      compression->imageCompressionFixedRateFlags =
+         VK_IMAGE_COMPRESSION_FIXED_RATE_NONE_EXT;
+   }
 }
 
 void pvr_GetDeviceImageSubresourceLayout(

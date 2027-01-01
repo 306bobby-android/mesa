@@ -924,6 +924,22 @@ VkResult pvr_GetPhysicalDeviceImageFormatProperties2(
          ycbcr_props->combinedImageSamplerDescriptorCount = 1;
          break;
       }
+      case VK_STRUCTURE_TYPE_IMAGE_COMPRESSION_PROPERTIES_EXT: {
+         /* Framebuffer compression is always lossless. */
+         VkImageCompressionPropertiesEXT *compression = ext;
+         const VkImageCompressionControlEXT *control =
+            vk_find_struct_const(pImageFormatInfo->pNext,
+                                 IMAGE_COMPRESSION_CONTROL_EXT);
+         const bool disabled =
+            pImageFormatInfo->tiling != VK_IMAGE_TILING_OPTIMAL ||
+            (control && (control->flags & VK_IMAGE_COMPRESSION_DISABLED_EXT));
+         compression->imageCompressionFlags =
+            disabled ? VK_IMAGE_COMPRESSION_DISABLED_EXT
+                     : VK_IMAGE_COMPRESSION_DEFAULT_EXT;
+         compression->imageCompressionFixedRateFlags =
+            VK_IMAGE_COMPRESSION_FIXED_RATE_NONE_EXT;
+         break;
+      }
       case VK_STRUCTURE_TYPE_HOST_IMAGE_COPY_DEVICE_PERFORMANCE_QUERY: {
          /* Host transfer usage turns off framebuffer compression. */
          VkHostImageCopyDevicePerformanceQuery *perf = ext;
