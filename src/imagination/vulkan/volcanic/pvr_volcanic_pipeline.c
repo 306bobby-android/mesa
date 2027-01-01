@@ -651,6 +651,8 @@ pvr_volcanic_pipeline_may_write_ds(const VkGraphicsPipelineCreateInfo *info)
 }
 
 #define PVR_VOLCANIC_DS_INPUT_NO_INDEX BITFIELD64_BIT(32)
+/* Any texture can be the depth/stencil attachment. */
+#define PVR_VOLCANIC_DS_FEEDBACK_LOOP  BITFIELD64_BIT(33)
 
 /* Input attachment indices that read a depth/stencil attachment the pipeline
  * may also write.
@@ -661,11 +663,21 @@ pvr_volcanic_written_ds_inputs(const VkGraphicsPipelineCreateInfo *info)
    if (!info || !pvr_volcanic_pipeline_may_write_ds(info))
       return 0ULL;
 
+   uint64_t mask = 0ULL;
+   if (vk_graphics_pipeline_create_flags(info) &
+       VK_PIPELINE_CREATE_2_DEPTH_STENCIL_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT)
+      mask |= PVR_VOLCANIC_DS_FEEDBACK_LOOP;
+   const VkPipelineDynamicStateCreateInfo *dyn = info->pDynamicState;
+   for (uint32_t i = 0U; dyn && i < dyn->dynamicStateCount; i++) {
+      if (dyn->pDynamicStates[i] == VK_DYNAMIC_STATE_ATTACHMENT_FEEDBACK_LOOP_ENABLE_EXT)
+         mask |= PVR_VOLCANIC_DS_FEEDBACK_LOOP;
+   }
+
    if (info->renderPass != VK_NULL_HANDLE) {
       VK_FROM_HANDLE(pvr_volcanic_render_pass, pass, info->renderPass);
-      return info->subpass < pass->subpass_count
-                ? pass->subpasses[info->subpass].ds_input_mask
-                : 0ULL;
+      if (info->subpass < pass->subpass_count)
+         mask |= pass->subpasses[info->subpass].ds_input_mask;
+      return mask;
    }
 
    const VkRenderingInputAttachmentIndexInfo *idx =
@@ -674,7 +686,6 @@ pvr_volcanic_written_ds_inputs(const VkGraphicsPipelineCreateInfo *info)
       idx ? idx->pDepthInputAttachmentIndex : NULL,
       idx ? idx->pStencilInputAttachmentIndex : NULL,
    };
-   uint64_t mask = 0ULL;
    for (unsigned i = 0U; i < ARRAY_SIZE(indices); i++) {
       if (!indices[i])
          mask |= PVR_VOLCANIC_DS_INPUT_NO_INDEX;
@@ -701,8 +712,10 @@ pvr_volcanic_hold_ds_writes(nir_shader *nir, uint64_t ds_inputs)
           !glsl_type_is_sampler(type))
          continue;
       const enum glsl_sampler_dim dim = glsl_get_sampler_dim(type);
-      if (dim != GLSL_SAMPLER_DIM_SUBPASS && dim != GLSL_SAMPLER_DIM_SUBPASS_MS)
+      if (dim != GLSL_SAMPLER_DIM_SUBPASS && dim != GLSL_SAMPLER_DIM_SUBPASS_MS) {
+         reads_ds |= (ds_inputs & PVR_VOLCANIC_DS_FEEDBACK_LOOP) != 0ULL;
          continue;
+      }
 
       if (var->data.index == NIR_VARIABLE_NO_INDEX) {
          reads_ds |= (ds_inputs & PVR_VOLCANIC_DS_INPUT_NO_INDEX) != 0ULL;

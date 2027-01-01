@@ -225,6 +225,8 @@ static void pvr_physical_device_get_supported_extensions(
       .ANDROID_native_buffer = true,
 #endif
       .EXT_4444_formats = is_volcanic,
+      .EXT_attachment_feedback_loop_dynamic_state = is_volcanic,
+      .EXT_attachment_feedback_loop_layout = is_volcanic,
       .EXT_blend_operation_advanced = is_volcanic,
       .EXT_border_color_swizzle = true,
       .EXT_buffer_device_address = is_volcanic,
@@ -712,6 +714,12 @@ static void pvr_physical_device_get_supported_features(
 
       /* VK_KHR_line_rasterization */
       .bresenhamLines = true,
+
+      /* VK_EXT_attachment_feedback_loop_dynamic_state */
+      .attachmentFeedbackLoopDynamicState = is_volcanic,
+
+      /* VK_EXT_attachment_feedback_loop_layout */
+      .attachmentFeedbackLoopLayout = is_volcanic,
 
       /* VK_EXT_conditional_rendering */
       .conditionalRendering = is_volcanic,
