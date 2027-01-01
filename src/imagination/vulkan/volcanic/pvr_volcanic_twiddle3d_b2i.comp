@@ -22,6 +22,7 @@
  *            2B: 4x2 -> 2x Src64 -> 1x Dst128
  *            4B: 4x4 -> 2x2 row-pair interleaved (4x Src128 -> 4x Dst128)
  *            8B: 2x1 -> 1x Src128 -> 1x Dst128
+ *   bit 1: compressed blocks, which are 4x4x1 texels of the 4x4x4 cube
  */
 #version 450
 #extension GL_EXT_buffer_reference : require
@@ -85,6 +86,14 @@ layout(push_constant) uniform PC {
 
 uint twiddle_3d(uint x, uint y, uint z, uint tw_w, uint tw_h, uint tw_d)
 {
+   bool compressed = (pc.flags & 2u) != 0u;
+   if (compressed) {
+      x <<= 2u;
+      y <<= 2u;
+      tw_w <<= 2u;
+      tw_h <<= 2u;
+   }
+
    uint idx = (x & 1u) | ((y & 1u) << 1u) | ((x & 2u) << 1u) |
               ((y & 2u) << 2u) | ((z & 3u) << 4u);
    uint sh = 6u;
@@ -108,7 +117,7 @@ uint twiddle_3d(uint x, uint y, uint z, uint tw_w, uint tw_h, uint tw_d)
       }
    }
 
-   return idx;
+   return compressed ? idx >> 4u : idx;
 }
 
 uint twiddle_local_4x4(uint ox, uint oy)

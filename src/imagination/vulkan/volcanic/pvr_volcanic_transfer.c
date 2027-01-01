@@ -1130,10 +1130,11 @@ static bool image_surface_plane(const struct transfer_map *map,
    if (s->twiddled) {
       if (memlayout == PVR_MEMLAYOUT_3DTWIDDLED) {
          /* 3D twiddling rounds each block dimension up to a power of two and
-          * allocates a minimum 4x4x4 cube, including for small mips.
+          * allocates a minimum cube of 4x4x4 texels, including for small mips.
           */
-         uint64_t width = MAX2(util_next_power_of_two(s->extent.width), 4);
-         uint64_t height = MAX2(util_next_power_of_two(s->extent.height), 4);
+         const unsigned min = s->bw > 1U ? 1U : 4U;
+         uint64_t width = MAX2(util_next_power_of_two(s->extent.width), min);
+         uint64_t height = MAX2(util_next_power_of_two(s->extent.height), min);
          uint64_t depth = MAX2(util_next_power_of_two(s->extent.depth), 4);
          s->twiddled_3d = true;
          s->twiddled_extent = (VkExtent3D){ width, height, depth };
@@ -1177,7 +1178,8 @@ static bool image_surface(const struct transfer_map *map,
 }
 
 /* Volcanic interleaves X before Y both inside each 4x4 slice of a
- * 4x4x4 cube and between cubes, as it does for 2D Morton addresses.
+ * 4x4x4 cube and between cubes, as it does for 2D Morton addresses. The cubes
+ * are made of texels: compressed blocks already cover a slice of them.
  */
 static uint64_t twiddled_block(const struct transfer_surface *s,
                                uint32_t x,
@@ -1198,22 +1200,25 @@ static uint64_t twiddled_block(const struct transfer_surface *s,
       return index;
    }
 
-   uint64_t index = (x & 1) | ((y & 1) << 1) | ((x & 2) << 1) | ((y & 2) << 2) |
-                    ((z & 3) << 4);
+   const bool blocks = s->bw > 1U;
+   const uint64_t width = (uint64_t)s->twiddled_extent.width << (blocks ? 2 : 0);
+   const uint64_t height = (uint64_t)s->twiddled_extent.height << (blocks ? 2 : 0);
+   const uint64_t tx = (uint64_t)x << (blocks ? 2 : 0);
+   const uint64_t ty = (uint64_t)y << (blocks ? 2 : 0);
+   uint64_t index = (tx & 1) | ((ty & 1) << 1) | ((tx & 2) << 1) |
+                    ((ty & 2) << 2) | ((z & 3) << 4);
    unsigned shift = 6;
    for (uint64_t bit = 4;
-        bit < MAX3(s->twiddled_extent.width,
-                   s->twiddled_extent.height,
-                   s->twiddled_extent.depth);
+        bit < MAX3(width, height, s->twiddled_extent.depth);
         bit <<= 1) {
-      if (bit < s->twiddled_extent.width)
-         index |= (uint64_t)!!(x & bit) << shift++;
-      if (bit < s->twiddled_extent.height)
-         index |= (uint64_t)!!(y & bit) << shift++;
+      if (bit < width)
+         index |= (uint64_t)!!(tx & bit) << shift++;
+      if (bit < height)
+         index |= (uint64_t)!!(ty & bit) << shift++;
       if (bit < s->twiddled_extent.depth)
          index |= (uint64_t)!!(z & bit) << shift++;
    }
-   return index;
+   return index >> (blocks ? 4 : 0);
 }
 
 static uint8_t *surface_ptr(const struct transfer_surface *s,
@@ -5229,8 +5234,10 @@ bool pvr_volcanic_try_gpu_twiddle3d_b2i(
       return false;
    }
 
-   const uint64_t tw_w64 = MAX2(util_next_power_of_two(mip_blk_w), 4U);
-   const uint64_t tw_h64 = MAX2(util_next_power_of_two(mip_blk_h), 4U);
+   const bool compressed = bw > 1U;
+   const unsigned min_dim = compressed ? 1U : 4U;
+   const uint64_t tw_w64 = MAX2(util_next_power_of_two(mip_blk_w), min_dim);
+   const uint64_t tw_h64 = MAX2(util_next_power_of_two(mip_blk_h), min_dim);
    const uint64_t tw_d64 = MAX2(util_next_power_of_two(mip_blk_d), 4U);
    if (tw_w64 > 65536U || tw_h64 > 65536U || tw_d64 > 65536U ||
        tw_w64 * tw_h64 > layout.size / bytes / tw_d64 ||
@@ -5287,7 +5294,7 @@ bool pvr_volcanic_try_gpu_twiddle3d_b2i(
    bool vec_fast = false;
    uint32_t tile_w = 1U;
    uint32_t tile_h = 1U;
-   if ((dst_va & 15ULL) == 0ULL) {
+   if ((dst_va & 15ULL) == 0ULL && !compressed) {
       const uint64_t src_align = src_va | buf_row_pitch | buf_depth_pitch;
       if (bytes == 1U && ((ox | oy) & 3U) == 0U &&
           (src_align & 3ULL) == 0ULL && w >= 4U && h >= 4U) {
@@ -5348,7 +5355,7 @@ bool pvr_volcanic_try_gpu_twiddle3d_b2i(
       .tw_h = tw_h,
       .tw_d = tw_d,
       .elem_bytes = bytes,
-      .flags = vec_fast ? 1U : 0U,
+      .flags = (vec_fast ? 1U : 0U) | (compressed ? 2U : 0U),
    };
 
    pvr_volcanic_dispatch_internal_compute(

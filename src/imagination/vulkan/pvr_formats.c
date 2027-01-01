@@ -826,8 +826,11 @@ pvr_get_image_format_properties(struct pvr_physical_device *pdevice,
          goto err_unsupported_format;
       }
 
-      /* Block compressed with 3D layout not supported */
-      if (vk_format_is_block_compressed(info->format)) {
+      /* 2D blocks of ASTC need VK_EXT_texture_compression_astc_3d. */
+      if (vk_format_is_block_compressed(info->format) &&
+          (pdevice->dev_info.ident.arch != PVR_DEVICE_ARCH_VOLCANIC ||
+           vk_format_description(info->format)->layout ==
+              UTIL_FORMAT_LAYOUT_ASTC)) {
          result = vk_error(pdevice, VK_ERROR_FORMAT_NOT_SUPPORTED);
          goto err_unsupported_format;
       }

@@ -302,10 +302,6 @@ static void pvr_image_setup_plane_layout(struct pvr_image *image,
       image->memlayout == PVR_MEMLAYOUT_LINEAR &&
       vk_format_is_depth_or_stencil(image->vk.format);
 
-   const uint32_t extent_alignment =
-      image->vk.image_type == VK_IMAGE_TYPE_3D ? 4U : 1U;
-   const uint32_t width_alignment =
-      volcanic_linear_ds ? 8U : extent_alignment;
    const unsigned int cpp = vk_format_get_blocksize(plane_format);
 
    const bool volcanic =
@@ -313,6 +309,12 @@ static void pvr_image_setup_plane_layout(struct pvr_image *image,
    const bool volcanic_blocks =
       volcanic && image->memlayout != PVR_MEMLAYOUT_LINEAR &&
       vk_format_is_block_compressed(plane_format);
+   const uint32_t extent_alignment =
+      image->vk.image_type == VK_IMAGE_TYPE_3D ? 4U : 1U;
+   /* The smallest unit of 3D images are 4x4x4 texels, not blocks. */
+   const uint32_t height_alignment = volcanic_blocks ? 1U : extent_alignment;
+   const uint32_t width_alignment =
+      volcanic_linear_ds ? 8U : height_alignment;
    const uint32_t chain_levels =
       util_logbase2(MAX3(extent.width, extent.height, extent.depth)) + 1U;
 
@@ -327,7 +329,7 @@ static void pvr_image_setup_plane_layout(struct pvr_image *image,
          extent = pvr_volcanic_twiddled_level_blocks(image, plane_format, i);
 
       mip_level->pitch = cpp * align(extent.width, width_alignment);
-      mip_level->height_pitch = align(extent.height, extent_alignment);
+      mip_level->height_pitch = align(extent.height, height_alignment);
       mip_level->size = image->vk.samples * mip_level->pitch *
                         mip_level->height_pitch *
                         align(extent.depth, extent_alignment);
@@ -357,7 +359,7 @@ static void pvr_image_setup_plane_layout(struct pvr_image *image,
             extent = pvr_volcanic_twiddled_level_blocks(image, plane_format, level);
          level++;
 
-         const uint32_t height_pitch = align(extent.height, extent_alignment);
+         const uint32_t height_pitch = align(extent.height, height_alignment);
          const uint32_t pitch = cpp * align(extent.width, width_alignment);
 
          plane->layer_size += image->vk.samples * pitch * height_pitch *
