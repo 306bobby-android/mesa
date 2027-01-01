@@ -86,6 +86,8 @@ struct pvr_image {
    struct list_head bptc_alias_link;
 
    struct pvr_volcanic_fbcdc_image fbcdc;
+
+   struct pvr_volcanic_implicit_ms *implicit_ms;
 };
 
 /* Gets the first plane and asserts we only have one plane. For use in areas

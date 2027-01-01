@@ -1345,6 +1345,7 @@ VkResult PVR_PER_ARCH(create_device)(struct pvr_physical_device *pdevice,
    simple_mtx_init(&device->volcanic.tess_gen_mtx, mtx_plain);
    simple_mtx_init(&device->volcanic.usc_prog_cache_mtx, mtx_plain);
    simple_mtx_init(&device->volcanic.bgnd_load_cache_mtx, mtx_plain);
+   simple_mtx_init(&device->volcanic.implicit_ms_mtx, mtx_plain);
    simple_mtx_init(&device->volcanic.bgnd_mrt_cache_mtx, mtx_plain);
    simple_mtx_init(&device->volcanic.tess_est_mtx, mtx_plain);
    device->volcanic.rt_reaper_ok =
@@ -1489,6 +1490,7 @@ err_free_list_destroy:
    simple_mtx_destroy(&device->volcanic.internal_compute_mtx);
    simple_mtx_destroy(&device->volcanic.usc_prog_cache_mtx);
    simple_mtx_destroy(&device->volcanic.bgnd_load_cache_mtx);
+   simple_mtx_destroy(&device->volcanic.implicit_ms_mtx);
    simple_mtx_destroy(&device->volcanic.bgnd_mrt_cache_mtx);
    simple_mtx_destroy(&device->volcanic.tess_est_mtx);
    pvr_volcanic_drain_deferred_bos(device, unquiesced);
@@ -1619,6 +1621,7 @@ void PVR_PER_ARCH(destroy_device)(struct pvr_device *device,
    simple_mtx_destroy(&device->volcanic.internal_compute_mtx);
    simple_mtx_destroy(&device->volcanic.usc_prog_cache_mtx);
    simple_mtx_destroy(&device->volcanic.bgnd_load_cache_mtx);
+   simple_mtx_destroy(&device->volcanic.implicit_ms_mtx);
    simple_mtx_destroy(&device->volcanic.bgnd_mrt_cache_mtx);
    simple_mtx_destroy(&device->volcanic.tess_est_mtx);
    pvr_volcanic_shmem_pool_fini(device);

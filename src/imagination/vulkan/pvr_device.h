@@ -82,7 +82,7 @@ struct pvr_volcanic_xfer_pipeline {
    VkResolveModeFlagBits mode;
    VkFormat fmt;
    VkImageAspectFlags aspect;
-   VkSampleCountFlagBits samples;
+   VkSampleCountFlagBits samples, dst_samples;
    VkPipeline pipe;
 };
 
@@ -234,6 +234,7 @@ struct pvr_device {
       VkSampler blit_samplers[2];
       VkShaderModule blit_vs;
       VkShaderModule blit_fs;
+      simple_mtx_t implicit_ms_mtx;
       struct pvr_volcanic_xfer_pipeline *blit_pipes;
       uint32_t blit_pipe_count;
       uint32_t blit_pipe_cap;

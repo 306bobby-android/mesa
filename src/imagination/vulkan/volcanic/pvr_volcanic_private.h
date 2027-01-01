@@ -783,6 +783,8 @@ struct pvr_volcanic_subpass {
    bool merges_with_prev;
    VkSubpassMergeStatusEXT merge_status;
    bool dithering;
+   /* If set, single sampled attachments are rendered with this many samples. */
+   VkSampleCountFlagBits implicit_samples;
 };
 
 struct pvr_volcanic_render_pass {
@@ -1603,6 +1605,8 @@ struct pvr_volcanic_sub_cmd {
    uint32_t usc_pixel_output_ctrl;
    uint32_t color_clear_mask;
    uint32_t color_load_mask;
+   /* Single sampled sources of color loads, if not the attachment itself. */
+   const struct pvr_image_view *load_views[PVR_VOLCANIC_MAX_COLOR_ATTACHMENTS];
    uint32_t color_store_mask;
    bool depth_clear;
    bool stencil_clear;
@@ -2676,6 +2680,19 @@ void pvr_volcanic_resolve_image(struct pvr_volcanic_cmd_buffer *cmd,
                                  VkImage src, VkImage dst, VkFormat format,
                                  const VkImageResolve2 *region,
                                  VkResolveModeFlagBits mode);
+/* The sample count to render single sampled attachments with, or 0. */
+static inline VkSampleCountFlagBits
+pvr_volcanic_rendering_implicit_samples(const VkRenderingInfo *info)
+{
+   const VkMultisampledRenderToSingleSampledInfoEXT *mrtss =
+      vk_find_struct_const(info->pNext,
+                           MULTISAMPLED_RENDER_TO_SINGLE_SAMPLED_INFO_EXT);
+   return mrtss && mrtss->multisampledRenderToSingleSampledEnable &&
+                mrtss->rasterizationSamples > VK_SAMPLE_COUNT_1_BIT
+             ? mrtss->rasterizationSamples
+             : 0;
+}
+
 bool pvr_volcanic_try_gpu_blit_2d(struct pvr_volcanic_cmd_buffer *cmd_buffer,
                                   VkImage srcImage,
                                   VkImage dstImage,

@@ -378,4 +378,7 @@ bool PVR_PER_ARCH(format_is_pbe_downscalable)(
 
 #endif /* PVR_PER_ARCH */
 
+/* Whether the pixel backend can resolve the format while storing it. */
+bool pvr_volcanic_pbe_can_average(VkFormat format);
+
 #endif /* PVR_FORMATS_H */

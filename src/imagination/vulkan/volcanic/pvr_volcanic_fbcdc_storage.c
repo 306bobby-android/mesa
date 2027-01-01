@@ -1136,6 +1136,7 @@ struct pvr_image *pvr_volcanic_fbcdc_storage_begin_rendering(
    if (!(info->flags & (VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT |
                         VK_RENDERING_RESUMING_BIT |
                         VK_RENDERING_SUSPENDING_BIT)) &&
+       !pvr_volcanic_rendering_implicit_samples(info) &&
        info->viewMask == 0U && info->layerCount == 1U &&
        count == 1U && !has_ds) {
       const VkRenderingAttachmentInfo *att = &info->pColorAttachments[0];
@@ -1199,6 +1200,7 @@ struct pvr_image *pvr_volcanic_fbcdc_storage_begin_render_pass(
        sp->resolve_attachments[0] == VK_ATTACHMENT_UNUSED &&
        sp->depth_stencil_attachment == VK_ATTACHMENT_UNUSED &&
        sp->input_attachment_count == 0U &&
+       !sp->implicit_samples &&
        sp->view_mask == 0U &&
        fb && fb->layers == 1U) {
       const uint32_t index = sp->color_attachments[0];

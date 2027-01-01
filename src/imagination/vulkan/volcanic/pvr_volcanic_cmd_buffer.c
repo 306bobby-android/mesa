@@ -39,6 +39,7 @@
 #include "pvr_volcanic_diag_telemetry.h"
 #include "pvr_volcanic_draw_attr.h"
 #include "pvr_volcanic_fbcdc_storage.h"
+#include "pvr_volcanic_implicit_ms.h"
 #include "pvr_volcanic_private.h"
 #include "pvr_volcanic_shader_layout.h"
 #include "pvr_volcanic_tess_grid.h"
@@ -12023,6 +12024,7 @@ struct pvr_volcanic_bgnd_mrt_rt {
    bool load_raw;
    bool volume;
    bool layered;
+   bool single_sampled;
    uint32_t zslice;
    uint8_t clear_word_count;
    uint32_t clear_words[PVR_CLEAR_COLOR_ARRAY_SIZE];
@@ -12422,7 +12424,7 @@ pvr_volcanic_build_bgnd_mrt_usc(const struct pvr_volcanic_bgnd_mrt_rt *rts,
             .chan = rt->load_raw ? rt->load_outputs - 1U : 3U,
             .sb_mode = 3U,
             .fcnorm = !rt->load_raw,
-            .sno = load_samples > 1U,
+            .sno = load_samples > 1U && !rt->single_sampled,
             .array = rt->layered,
             .img_base = pco_vreg(PCO_VOLCANIC_BANK_SH, 0U),
             .smp_base = pco_vreg(PCO_VOLCANIC_BANK_SH, 0U),
@@ -12692,6 +12694,7 @@ pvr_volcanic_get_cached_bgnd_mrt(struct pvr_volcanic_cmd_buffer *cmd_buffer,
             (rt->load_raw ? 2U : 0U) |
             (rt->volume ? 4U : 0U) |
             (rt->layered ? 8U : 0U) |
+            (rt->single_sampled ? 16U : 0U) |
             ((uint32_t)rt->tile_buffer_idx << 8) |
             ((uint32_t)rt->tile_offset_dw << 16) |
             ((uint32_t)rt->pout_offset << 24);
@@ -13057,16 +13060,23 @@ pvr_volcanic_emit_bgnd_load_object(struct pvr_volcanic_cmd_buffer *cmd_buffer,
    uint32_t local_usc_dwords = 0U;
    uint32_t *usc_dwords_out = is_pr_bgnd ? &local_usc_dwords : &sub_cmd->bgnd_usc_dwords;
 
+   /* Partial renders restore the samples they stored. */
+   const struct pvr_image_view *load_views[PVR_VOLCANIC_MAX_COLOR_ATTACHMENTS];
+   for (uint32_t i = 0U; i < ARRAY_SIZE(load_views); i++) {
+      load_views[i] = !is_pr_bgnd && sub_cmd->load_views[i]
+                         ? sub_cmd->load_views[i] : cmd_buffer->color_views[i];
+   }
+
    /* The single-RT0 fast path only emits a 2D fetch. */
    if (active_clear_mask == 0U && active_load_mask == 1U &&
-       sub_cmd->layers == 1U && cmd_buffer->color_views[0] &&
-       pvr_image_view_get_image(cmd_buffer->color_views[0])->memlayout !=
+       sub_cmd->layers == 1U && load_views[0] &&
+       pvr_image_view_get_image(load_views[0])->memlayout !=
           PVR_MEMLAYOUT_3DTWIDDLED) {
       if (!device->heaps.texture_state_heap) {
          cmd_buffer->status = vk_error(device, VK_ERROR_OUT_OF_DEVICE_MEMORY);
          return;
       }
-      const struct pvr_image_view *color0 = cmd_buffer->color_views[0];
+      const struct pvr_image_view *color0 = load_views[0];
       const struct pvr_image *color0_img = pvr_image_view_get_image(color0);
       uint64_t bgnd_key_words[4];
       memcpy(bgnd_key_words, color0->image_state[0].words, 16U);
@@ -13164,7 +13174,7 @@ pvr_volcanic_emit_bgnd_load_object(struct pvr_volcanic_cmd_buffer *cmd_buffer,
                                                      accum_fmt,
                                                      accum_bytes,
                                                      raw,
-                                                     sub_cmd->samples,
+                                                     color0_img->vk.samples,
                                                      usc_words_out,
                                                      usc_dwords_out,
                                                      bgnd_blob)) {
@@ -13214,10 +13224,11 @@ pvr_volcanic_emit_bgnd_load_object(struct pvr_volcanic_cmd_buffer *cmd_buffer,
       const uint64_t sampler_words[2] = { 0x0112401fffffefffULL, 0ULL };
       memcpy(tex_block, sampler_words, 16U);
       unsigned load_count = 0U;
+      bool sample_rate_load = false;
       uint32_t tb_used_mask = 0U;
 
       for (uint32_t i = 0U; i < PVR_VOLCANIC_MAX_COLOR_ATTACHMENTS; i++) {
-         const struct pvr_image_view *iview = cmd_buffer->color_views[i];
+         const struct pvr_image_view *iview = load_views[i];
          const struct pvr_volcanic_mrt_rt *rt_loc = &mrt->rts[i];
          if (!iview)
             continue;
@@ -13254,6 +13265,9 @@ pvr_volcanic_emit_bgnd_load_object(struct pvr_volcanic_cmd_buffer *cmd_buffer,
             rt->load_pck_idx_addr = (uint8_t)pck_idx_addr;
             rt->load_channels = (uint8_t)channels;
             rt->load_raw = raw;
+            rt->single_sampled =
+               pvr_image_view_get_image(iview)->vk.samples == VK_SAMPLE_COUNT_1_BIT;
+            sample_rate_load |= !rt->single_sampled;
             rt->volume = pvr_image_view_get_image(iview)->memlayout ==
                          PVR_MEMLAYOUT_3DTWIDDLED;
             rt->layered = sub_cmd->layers > 1U &&
@@ -13323,7 +13337,7 @@ pvr_volcanic_emit_bgnd_load_object(struct pvr_volcanic_cmd_buffer *cmd_buffer,
                                                  /* A tile store only writes the
                                                   * sample it runs for.
                                                   */
-                                                 load_count > 0U || tb_count > 0U
+                                                 sample_rate_load || tb_count > 0U
                                                     ? sub_cmd->samples : 1U,
                                                  usc_words_out,
                                                  ARRAY_SIZE(local_usc_words),
@@ -13481,9 +13495,19 @@ setup_color_store(struct pvr_volcanic_cmd_buffer *cmd_buffer,
    };
 }
 
-/* Whether the pixel backend can resolve color attachment i. It averages half
- * floats and 8-bit channels only, and can't pick a sample of integers.
+/* It averages half floats and 8-bit channels only, and can't pick a sample of
+ * integers.
  */
+bool pvr_volcanic_pbe_can_average(VkFormat format)
+{
+   const struct pvr_volcanic_pbe_format_props props =
+      pvr_volcanic_get_pbe_format_props(format);
+   return props.source_format == VOLCANIC_PBESTATE_SOURCE_FORMAT_F16_PER_CHANNEL ||
+          (props.norm &&
+           util_format_description(vk_format_to_pipe_format(format))->channel[0].size < 16);
+}
+
+/* Whether the pixel backend can resolve color attachment i. */
 static bool can_resolve_on_store(const struct pvr_volcanic_cmd_buffer *cmd,
                                  const struct pvr_volcanic_sub_cmd *sub,
                                  unsigned i)
@@ -13497,16 +13521,10 @@ static bool can_resolve_on_store(const struct pvr_volcanic_cmd_buffer *cmd,
       return false;
 
    const struct pvr_image *img = pvr_image_view_get_image(dst);
-   const struct pvr_volcanic_pbe_format_props props =
-      pvr_volcanic_get_pbe_format_props(dst->vk.format);
-   const bool averages =
-      props.source_format == VOLCANIC_PBESTATE_SOURCE_FORMAT_F16_PER_CHANNEL ||
-      (props.norm &&
-       util_format_description(vk_format_to_pipe_format(dst->vk.format))->channel[0].size < 16);
    /* A tile has 2048 samples. Packed blocks that span several tiles end up
     * corrupt and can hang the GPU.
     */
-   return averages &&
+   return pvr_volcanic_pbe_can_average(dst->vk.format) &&
           img->fbcdc.store_w * img->fbcdc.store_h * sub->samples <= 2048U &&
           !img->fbcdc.storage_id &&
           !pvr_volcanic_fbcdc_needs_clear_draw(&img->fbcdc, dst->vk.extent,
@@ -13743,7 +13761,10 @@ static void pvr_volcanic_setup_render_pass_pbe_isp(
     */
    const uint32_t pr_load_mask = sub_cmd->color_store_mask & active_view_mask;
    if (pr_load_mask != 0U) {
-      if (sub_cmd->pds_bgnd[0] != 0ULL && active_clear_mask == 0U &&
+      bool same_views = true;
+      u_foreach_bit (i, pr_load_mask)
+         same_views &= !sub_cmd->load_views[i];
+      if (same_views && sub_cmd->pds_bgnd[0] != 0ULL && active_clear_mask == 0U &&
           active_load_mask == pr_load_mask && mrt.num_tile_buffers == 0U) {
          memcpy(sub_cmd->pds_pr_bgnd, sub_cmd->pds_bgnd,
                 sizeof(sub_cmd->pds_pr_bgnd));
@@ -18571,6 +18592,82 @@ pvr_volcanic_finalize_sub_cmd_zls(const struct pvr_device *device,
 static void activate_clear_layers(struct pvr_volcanic_cmd_buffer *cmd,
                                   struct pvr_volcanic_sub_cmd *sub);
 
+static bool is_implicit_ms(const struct pvr_volcanic_cmd_buffer *cmd,
+                           const struct pvr_volcanic_subpass *sp,
+                           unsigned index)
+{
+   return sp->implicit_samples && cmd->attachments[index].view &&
+          cmd->render_pass->attachments[index].samples == VK_SAMPLE_COUNT_1_BIT;
+}
+
+static const struct pvr_image_view *
+get_implicit_ms_view(struct pvr_volcanic_cmd_buffer *cmd,
+                     const struct pvr_image_view *view,
+                     VkSampleCountFlagBits samples)
+{
+   const struct pvr_image_view *ms =
+      pvr_volcanic_implicit_ms_view(cmd->device, view, samples);
+   if (!ms)
+      cmd->status = vk_error(cmd->device, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+   return ms;
+}
+
+/* ZLS can't load fewer samples than it renders, so copy them to all samples. */
+static void load_implicit_ds(struct pvr_volcanic_cmd_buffer *cmd,
+                             const struct pvr_image_view *src,
+                             const struct pvr_image_view *dst,
+                             VkImageAspectFlags aspects,
+                             VkRect2D area,
+                             uint32_t layers)
+{
+   u_foreach_bit (a, aspects) {
+      const VkImageAspectFlags aspect = BITFIELD_BIT(a);
+      const VkImageResolve2 region = {
+         .sType = VK_STRUCTURE_TYPE_IMAGE_RESOLVE_2,
+         .srcSubresource = { aspect, src->vk.base_mip_level,
+                             src->vk.base_array_layer, layers },
+         .dstSubresource = { aspect, 0U, 0U, layers },
+         .srcOffset = { area.offset.x, area.offset.y, 0 },
+         .dstOffset = { area.offset.x, area.offset.y, 0 },
+         .extent = { area.extent.width, area.extent.height, 1U },
+      };
+      pvr_volcanic_resolve_image(cmd, vk_image_to_handle(src->vk.image),
+                                 vk_image_to_handle(dst->vk.image),
+                                 src->vk.format, &region, VK_RESOLVE_MODE_NONE);
+   }
+}
+
+static void load_implicit_subpass_ds(struct pvr_volcanic_cmd_buffer *cmd)
+{
+   const struct pvr_volcanic_render_pass *pass = cmd->render_pass;
+   const struct pvr_volcanic_subpass *sp = &pass->subpasses[cmd->subpass_idx];
+   const unsigned index = sp->depth_stencil_attachment;
+   if (index == VK_ATTACHMENT_UNUSED || !is_implicit_ms(cmd, sp, index))
+      return;
+
+   const struct pvr_volcanic_render_pass_attachment *att = &pass->attachments[index];
+   const struct pvr_image_view *view = cmd->attachments[index].view;
+   const bool used = cmd->attachments[index].used_views != 0U;
+   VkImageAspectFlags aspects = 0U;
+   if (used || att->load_op == VK_ATTACHMENT_LOAD_OP_LOAD)
+      aspects |= VK_IMAGE_ASPECT_DEPTH_BIT;
+   if (used || att->stencil_load_op == VK_ATTACHMENT_LOAD_OP_LOAD)
+      aspects |= VK_IMAGE_ASPECT_STENCIL_BIT;
+   aspects &= vk_format_aspects(view->vk.format);
+   if (!aspects)
+      return;
+
+   const struct pvr_image_view *ms =
+      get_implicit_ms_view(cmd, view, sp->implicit_samples);
+   if (!ms)
+      return;
+   cmd->in_render_pass = false;
+   load_implicit_ds(cmd, view, ms, aspects, cmd->render_area,
+                    sp->view_mask ? util_last_bit(sp->view_mask)
+                                  : MAX2(cmd->draw.framebuffer->layers, 1U));
+   cmd->in_render_pass = true;
+}
+
 static void begin_subpass_view(struct pvr_volcanic_cmd_buffer *cmd,
                                struct pvr_volcanic_sub_cmd *sub,
                                bool skip_color0_load)
@@ -18586,7 +18683,7 @@ static void begin_subpass_view(struct pvr_volcanic_cmd_buffer *cmd,
     * take the sample count from the active color or depth/stencil outputs,
     * never from input attachments or another subpass.
     */
-   sub->samples = fb->samples;
+   sub->samples = sp->implicit_samples ? sp->implicit_samples : fb->samples;
    sub->layers = MAX2(fb->layers, 1U);
    if (pass->geom_wait_frag)
       pvr_volcanic_sub_cmd_force_geom_wait_frag(sub);
@@ -18611,7 +18708,12 @@ static void begin_subpass_view(struct pvr_volcanic_cmd_buffer *cmd,
       }
       struct pvr_volcanic_attachment_state *state = &cmd->attachments[index];
       const struct pvr_volcanic_render_pass_attachment *att = &pass->attachments[index];
-      sub->samples = att->samples;
+      const bool implicit = is_implicit_ms(cmd, sp, index);
+      const struct pvr_image_view *color_view =
+         implicit ? get_implicit_ms_view(cmd, state->view, sp->implicit_samples)
+                  : state->view;
+      sub->samples = implicit ? sp->implicit_samples : att->samples;
+      sub->load_views[i] = implicit ? state->view : NULL;
       color_formats[i] = state->view ? state->view->vk.format : att->format;
       if ((state->used_views & view) || att->load_op == VK_ATTACHMENT_LOAD_OP_LOAD) {
          if (!(i == 0 && skip_color0_load))
@@ -18635,9 +18737,15 @@ static void begin_subpass_view(struct pvr_volcanic_cmd_buffer *cmd,
           att->last_subpass >= next_unmerged ||
           resolve != VK_ATTACHMENT_UNUSED) {
          sub->color_store_mask |= BITFIELD_BIT(i);
-         pvr_volcanic_sub_cmd_mark_external_write(sub, state->view);
+         pvr_volcanic_sub_cmd_mark_external_write(sub, color_view);
+         if (implicit) {
+            sub->has_resolve_attachment = true;
+            cmd->resolve_mask |= BITFIELD_BIT(i);
+            cmd->resolve_only_mask |= BITFIELD_BIT(i);
+            cmd->resolve_views[i] = state->view;
+         }
       }
-      color_views[i] = state->view;
+      color_views[i] = color_view;
    }
    struct pvr_volcanic_mrt_layout mrt;
    pvr_volcanic_alloc_mrt_layout(&cmd->device->pdevice->dev_info,
@@ -18650,8 +18758,11 @@ static void begin_subpass_view(struct pvr_volcanic_cmd_buffer *cmd,
    if (sp->depth_stencil_attachment != VK_ATTACHMENT_UNUSED) {
       unsigned index = sp->depth_stencil_attachment;
       const struct pvr_volcanic_render_pass_attachment *ds = &pass->attachments[index];
-      sub->samples = ds->samples;
+      const bool implicit = is_implicit_ms(cmd, sp, index);
+      sub->samples = implicit ? sp->implicit_samples : ds->samples;
       ds_view = cmd->attachments[index].view;
+      if (implicit)
+         ds_view = get_implicit_ms_view(cmd, ds_view, sp->implicit_samples);
       const VkFormat ds_fmt = ds_view ? ds_view->vk.format : ds->format;
       sub->ds_format = ds_fmt;
       sub->has_depth_buffer = vk_format_has_depth(ds_fmt);
@@ -18677,13 +18788,24 @@ static void begin_subpass_view(struct pvr_volcanic_cmd_buffer *cmd,
       /* The resolve draws read the multisample ZLS stores, even when
        * the application discards the source at the end of the pass.
        */
-      const bool resolve_depth = sp->ds_resolve_aspects & VK_IMAGE_ASPECT_DEPTH_BIT;
-      const bool resolve_stencil = sp->ds_resolve_aspects & VK_IMAGE_ASPECT_STENCIL_BIT;
-      if (sp->ds_resolve_aspects) {
-         struct pvr_volcanic_attachment_state *dst =
-            &cmd->attachments[sp->ds_resolve_attachment];
+      VkImageAspectFlags resolve_aspects = sp->ds_resolve_aspects;
+      if (implicit) {
+         resolve_aspects = 0U;
+         if (sub->has_depth_buffer && sp->depth_mode != VK_RESOLVE_MODE_NONE &&
+             (ds->store_op == VK_ATTACHMENT_STORE_OP_STORE || has_later_ds_subpass))
+            resolve_aspects |= VK_IMAGE_ASPECT_DEPTH_BIT;
+         if (sub->has_stencil_buffer && sp->stencil_mode != VK_RESOLVE_MODE_NONE &&
+             (ds->stencil_store_op == VK_ATTACHMENT_STORE_OP_STORE ||
+              has_later_ds_subpass))
+            resolve_aspects |= VK_IMAGE_ASPECT_STENCIL_BIT;
+      }
+      const bool resolve_depth = resolve_aspects & VK_IMAGE_ASPECT_DEPTH_BIT;
+      const bool resolve_stencil = resolve_aspects & VK_IMAGE_ASPECT_STENCIL_BIT;
+      if (resolve_aspects) {
+         const unsigned dst_index = implicit ? index : sp->ds_resolve_attachment;
+         struct pvr_volcanic_attachment_state *dst = &cmd->attachments[dst_index];
          const struct pvr_volcanic_render_pass_attachment *dst_att =
-            &pass->attachments[sp->ds_resolve_attachment];
+            &pass->attachments[dst_index];
          if (!(dst->used_views & view)) {
             if (dst_att->load_op == VK_ATTACHMENT_LOAD_OP_CLEAR)
                cmd->resolve_clear_aspects |= VK_IMAGE_ASPECT_DEPTH_BIT;
@@ -18754,7 +18876,6 @@ static void begin_subpass(struct pvr_volcanic_cmd_buffer *cmd,
     */
    if (cmd->render_pass->geom_chain_dep && cmd->geom_hazard_check_pending)
       cmd->geom_wait_frag_pending = true;
-   cmd->dithering = cmd->render_pass->subpasses[cmd->subpass_idx].dithering;
    for (uint32_t i = 0U; i < cmd->render_pass->attachment_count; i++) {
       const struct pvr_image_view *view = cmd->attachments[i].view;
       pvr_volcanic_fbcdc_storage_access(
@@ -18762,6 +18883,8 @@ static void begin_subpass(struct pvr_volcanic_cmd_buffer *cmd,
          view ? container_of(view->vk.image, struct pvr_image, vk) : NULL,
          true);
    }
+   load_implicit_subpass_ds(cmd);
+   cmd->dithering = cmd->render_pass->subpasses[cmd->subpass_idx].dithering;
    for (struct pvr_volcanic_sub_cmd *sub = start_render_views(cmd); sub;
         sub = sub->next_view)
       begin_subpass_view(cmd, sub, skip_color0_load);
@@ -19910,6 +20033,88 @@ continue_deferred_render(struct pvr_volcanic_cmd_buffer *cmd,
    }
 }
 
+struct implicit_ms_rendering {
+   VkRenderingInfo info;
+   VkRenderingAttachmentInfo color[PVR_VOLCANIC_MAX_COLOR_ATTACHMENTS];
+   VkRenderingAttachmentInfo depth, stencil;
+   const struct pvr_image_view *color_src[PVR_VOLCANIC_MAX_COLOR_ATTACHMENTS];
+};
+
+/* Render to the implicit image and resolve it to the attachment. */
+static const struct pvr_image_view *
+replace_single_sampled(struct pvr_volcanic_cmd_buffer *cmd,
+                       VkRenderingAttachmentInfo *att,
+                       VkSampleCountFlagBits samples,
+                       VkResolveModeFlagBits default_mode)
+{
+   const struct pvr_image_view *view = pvr_image_view_from_handle(att->imageView);
+   if (!view || view->vk.image->samples != VK_SAMPLE_COUNT_1_BIT)
+      return NULL;
+   const struct pvr_image_view *ms = get_implicit_ms_view(cmd, view, samples);
+   if (!ms)
+      return NULL;
+
+   if (att->storeOp == VK_ATTACHMENT_STORE_OP_STORE) {
+      if (att->resolveMode == VK_RESOLVE_MODE_NONE)
+         att->resolveMode = default_mode;
+      att->resolveImageView = att->imageView;
+      att->resolveImageLayout = att->imageLayout;
+   } else {
+      att->resolveMode = VK_RESOLVE_MODE_NONE;
+      att->resolveImageView = VK_NULL_HANDLE;
+   }
+   att->imageView = vk_image_view_to_handle((struct vk_image_view *)&ms->vk);
+   att->storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+   return view;
+}
+
+static void setup_implicit_ms_rendering(struct pvr_volcanic_cmd_buffer *cmd,
+                                        const VkRenderingInfo *info,
+                                        VkSampleCountFlagBits samples,
+                                        struct implicit_ms_rendering *out)
+{
+   const bool resume = info->flags & VK_RENDERING_RESUMING_BIT;
+   const uint32_t layers = info->viewMask ? util_last_bit(info->viewMask)
+                                          : MAX2(info->layerCount, 1U);
+   *out = (struct implicit_ms_rendering){ .info = *info };
+   out->info.colorAttachmentCount =
+      MIN2(info->colorAttachmentCount, PVR_VOLCANIC_MAX_COLOR_ATTACHMENTS);
+
+   for (uint32_t i = 0U; i < out->info.colorAttachmentCount; i++) {
+      out->color[i] = info->pColorAttachments[i];
+      const struct pvr_image_view *src =
+         replace_single_sampled(cmd, &out->color[i], samples,
+                                VK_RESOLVE_MODE_AVERAGE_BIT);
+      /* A resumed render continues with the samples. */
+      if (!resume)
+         out->color_src[i] = src;
+   }
+   if (out->info.colorAttachmentCount)
+      out->info.pColorAttachments = out->color;
+
+   const VkRenderingAttachmentInfo *const ds_in[] = {
+      info->pDepthAttachment, info->pStencilAttachment
+   };
+   VkRenderingAttachmentInfo *const ds_out[] = { &out->depth, &out->stencil };
+   const VkRenderingAttachmentInfo **const ds_ptr[] = {
+      &out->info.pDepthAttachment, &out->info.pStencilAttachment
+   };
+   for (unsigned i = 0U; i < ARRAY_SIZE(ds_in); i++) {
+      if (!ds_in[i])
+         continue;
+      *ds_out[i] = *ds_in[i];
+      *ds_ptr[i] = ds_out[i];
+      const struct pvr_image_view *src =
+         replace_single_sampled(cmd, ds_out[i], samples,
+                                VK_RESOLVE_MODE_SAMPLE_ZERO_BIT);
+      if (src && !resume && ds_in[i]->loadOp == VK_ATTACHMENT_LOAD_OP_LOAD) {
+         load_implicit_ds(cmd, src, pvr_image_view_from_handle(ds_out[i]->imageView),
+                          i ? VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_DEPTH_BIT,
+                          info->renderArea, layers);
+      }
+   }
+}
+
 void PVR_PER_ARCH(CmdBeginRendering)(VkCommandBuffer commandBuffer,
                                      const VkRenderingInfo *pRenderingInfo)
 {
@@ -19934,6 +20139,19 @@ void PVR_PER_ARCH(CmdBeginRendering)(VkCommandBuffer commandBuffer,
       }
       pvr_volcanic_flush_deferred_render(cmd_buffer);
    }
+
+   const VkRenderingInfo *const api_info = pRenderingInfo;
+   const VkSampleCountFlagBits implicit_samples =
+      pvr_volcanic_rendering_implicit_samples(pRenderingInfo);
+   struct implicit_ms_rendering implicit_ms;
+   if (implicit_samples) {
+      setup_implicit_ms_rendering(cmd_buffer, pRenderingInfo, implicit_samples,
+                                  &implicit_ms);
+      if (cmd_buffer->status != VK_SUCCESS)
+         return;
+      pRenderingInfo = &implicit_ms.info;
+   }
+
    cmd_buffer->dyn_defer.eligible =
       describe_dyn_render(cmd_buffer, pRenderingInfo, &cmd_buffer->dyn_defer.desc);
    cmd_buffer->dyn_defer.is_legacy_rp = false;
@@ -19946,7 +20164,7 @@ void PVR_PER_ARCH(CmdBeginRendering)(VkCommandBuffer commandBuffer,
    const bool suspend = pRenderingInfo->flags & VK_RENDERING_SUSPENDING_BIT;
 
    struct pvr_image *fused_img =
-      pvr_volcanic_fbcdc_storage_begin_rendering(cmd_buffer, pRenderingInfo);
+      pvr_volcanic_fbcdc_storage_begin_rendering(cmd_buffer, api_info);
 
    cmd_buffer->in_render_pass = true;
    cmd_buffer->in_dynamic_rendering = true;
@@ -19994,6 +20212,11 @@ void PVR_PER_ARCH(CmdBeginRendering)(VkCommandBuffer commandBuffer,
          const struct pvr_image_view *iv = pvr_volcanic_fbcdc_storage_attachment(
             cmd_buffer, pvr_image_view_from_handle(att->imageView));
          color_views[i] = iv;
+         sub_cmd->load_views[i] =
+            implicit_samples && implicit_ms.color_src[i]
+               ? pvr_volcanic_fbcdc_storage_attachment(cmd_buffer,
+                                                       implicit_ms.color_src[i])
+               : NULL;
          if (!first_color_iview)
             first_color_iview = iv;
          color_formats[i] = iv->vk.format;

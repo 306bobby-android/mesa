@@ -796,6 +796,14 @@ VkResult PVR_PER_ARCH(CreateRenderPass2)(
          sp->dithering =
             sp_desc->flags & VK_SUBPASS_DESCRIPTION_ENABLE_LEGACY_DITHERING_BIT_EXT;
          sp->color_attachment_count = ccount;
+         const VkMultisampledRenderToSingleSampledInfoEXT *mrtss =
+            vk_find_struct_const(sp_desc->pNext,
+                                 MULTISAMPLED_RENDER_TO_SINGLE_SAMPLED_INFO_EXT);
+         if (mrtss && mrtss->multisampledRenderToSingleSampledEnable &&
+             mrtss->rasterizationSamples > VK_SAMPLE_COUNT_1_BIT) {
+            sp->implicit_samples = mrtss->rasterizationSamples;
+            pass->max_samples = MAX2(pass->max_samples, sp->implicit_samples);
+         }
          for (uint32_t c = 0; c < ccount; c++) {
             sp->color_attachments[c] =
                sp_desc->pColorAttachments
@@ -824,14 +832,16 @@ VkResult PVR_PER_ARCH(CreateRenderPass2)(
 
          const VkSubpassDescriptionDepthStencilResolve *resolve =
             vk_find_struct_const(sp_desc->pNext, SUBPASS_DESCRIPTION_DEPTH_STENCIL_RESOLVE);
+         if (resolve) {
+            sp->depth_mode = resolve->depthResolveMode;
+            sp->stencil_mode = resolve->stencilResolveMode;
+         }
          if (resolve && resolve->pDepthStencilResolveAttachment &&
              resolve->pDepthStencilResolveAttachment->attachment != VK_ATTACHMENT_UNUSED &&
              sp->depth_stencil_attachment != VK_ATTACHMENT_UNUSED) {
             const VkFormat format = pass->attachments[sp->depth_stencil_attachment].format;
             sp->ds_resolve_attachment = resolve->pDepthStencilResolveAttachment->attachment;
             const VkFormat dst_format = pass->attachments[sp->ds_resolve_attachment].format;
-            sp->depth_mode = resolve->depthResolveMode;
-            sp->stencil_mode = resolve->stencilResolveMode;
             if (vk_format_has_depth(format) && vk_format_has_depth(dst_format) &&
                 sp->depth_mode != VK_RESOLVE_MODE_NONE)
                sp->ds_resolve_aspects |= VK_IMAGE_ASPECT_DEPTH_BIT;
@@ -876,7 +886,8 @@ VkResult PVR_PER_ARCH(CreateRenderPass2)(
          /* A resolve must see precisely the samples at this subpass boundary. */
          if (pass_disallows_merging || (control && control->disallowMerging))
             status = VK_SUBPASS_MERGE_STATUS_DISALLOWED_EXT;
-         else if (sp->ds_resolve_aspects || prev->ds_resolve_aspects)
+         else if (sp->ds_resolve_aspects || prev->ds_resolve_aspects ||
+                  sp->implicit_samples || prev->implicit_samples)
             status = VK_SUBPASS_MERGE_STATUS_NOT_MERGED_RESOLVE_ATTACHMENT_REUSE_EXT;
          else if (sp->view_mask != prev->view_mask)
             status = VK_SUBPASS_MERGE_STATUS_NOT_MERGED_VIEWS_MISMATCH_EXT;

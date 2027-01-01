@@ -2835,12 +2835,15 @@ static nir_shader *build_resolve_fs(VkFormat format, unsigned samples,
    uv->data.interpolation = INTERP_MODE_SMOOTH;
    nir_variable *tex = nir_variable_create(
       b.shader, nir_var_uniform,
-      glsl_sampler_type(GLSL_SAMPLER_DIM_MS, false, false, base), "image");
+      glsl_sampler_type(samples > 1 ? GLSL_SAMPLER_DIM_MS : GLSL_SAMPLER_DIM_2D,
+                        false, false, base), "image");
    tex->data.binding = 0;
    tex->data.descriptor_set = 0;
    nir_deref_instr *t = nir_build_deref_var(&b, tex);
    nir_def *coord = nir_f2i32(&b, nir_load_var(&b, uv));
-   nir_def *color = nir_txf_ms(&b, coord, nir_imm_int(&b, 0), .texture_deref = t);
+   nir_def *color =
+      samples > 1 ? nir_txf_ms(&b, coord, nir_imm_int(&b, 0), .texture_deref = t)
+                  : nir_txf(&b, coord, .texture_deref = t);
    if (mode == VK_RESOLVE_MODE_MIN_BIT || mode == VK_RESOLVE_MODE_MAX_BIT) {
       const bool minimum = mode == VK_RESOLVE_MODE_MIN_BIT;
       for (unsigned i = 1; i < samples; i++) {
@@ -2887,11 +2890,13 @@ static VkPipeline pvr_volcanic_get_cached_gfx_xfer_pipeline_locked(
    uint32_t *cache_count,
    uint32_t cache_cap,
    VkSampleCountFlagBits samples,
+   VkSampleCountFlagBits dst_samples,
    VkImageAspectFlags aspect,
    VkResolveModeFlagBits mode)
 {
    for (uint32_t i = 0U; i < *cache_count; i++) {
       if (cache[i].fmt == dst_fmt && cache[i].samples == samples &&
+          cache[i].dst_samples == dst_samples &&
           cache[i].aspect == aspect && cache[i].mode == mode)
          return cache[i].pipe;
    }
@@ -2901,7 +2906,8 @@ static VkPipeline pvr_volcanic_get_cached_gfx_xfer_pipeline_locked(
    const bool depth = aspect == VK_IMAGE_ASPECT_DEPTH_BIT;
    const bool stencil = aspect == VK_IMAGE_ASPECT_STENCIL_BIT;
    const bool color = aspect == VK_IMAGE_ASPECT_COLOR_BIT;
-   nir_shader *resolve = samples > 1 ? build_resolve_fs(dst_fmt, samples, aspect, mode) : NULL;
+   nir_shader *resolve = samples > 1 || dst_samples > 1
+                            ? build_resolve_fs(dst_fmt, samples, aspect, mode) : NULL;
    const VkPipelineShaderStageCreateInfo stages[2] = {
       {
          .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
@@ -2948,7 +2954,7 @@ static VkPipeline pvr_volcanic_get_cached_gfx_xfer_pipeline_locked(
    };
    const VkPipelineMultisampleStateCreateInfo ms = {
       .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
-      .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT,
+      .rasterizationSamples = dst_samples,
    };
    const VkStencilOpState face = {
       .compareOp = VK_COMPARE_OP_ALWAYS,
@@ -3003,6 +3009,7 @@ static VkPipeline pvr_volcanic_get_cached_gfx_xfer_pipeline_locked(
       uint32_t idx = (*cache_count)++;
       cache[idx].fmt = dst_fmt;
       cache[idx].samples = samples;
+      cache[idx].dst_samples = dst_samples;
       cache[idx].aspect = aspect;
       cache[idx].mode = mode;
       cache[idx].pipe = pipe;
@@ -3039,6 +3046,7 @@ static nir_shader *build_d32_blit_fs(void)
 static VkPipeline pvr_volcanic_get_gpu_blit_pipeline(struct pvr_device *device,
                                                      VkFormat dst_fmt,
                                                      VkSampleCountFlagBits samples,
+                                                     VkSampleCountFlagBits dst_samples,
                                                      VkImageAspectFlags aspect,
                                                      VkResolveModeFlagBits mode)
 {
@@ -3048,7 +3056,7 @@ static VkPipeline pvr_volcanic_get_gpu_blit_pipeline(struct pvr_device *device,
       nir_shader *d32_nir = NULL;
       struct vk_shader_module d32_mod;
       VkShaderModule fs_mod = device->volcanic.blit_fs;
-      if (samples == VK_SAMPLE_COUNT_1_BIT &&
+      if (samples == VK_SAMPLE_COUNT_1_BIT && dst_samples == VK_SAMPLE_COUNT_1_BIT &&
           aspect == VK_IMAGE_ASPECT_DEPTH_BIT) {
          d32_nir = build_d32_blit_fs();
          d32_mod = vk_shader_module_from_nir(d32_nir);
@@ -3069,7 +3077,7 @@ static VkPipeline pvr_volcanic_get_gpu_blit_pipeline(struct pvr_device *device,
       pipe = pvr_volcanic_get_cached_gfx_xfer_pipeline_locked(
          device, dst_fmt, fs_mod, device->volcanic.blit_pl,
          device->volcanic.blit_pipes, &device->volcanic.blit_pipe_count,
-         device->volcanic.blit_pipe_cap, samples, aspect, mode);
+         device->volcanic.blit_pipe_cap, samples, dst_samples, aspect, mode);
       ralloc_free(d32_nir);
    }
    simple_mtx_unlock(&device->volcanic.gpu_xfer_mtx);
@@ -3263,8 +3271,10 @@ bool pvr_volcanic_try_gpu_blit_2d(struct pvr_volcanic_cmd_buffer *cmd_buffer,
        dst->dev_addr.addr == PVR_DEV_ADDR_INVALID.addr ||
        src->vk.image_type != VK_IMAGE_TYPE_2D ||
        (dst->vk.image_type != VK_IMAGE_TYPE_2D && !volume) ||
-       (src->vk.samples > VK_SAMPLE_COUNT_1_BIT) != resolve ||
-       dst->vk.samples != VK_SAMPLE_COUNT_1_BIT ||
+       (src->vk.samples > VK_SAMPLE_COUNT_1_BIT ||
+        dst->vk.samples > VK_SAMPLE_COUNT_1_BIT) != resolve ||
+       (src->vk.samples > VK_SAMPLE_COUNT_1_BIT &&
+        dst->vk.samples > VK_SAMPLE_COUNT_1_BIT) ||
        r->dstSubresource.aspectMask != aspect ||
        (ds ? (!resolve && !depth_blit) : aspect != VK_IMAGE_ASPECT_COLOR_BIT) ||
        !(src->vk.aspects & dst->vk.aspects & aspect) ||
@@ -3329,7 +3339,8 @@ bool pvr_volcanic_try_gpu_blit_2d(struct pvr_volcanic_cmd_buffer *cmd_buffer,
    const VkFormat src_fmt = resolve ? resolve_format : src->vk.format;
    const VkFormat dst_fmt = resolve && !ds ? resolve_format : dst->vk.format;
    VkPipeline pipe = pvr_volcanic_get_gpu_blit_pipeline(device, dst_fmt,
-                                                       src->vk.samples, aspect, mode);
+                                                       src->vk.samples, dst->vk.samples,
+                                                       aspect, mode);
    if (pipe == VK_NULL_HANDLE)
       return false;
 
@@ -7696,6 +7707,7 @@ static VkPipeline pvr_volcanic_get_fbcdc_b2i_pipeline(struct pvr_device *device,
       : extra ? ARRAY_SIZE(device->volcanic.fbcdc_extra_b2i_pipes)
               : ARRAY_SIZE(device->volcanic.fbcdc_b2i_pipes),
       VK_SAMPLE_COUNT_1_BIT,
+      VK_SAMPLE_COUNT_1_BIT,
       aspect,
       VK_RESOLVE_MODE_NONE);
    ralloc_free(fs_nir);
@@ -7767,6 +7779,7 @@ static VkPipeline pvr_volcanic_get_fbcdc_i2i_pipeline(struct pvr_device *device,
       device->volcanic.fbcdc_i2i_pl, device->volcanic.fbcdc_i2i_pipes,
       &device->volcanic.fbcdc_i2i_pipe_count,
       ARRAY_SIZE(device->volcanic.fbcdc_i2i_pipes), VK_SAMPLE_COUNT_1_BIT,
+      VK_SAMPLE_COUNT_1_BIT,
       aspect,
       VK_RESOLVE_MODE_NONE);
    ralloc_free(fs_nir);

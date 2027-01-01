@@ -265,6 +265,7 @@ static void pvr_physical_device_get_supported_extensions(
       .EXT_line_rasterization = true,
       .EXT_load_store_op_none = true,
       .EXT_map_memory_placed = true,
+      .EXT_multisampled_render_to_single_sampled = is_volcanic,
       .EXT_mutable_descriptor_type = is_volcanic,
       .EXT_non_seamless_cube_map = true,
       .EXT_physical_device_drm = true,
@@ -615,6 +616,9 @@ static void pvr_physical_device_get_supported_features(
 
       /* VK_EXT_legacy_dithering */
       .legacyDithering = is_volcanic,
+
+      /* VK_EXT_multisampled_render_to_single_sampled */
+      .multisampledRenderToSingleSampled = is_volcanic,
 
       /* VK_EXT_mutable_descriptor_type */
       .mutableDescriptorType = is_volcanic,

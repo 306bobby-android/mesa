@@ -623,6 +623,12 @@ void pvr_GetPhysicalDeviceFormatProperties2(
       case VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_2_EXT:
          pvr_get_drm_format_modifier_properties_list(pdevice, format, ext);
          break;
+      case VK_STRUCTURE_TYPE_SUBPASS_RESOLVE_PERFORMANCE_QUERY_EXT: {
+         VkSubpassResolvePerformanceQueryEXT *perf = (void *)ext;
+         perf->optimal = (optimal2 & VK_FORMAT_FEATURE_2_COLOR_ATTACHMENT_BIT) &&
+                         pvr_volcanic_pbe_can_average(format);
+         break;
+      }
       default:
          vk_debug_ignored_stype(sType);
          break;

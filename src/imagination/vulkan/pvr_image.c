@@ -42,6 +42,7 @@
 #include "util/macros.h"
 #include "util/u_atomic.h"
 #include "util/u_math.h"
+#include "volcanic/pvr_volcanic_implicit_ms.h"
 #include "vk_debug_utils.h"
 #include "vk_format.h"
 #include "vk_image.h"
@@ -805,6 +806,7 @@ static VkResult pvr_bind_bptc_shadow(struct pvr_device *device,
 
 void pvr_image_fini(struct pvr_device *device, struct pvr_image *image)
 {
+   pvr_volcanic_implicit_ms_finish(device, image);
    pvr_volcanic_fbcdc_unbind_image(device, image);
 
    struct pvr_bo *shadow = image->bptc_shadow_bo;
