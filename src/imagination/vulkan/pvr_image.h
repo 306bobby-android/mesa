@@ -97,6 +97,10 @@ struct pvr_image {
    struct pvr_volcanic_implicit_ms *implicit_ms;
 };
 
+/* Lets the plane images of a multi-planar image use its memory. */
+VkResult pvr_image_alias_planes(struct pvr_device *device,
+                                struct pvr_image *image);
+
 VK_DEFINE_NONDISP_HANDLE_CASTS(pvr_image, vk.base, VkImage, VK_OBJECT_TYPE_IMAGE)
 
 static inline VkImage pvr_image_plane_handle(const struct pvr_image *image,

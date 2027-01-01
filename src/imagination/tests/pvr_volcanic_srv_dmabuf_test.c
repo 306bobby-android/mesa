@@ -118,11 +118,22 @@ VkResult pvr_srv_int_map_pages(int fd UNUSED,
                                void *pmr UNUSED,
                                uint32_t page_count UNUSED,
                                uint32_t page_offset UNUSED,
+                               uint32_t virt_page_offset UNUSED,
                                uint64_t flags,
                                pvr_dev_addr_t addr UNUSED)
 {
    g_spy.map_pmr_calls++;
    g_spy.last_map_pmr_flags = flags;
+   return VK_SUCCESS;
+}
+
+VkResult pvr_srv_int_map_backing_page(int fd UNUSED,
+                                      const struct pvr_srv_abi *abi UNUSED,
+                                      void *reservation UNUSED,
+                                      uint32_t page_count UNUSED,
+                                      uint32_t virt_page_offset UNUSED,
+                                      uint64_t flags UNUSED)
+{
    return VK_SUCCESS;
 }
 

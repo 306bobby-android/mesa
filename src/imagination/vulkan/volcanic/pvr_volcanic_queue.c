@@ -29,6 +29,7 @@
 #include "pvr_query.h"
 #include "pvr_queue.h"
 #include "pvr_rt_dataset.h"
+#include "pvr_sparse.h"
 #include "pvr_volcanic_csb.h"
 #include "pvr_volcanic_diag_telemetry.h"
 #include "pvr_volcanic_draw_attr.h"
@@ -8710,6 +8711,10 @@ static VkResult pvr_volcanic_driver_queue_submit(struct vk_queue *vk_queue,
    uint64_t kick_floor_ns = 0ULL;
    struct pvr_diag_op_token diag_tok = PVR_DIAG_OP_BEGIN(PVR_DIAG_OP_SUBMIT);
 
+   result = pvr_sparse_submit_binds(device, submit);
+   if (result != VK_SUCCESS)
+      goto out;
+
    if (unlikely(queue->kick_prof))
       pvr_kick_prof_begin_submit(queue->kick_prof);
 
@@ -9964,16 +9969,4 @@ VkResult PVR_PER_ARCH(QueueWaitIdle)(VkQueue _queue)
       simple_mtx_unlock(&queue->device->volcanic_rt_cache.mtx);
    }
    return result;
-}
-
-VkResult PVR_PER_ARCH(QueueBindSparse)(VkQueue _queue,
-                                       uint32_t bindInfoCount,
-                                       const VkBindSparseInfo *pBindInfo,
-                                       VkFence fence)
-{
-   (void)_queue;
-   (void)bindInfoCount;
-   (void)pBindInfo;
-   (void)fence;
-   return VK_SUCCESS;
 }

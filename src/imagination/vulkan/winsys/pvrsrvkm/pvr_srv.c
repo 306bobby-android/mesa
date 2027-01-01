@@ -1101,6 +1101,8 @@ PER_ARCH_FUNCS(volcanic);
       .heap_free = pvr_srv_winsys_heap_free,                                  \
       .vma_map = pvr_srv_winsys_vma_map,                                      \
       .vma_unmap = pvr_srv_winsys_vma_unmap,                                  \
+      .vma_map_sparse = pvr_srv_winsys_vma_map_sparse,                        \
+      .vma_bind_sparse = pvr_srv_winsys_vma_bind_sparse,                      \
       .free_list_create = pvr_srv_winsys_free_list_create,                    \
       .free_list_destroy = pvr_srv_winsys_free_list_destroy,                  \
       .render_target_dataset_create =                                         \
@@ -1241,6 +1243,7 @@ VkResult pvr_srv_winsys_create(const int render_fd,
       srv_ws->base.features.compute_task_limit = true;
    }
    srv_ws->base.features.protected_memory = srv_ws->protected_heap_fd >= 0;
+   srv_ws->base.features.sparse_binding = srv_ws->abi->mm_map_backing_page != 0U;
 
    result = pvr_srv_memctx_init(srv_ws);
    if (result != VK_SUCCESS)

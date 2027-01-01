@@ -452,7 +452,8 @@ void pvr_srv_winsys_bo_free_unquiesced_host(struct pvr_winsys *ws,
    }
 
    if (vma) {
-      struct pvr_winsys_bo *vma_bo = vma->bo;
+      struct pvr_winsys_bo *vma_bo =
+         vma->bo && !vma->bo->is_sparse ? vma->bo : NULL;
       vma->bo = NULL;
       if (vma->heap)
          p_atomic_dec(&vma->heap->ref_count);
@@ -848,6 +849,7 @@ VkResult pvr_srv_winsys_vma_map(struct pvr_winsys_vma *vma,
                                      srv_bo->pmr,
                                      phys_page_count,
                                      phys_page_offset,
+                                     0U,
                                      srv_flags,
                                      vma->dev_addr);
    }
@@ -876,6 +878,12 @@ void pvr_srv_winsys_vma_unmap(struct pvr_winsys_vma *vma)
    /* Address should be mapped */
    assert(vma->bo);
 
+   /* The kernel unmaps the pages with the reservation. */
+   if (vma->bo->is_sparse) {
+      vma->bo = NULL;
+      return;
+   }
+
    srv_bo = to_pvr_srv_winsys_bo(vma->bo);
 
    if (srv_bo->is_display_buffer) {
@@ -895,4 +903,77 @@ void pvr_srv_winsys_vma_unmap(struct pvr_winsys_vma *vma)
    buffer_release(srv_bo);
 
    vma->bo = NULL;
+}
+
+static VkResult pvr_srv_vma_map_scratch(struct pvr_winsys_vma *vma,
+                                        uint64_t vma_offset,
+                                        uint64_t size)
+{
+   struct pvr_srv_winsys *srv_ws = to_pvr_srv_winsys(vma->heap->ws);
+
+   /* Zero pages are read-only and a write to one faults, so non-resident
+    * ranges read whatever was last written to the scratch page.
+    */
+   return pvr_srv_int_map_backing_page(
+      srv_ws->base.render_fd,
+      srv_ws->abi,
+      to_pvr_srv_winsys_vma(vma)->reservation,
+      size >> srv_ws->base.log2_page_size,
+      vma_offset >> srv_ws->base.log2_page_size,
+      PVR_SRV_MEMALLOCFLAG_GPU_READABLE | PVR_SRV_MEMALLOCFLAG_GPU_WRITEABLE |
+         pvr_srv_get_gpu_cache_flag(true, false, true, true));
+}
+
+VkResult pvr_srv_winsys_vma_map_sparse(struct pvr_winsys_vma *vma)
+{
+   struct pvr_srv_winsys_vma *srv_vma = to_pvr_srv_winsys_vma(vma);
+
+   assert(!vma->bo);
+
+   VkResult result = pvr_srv_vma_map_scratch(vma, 0U, vma->size);
+   if (result != VK_SUCCESS)
+      return result;
+
+   srv_vma->sparse_bo = (struct pvr_winsys_bo){
+      .ws = vma->heap->ws,
+      .size = vma->size,
+      .is_sparse = true,
+   };
+   vma->bo = &srv_vma->sparse_bo;
+   vma->bo_offset = 0U;
+   vma->mapped_size = vma->size;
+
+   return VK_SUCCESS;
+}
+
+VkResult pvr_srv_winsys_vma_bind_sparse(struct pvr_winsys_vma *vma,
+                                        uint64_t vma_offset,
+                                        struct pvr_winsys_bo *bo,
+                                        uint64_t bo_offset,
+                                        uint64_t size)
+{
+   struct pvr_srv_winsys *srv_ws = to_pvr_srv_winsys(vma->heap->ws);
+
+   size = align64(size, srv_ws->base.page_size);
+   assert(vma->bo && vma->bo->is_sparse);
+   assert(!((vma_offset | bo_offset) & (srv_ws->base.page_size - 1U)));
+   assert(vma_offset + size <= vma->size);
+
+   if (!bo)
+      return pvr_srv_vma_map_scratch(vma, vma_offset, size);
+
+   const struct pvr_srv_winsys_bo *srv_bo = to_pvr_srv_winsys_bo(bo);
+   if (srv_bo->is_display_buffer || bo_offset + size > bo->size)
+      return vk_error(NULL, VK_ERROR_MEMORY_MAP_FAILED);
+
+   /* The kernel holds a reference to the memory for as long as it is mapped. */
+   return pvr_srv_int_map_pages(srv_ws->base.render_fd,
+                                srv_ws->abi,
+                                to_pvr_srv_winsys_vma(vma)->reservation,
+                                srv_bo->pmr,
+                                size >> srv_ws->base.log2_page_size,
+                                bo_offset >> srv_ws->base.log2_page_size,
+                                vma_offset >> srv_ws->base.log2_page_size,
+                                srv_bo->flags & PVR_SRV_MEMALLOCFLAGS_VIRTUAL_MASK,
+                                vma->dev_addr);
 }

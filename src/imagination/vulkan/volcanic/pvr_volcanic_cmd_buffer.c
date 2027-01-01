@@ -3984,7 +3984,8 @@ pvr_volcanic_note_frag_image_ranges(
       *unknown = true;
       return;
    }
-   if (image->vma->bo->is_imported || image->vma->bo->is_exported) {
+   if (image->vma->bo->is_imported || image->vma->bo->is_exported ||
+       image->vma->bo->is_sparse) {
       *unknown = true;
       return;
    }
@@ -4275,8 +4276,11 @@ images_alias(const struct pvr_image *a, const struct pvr_image *b)
 {
    if (a == b)
       return true;
-   if (!a || !b || !a->vma || !b->vma || !a->vma->bo || !b->vma->bo ||
-       a->vma->bo != b->vma->bo)
+   if (!a || !b || !a->vma || !b->vma || !a->vma->bo || !b->vma->bo)
+      return false;
+   if (a->vma->bo->is_sparse || b->vma->bo->is_sparse)
+      return true;
+   if (a->vma->bo != b->vma->bo)
       return false;
    const uint64_t a0 = a->vma->bo_offset;
    const uint64_t b0 = b->vma->bo_offset;

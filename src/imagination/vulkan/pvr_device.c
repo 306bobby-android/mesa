@@ -58,6 +58,7 @@
 #include "pvr_pass.h"
 #include "pvr_physical_device.h"
 #include "pvr_rt_dataset.h"
+#include "pvr_sparse.h"
 #include "pvr_types.h"
 #include "pvr_usc.h"
 #include "pvr_util.h"
@@ -768,15 +769,6 @@ pvr_InvalidateMappedMemoryRanges(VkDevice _device,
                                         false);
 }
 
-void pvr_GetImageSparseMemoryRequirements2(
-   VkDevice device,
-   const VkImageSparseMemoryRequirementsInfo2 *pInfo,
-   uint32_t *pSparseMemoryRequirementCount,
-   VkSparseImageMemoryRequirements2 *pSparseMemoryRequirements)
-{
-   *pSparseMemoryRequirementCount = 0;
-}
-
 void pvr_GetDeviceMemoryCommitment(VkDevice device,
                                    VkDeviceMemory memory,
                                    VkDeviceSize *pCommittedMemoryInBytes)
@@ -850,6 +842,21 @@ void pvr_unbind_memory(struct pvr_device *device, struct pvr_winsys_vma *vma)
    device->ws->ops->heap_free(vma);
 }
 
+/* Descriptors contain the texture state that the TPU reads, which has to be in
+ * this heap.
+ */
+struct pvr_winsys_heap *pvr_buffer_heap(struct pvr_device *device,
+                                        const struct pvr_buffer *buffer)
+{
+   if ((buffer->vk.usage &
+        (VK_BUFFER_USAGE_2_RESOURCE_DESCRIPTOR_BUFFER_BIT_EXT |
+         VK_BUFFER_USAGE_2_SAMPLER_DESCRIPTOR_BUFFER_BIT_EXT)) &&
+       device->heaps.texture_state_heap)
+      return device->heaps.texture_state_heap;
+
+   return device->heaps.general_heap;
+}
+
 VkResult pvr_BindBufferMemory2(VkDevice _device,
                                uint32_t bindInfoCount,
                                const VkBindBufferMemoryInfo *pBindInfos)
@@ -866,18 +873,8 @@ VkResult pvr_BindBufferMemory2(VkDevice _device,
       const VkBindMemoryStatus *status =
          vk_find_struct_const(pBindInfos[i].pNext, BIND_MEMORY_STATUS);
 
-      /* Descriptors contain the texture state that the TPU reads, which has to
-       * be in this heap.
-       */
-      struct pvr_winsys_heap *heap = device->heaps.general_heap;
-      if ((buffer->vk.usage &
-           (VK_BUFFER_USAGE_2_RESOURCE_DESCRIPTOR_BUFFER_BIT_EXT |
-            VK_BUFFER_USAGE_2_SAMPLER_DESCRIPTOR_BUFFER_BIT_EXT)) &&
-          device->heaps.texture_state_heap)
-         heap = device->heaps.texture_state_heap;
-
       VkResult result = pvr_bind_memory(device,
-                                        heap,
+                                        pvr_buffer_heap(device, buffer),
                                         mem,
                                         pBindInfos[i].memoryOffset,
                                         buffer->vk.size,
@@ -1064,6 +1061,14 @@ VkResult pvr_CreateBuffer(VkDevice _device,
 
    assert(buffer->vk.usage != 0);
    buffer->alignment = alignment;
+
+   if (buffer->vk.create_flags & VK_BUFFER_CREATE_SPARSE_BINDING_BIT) {
+      VkResult result = pvr_sparse_buffer_init(device, buffer);
+      if (result != VK_SUCCESS) {
+         vk_buffer_destroy(&device->vk, pAllocator, &buffer->vk);
+         return result;
+      }
+   }
 
    *pBuffer = pvr_buffer_to_handle(buffer);
 
@@ -1327,7 +1332,9 @@ void pvr_GetBufferMemoryRequirements2(
 
    size = buffer->vk.size;
 
-   if (size % device->ws->page_size == 0 ||
+   if (buffer->vk.create_flags & VK_BUFFER_CREATE_SPARSE_BINDING_BIT) {
+      /* The padding is part of the address range, see pvr_sparse_buffer_init. */
+   } else if (size % device->ws->page_size == 0 ||
        size % device->ws->page_size >
           device->ws->page_size - PVR_BUFFER_MEMORY_PADDING_SIZE) {
       /* TODO: We can save memory by having one extra virtual page mapped
@@ -1410,16 +1417,6 @@ void pvr_GetDeviceImageMemoryRequirements(
 
    pvr_image_fini(device, &image);
    vk_image_finish(&image.vk);
-}
-
-void pvr_GetDeviceImageSparseMemoryRequirements(
-   VkDevice device,
-   const VkDeviceImageMemoryRequirements *pInfo,
-   uint32_t *pSparseMemoryRequirementCount,
-   VkSparseImageMemoryRequirements2 *pSparseMemoryRequirements)
-{
-   /* Sparse images are not yet supported */
-   *pSparseMemoryRequirementCount = 0;
 }
 
 void pvr_GetImageMemoryRequirements2(VkDevice _device,

@@ -121,6 +121,7 @@
 #define PVR_SRV_BRIDGE_MM_DEVMEMXINTUNRESERVERANGE_DDK25 31U
 #define PVR_SRV_BRIDGE_MM_DEVMEMXINTMAPPAGES_DDK25 32U
 #define PVR_SRV_BRIDGE_MM_DEVMEMXINTUNMAPPAGES_DDK25 33U
+#define PVR_SRV_BRIDGE_MM_DEVMEMXINTMAPVRANGETOBACKINGPAGE_DDK25 34U
 
 #define PVR_SRV_BRIDGE_DMABUF_PHYSMEMEXPORTDMABUF_DDK25 1U
 #define PVR_SRV_BRIDGE_DMABUF_PHYSMEMIMPORTSPARSEDMABUF_DDK25 3U
@@ -1089,6 +1090,13 @@ struct pvr_srv_devmemx_int_unmap_pages_ddk25_cmd {
    uint32_t virt_page_offset;
 } PACKED;
 
+struct pvr_srv_devmemx_int_map_vrange_to_backing_page_ddk25_cmd {
+   void *reservation;
+   uint32_t page_count;
+   uint32_t virt_page_offset;
+   uint64_t flags;
+} PACKED;
+
 /* Returns struct pvr_srv_phys_mem_import_dmabuf_ret. */
 struct pvr_srv_phys_mem_import_sparse_dmabuf_ddk25_cmd {
    uint64_t chunk_size;
@@ -1393,6 +1401,8 @@ pvr_srv_lookup_abi(uint32_t ddk_major, uint32_t ddk_minor, uint32_t ddk_build)
          .mm_unreserve_range = PVR_SRV_BRIDGE_MM_DEVMEMXINTUNRESERVERANGE_DDK25,
          .mm_map_pages = PVR_SRV_BRIDGE_MM_DEVMEMXINTMAPPAGES_DDK25,
          .mm_unmap_pages = PVR_SRV_BRIDGE_MM_DEVMEMXINTUNMAPPAGES_DDK25,
+         .mm_map_backing_page =
+            PVR_SRV_BRIDGE_MM_DEVMEMXINTMAPVRANGETOBACKINGPAGE_DDK25,
          .dmabuf_export = PVR_SRV_BRIDGE_DMABUF_PHYSMEMEXPORTDMABUF_DDK25,
          .rgxcmp_kick_cdm = PVR_SRV_BRIDGE_RGXCMP_RGXKICKCDM_DDK25,
          .mm_devmem_reserve_range_and_map_pmr =
@@ -1575,8 +1585,16 @@ VkResult pvr_srv_int_map_pages(int fd,
                                void *pmr,
                                uint32_t page_count,
                                uint32_t page_offset,
+                               uint32_t virt_page_offset,
                                uint64_t flags,
                                pvr_dev_addr_t addr);
+
+VkResult pvr_srv_int_map_backing_page(int fd,
+                                      const struct pvr_srv_abi *abi,
+                                      void *reservation,
+                                      uint32_t page_count,
+                                      uint32_t virt_page_offset,
+                                      uint64_t flags);
 void pvr_srv_int_unmap_pages(int fd,
                              const struct pvr_srv_abi *abi,
                              void *reservation,

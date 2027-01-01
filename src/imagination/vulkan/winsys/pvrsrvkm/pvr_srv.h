@@ -104,6 +104,8 @@ struct pvr_srv_abi {
    uint32_t mm_unreserve_range;
    uint32_t mm_map_pages;
    uint32_t mm_unmap_pages;
+   /* 0 if unknown */
+   uint32_t mm_map_backing_page;
    uint32_t dmabuf_export;
    uint32_t rgxcmp_kick_cdm;
    uint32_t mm_devmem_reserve_range_and_map_pmr;

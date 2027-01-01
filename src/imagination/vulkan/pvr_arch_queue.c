@@ -1088,11 +1088,3 @@ static VkResult pvr_driver_queue_submit(struct vk_queue *queue,
 
    return VK_SUCCESS;
 }
-
-VkResult PVR_PER_ARCH(QueueBindSparse)(VkQueue _queue,
-                                       uint32_t bindInfoCount,
-                                       const VkBindSparseInfo *pBindInfo,
-                                       VkFence fence)
-{
-   return VK_SUCCESS;
-}

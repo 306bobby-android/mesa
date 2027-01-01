@@ -137,6 +137,9 @@ struct pvr_srv_winsys_vma {
 
    /* Required when mapping whole PMR, used for display buffers mapping. */
    void *mapping;
+
+   /* vma.bo of sparse ranges */
+   struct pvr_winsys_bo sparse_bo;
 };
 
 /*******************************************
@@ -189,6 +192,12 @@ VkResult pvr_srv_winsys_vma_map(struct pvr_winsys_vma *vma,
                                 uint64_t size,
                                 pvr_dev_addr_t *dev_addr_out);
 void pvr_srv_winsys_vma_unmap(struct pvr_winsys_vma *vma);
+VkResult pvr_srv_winsys_vma_map_sparse(struct pvr_winsys_vma *vma);
+VkResult pvr_srv_winsys_vma_bind_sparse(struct pvr_winsys_vma *vma,
+                                        uint64_t vma_offset,
+                                        struct pvr_winsys_bo *bo,
+                                        uint64_t bo_offset,
+                                        uint64_t size);
 
 /*******************************************
    helper macros

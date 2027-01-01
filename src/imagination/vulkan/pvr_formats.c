@@ -38,6 +38,7 @@
 #include "pvr_formats.h"
 #include "pvr_macros.h"
 #include "pvr_physical_device.h"
+#include "pvr_sparse.h"
 
 #include "util/bitpack_helpers.h"
 #include "util/bitscan.h"
@@ -756,6 +757,11 @@ pvr_get_image_format_properties(struct pvr_physical_device *pdevice,
       goto err_unsupported_format;
    }
 
+   if (!pvr_sparse_image_supported(pdevice, info)) {
+      result = vk_error(pdevice, VK_ERROR_FORMAT_NOT_SUPPORTED);
+      goto err_unsupported_format;
+   }
+
    /* The decoded copy of BC6H and BC7 images may be written by the CPU. */
    if ((info->flags & VK_IMAGE_CREATE_PROTECTED_BIT) &&
        pvr_vk_format_is_bptc(info->format)) {
@@ -1115,30 +1121,6 @@ VkResult pvr_GetPhysicalDeviceImageFormatProperties2(
    return VK_SUCCESS;
 }
 
-void pvr_GetPhysicalDeviceSparseImageFormatProperties(
-   VkPhysicalDevice physicalDevice,
-   VkFormat format,
-   VkImageType type,
-   VkSampleCountFlagBits samples,
-   VkImageUsageFlags usage,
-   VkImageTiling tiling,
-   uint32_t *pNumProperties,
-   VkSparseImageFormatProperties *pProperties)
-{
-   /* Sparse images are not yet supported. */
-   *pNumProperties = 0;
-}
-
-void pvr_GetPhysicalDeviceSparseImageFormatProperties2(
-   VkPhysicalDevice physicalDevice,
-   const VkPhysicalDeviceSparseImageFormatInfo2 *pFormatInfo,
-   uint32_t *pPropertyCount,
-   VkSparseImageFormatProperties2 *pProperties)
-{
-   /* Sparse images are not yet supported. */
-   *pPropertyCount = 0;
-}
-
 void pvr_GetPhysicalDeviceExternalBufferProperties(
    VkPhysicalDevice physicalDevice,
    const VkPhysicalDeviceExternalBufferInfo *pExternalBufferInfo,
@@ -1152,7 +1134,7 @@ void pvr_GetPhysicalDeviceExternalBufferProperties(
     */
    assert(pExternalBufferInfo->handleType != 0);
 
-   /* All of the current flags are for sparse which we don't support. */
+   /* No external sparse buffers, and no protected ones. */
    if (pExternalBufferInfo->flags)
       goto unsupported;
 

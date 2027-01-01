@@ -41,6 +41,7 @@ typedef struct _pco_ctx pco_ctx;
 typedef struct _pdsc_program pdsc_program;
 
 struct pvr_border_color_table;
+struct pvr_buffer;
 struct pvr_volcanic_border_color_table;
 struct pvr_volcanic_draw_attr;
 struct pvr_volcanic_fbcdc_table;
@@ -655,6 +656,8 @@ VkResult pvr_bind_memory(struct pvr_device *device,
                          VkDeviceSize alignment,
                          struct pvr_winsys_vma **const vma_out,
                          pvr_dev_addr_t *const dev_addr_out);
+struct pvr_winsys_heap *pvr_buffer_heap(struct pvr_device *device,
+                                        const struct pvr_buffer *buffer);
 void pvr_unbind_memory(struct pvr_device *device, struct pvr_winsys_vma *vma);
 
 VkResult pvr_gpu_upload(struct pvr_device *device,

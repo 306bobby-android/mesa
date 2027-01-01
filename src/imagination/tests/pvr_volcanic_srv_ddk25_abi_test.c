@@ -534,7 +534,7 @@ static const struct {
    { 6, 13, 16, 4 },    { 6, 14, 8, 4 },    { 6, 16, 40, 12 },
    { 6, 17, 8, 4 },     { 6, 22, 4, 8 },    { 6, 24, 20, 44 },
    { 6, 30, 24, 12 },   { 6, 31, 8, 4 },    { 6, 32, 36, 4 },
-   { 6, 33, 16, 4 },    { 11, 0, 24, 28 },  { 11, 1, 8, 8 },
+   { 6, 33, 16, 4 },    { 6, 34, 24, 4 },   { 11, 0, 24, 28 },  { 11, 1, 8, 8 },
    { 129, 0, 56, 12 },  { 129, 1, 8, 4 },   { 129, 8, 112, 12 },
    { 130, 0, 8, 4 },    { 130, 5, 8, 4 },   { 130, 6, 8, 4 },
    { 130, 10, 256, 12 }, { 130, 11, 50, 12 }, { 130, 12, 41, 12 },
@@ -923,7 +923,9 @@ static void test_memory(void)
    assert(pvr_srv_int_reserve_addr(RENDER_FD, abi, handle, addr, 0x1000U,
                                    &handle) == VK_SUCCESS);
    assert(pvr_srv_int_map_pages(RENDER_FD, abi, handle, handle, 1U, 0U, 0U,
-                                addr) == VK_SUCCESS);
+                                0U, addr) == VK_SUCCESS);
+   assert(pvr_srv_int_map_backing_page(RENDER_FD, abi, handle, 1U, 0U, 0U) ==
+          VK_SUCCESS);
    pvr_srv_int_unmap_pages(RENDER_FD, abi, handle, addr, 1U);
    assert(pvr_srv_int_map_pmr(RENDER_FD, abi, handle, handle, handle, 0U,
                               &handle) == VK_SUCCESS);
@@ -933,7 +935,7 @@ static void test_memory(void)
    pvr_srv_free_pmr(RENDER_FD, abi, handle);
    pvr_srv_int_heap_destroy(RENDER_FD, abi, handle);
    pvr_srv_int_ctx_destroy(RENDER_FD, abi, memctx);
-   assert(g.call_count == 11U);
+   assert(g.call_count == 12U);
 
    reset();
    assert(pvr_srv_physmem_import_dmabuf(RENDER_FD, abi, 55, 0x99U, &handle,

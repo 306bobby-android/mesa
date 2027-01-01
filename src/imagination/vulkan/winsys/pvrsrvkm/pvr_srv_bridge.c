@@ -1198,6 +1198,7 @@ VkResult pvr_srv_int_map_pages(int fd,
                                void *pmr,
                                uint32_t page_count,
                                uint32_t page_offset,
+                               uint32_t virt_page_offset,
                                uint64_t flags,
                                pvr_dev_addr_t addr)
 {
@@ -1213,7 +1214,7 @@ VkResult pvr_srv_int_map_pages(int fd,
          .reservation = reservation,
          .page_count = page_count,
          .phys_page_offset = page_offset,
-         .virt_page_offset = 0U,
+         .virt_page_offset = virt_page_offset,
       };
 
       STATIC_ASSERT(sizeof(cmd26) == 36U);
@@ -1231,7 +1232,7 @@ VkResult pvr_srv_int_map_pages(int fd,
          .reservation = reservation,
          .page_count = page_count,
          .phys_page_offset = page_offset,
-         .virt_page_offset = 0U,
+         .virt_page_offset = virt_page_offset,
          .flags = flags,
       };
 
@@ -1245,6 +1246,8 @@ VkResult pvr_srv_int_map_pages(int fd,
                                    &ret,
                                    sizeof(ret));
    } else {
+      assert(virt_page_offset == 0U);
+
       struct pvr_srv_devmem_int_map_pages_cmd cmd = {
          .reservation = reservation,
          .pmr = pmr,
@@ -1266,6 +1269,41 @@ VkResult pvr_srv_int_map_pages(int fd,
    if (result || ret.error != PVR_SRV_OK) {
       return vk_bridge_err(VK_ERROR_MEMORY_MAP_FAILED,
                            "PVR_SRV_BRIDGE_MM_DEVMEMINTMAPPAGES",
+                           ret);
+   }
+
+   return VK_SUCCESS;
+}
+
+VkResult pvr_srv_int_map_backing_page(int fd,
+                                      const struct pvr_srv_abi *abi,
+                                      void *reservation,
+                                      uint32_t page_count,
+                                      uint32_t virt_page_offset,
+                                      uint64_t flags)
+{
+   struct pvr_srv_devmemx_int_map_vrange_to_backing_page_ddk25_cmd cmd = {
+      .reservation = reservation,
+      .page_count = page_count,
+      .virt_page_offset = virt_page_offset,
+      .flags = flags,
+   };
+   struct pvr_srv_devmem_int_map_pages_ret ret = {
+      .error = PVR_SRV_ERROR_BRIDGE_CALL_FAILED,
+   };
+
+   assert(abi->mm_map_backing_page != 0U);
+
+   int result = pvr_srv_bridge_call(fd,
+                                    PVR_SRV_BRIDGE_MM,
+                                    abi->mm_map_backing_page,
+                                    &cmd,
+                                    sizeof(cmd),
+                                    &ret,
+                                    sizeof(ret));
+   if (result || ret.error != PVR_SRV_OK) {
+      return vk_bridge_err(VK_ERROR_OUT_OF_DEVICE_MEMORY,
+                           "PVR_SRV_BRIDGE_MM_DEVMEMXINTMAPVRANGETOBACKINGPAGE",
                            ret);
    }
 

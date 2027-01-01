@@ -150,6 +150,7 @@ struct pvr_winsys_bo {
    bool cpu_cached;
    bool is_imported;
    bool is_exported;
+   bool is_sparse;
 
 #if defined(HAVE_VALGRIND)
    char *vbits;
@@ -518,6 +519,18 @@ struct pvr_winsys_ops {
                        pvr_dev_addr_t *dev_addr_out);
    void (*vma_unmap)(struct pvr_winsys_vma *vma);
 
+   /* Back a whole vma with scratch memory, for resources that get their memory
+    * in pieces. vma->bo is then a placeholder without CPU access. Both need
+    * pvr_winsys.features.sparse_binding.
+    */
+   VkResult (*vma_map_sparse)(struct pvr_winsys_vma *vma);
+   /* Replaces the memory of a page aligned range. No bo unbinds it. */
+   VkResult (*vma_bind_sparse)(struct pvr_winsys_vma *vma,
+                               uint64_t vma_offset,
+                               struct pvr_winsys_bo *bo,
+                               uint64_t bo_offset,
+                               uint64_t size);
+
    VkResult (*free_list_create)(
       struct pvr_winsys *ws,
       struct pvr_winsys_vma *free_list_vma,
@@ -599,6 +612,7 @@ struct pvr_winsys {
       bool volcanic_direct_kmd_info : 1;
       bool protected_memory : 1;
       bool compute_task_limit : 1;
+      bool sparse_binding : 1;
    } features;
 
    bool is_volcanic;

@@ -38,6 +38,7 @@
 #include "pvr_formats.h"
 #include "pvr_macros.h"
 #include "pvr_physical_device.h"
+#include "pvr_sparse.h"
 #include "pvr_tex_state.h"
 #include "util/macros.h"
 #include "util/u_atomic.h"
@@ -112,6 +113,7 @@ static void pvr_image_init_memlayout(struct pvr_device *device,
                !vk_format_is_block_compressed(image->vk.format) &&
                !pvr_volcanic_needs_twiddled_depth(image) &&
                !pvr_volcanic_prefers_twiddled(image) &&
+               !(image->vk.create_flags & VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT) &&
                !(image->vk.create_flags & VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT) &&
                !(image->vk.array_layers > 1U &&
                  /* Strided images can't be fetched by layer, which attachment
@@ -385,8 +387,14 @@ static void pvr_image_setup_plane_layout(struct pvr_image *image,
          plane->layer_size = plane->explicit_array_pitch;
       } else if (device->pdevice->dev_info.ident.arch ==
                  PVR_DEVICE_ARCH_VOLCANIC) {
-         /* Volcanic TPU aligns cube faces and array layers to 256 bytes. */
-         plane->layer_size = align64(plane->layer_size, 256U);
+         /* Volcanic TPU aligns cube faces and array layers to 256 bytes, or to
+          * pages if the texture state asks for it.
+          */
+         plane->layer_size =
+            align64(plane->layer_size,
+                    image->vk.create_flags & VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT
+                       ? 4096U
+                       : 256U);
       } else {
          plane->layer_size = align64(plane->layer_size, image->alignment);
       }
@@ -640,6 +648,9 @@ static VkResult pvr_pick_modifier(const struct pvr_device *device,
    return VK_SUCCESS;
 }
 
+static VkResult pvr_bind_bptc_shadow(struct pvr_device *device,
+                                     struct pvr_image *image);
+
 VkResult pvr_CreateImage(VkDevice _device,
                          const VkImageCreateInfo *pCreateInfo,
                          const VkAllocationCallbacks *pAllocator,
@@ -667,6 +678,13 @@ VkResult pvr_CreateImage(VkDevice _device,
 #endif
    {
       result = pvr_image_init(device, pCreateInfo, image);
+   }
+
+   if (result == VK_SUCCESS &&
+       (image->vk.create_flags & VK_IMAGE_CREATE_SPARSE_BINDING_BIT)) {
+      result = pvr_sparse_image_init(device, image);
+      if (result == VK_SUCCESS && image->has_bptc_shadow)
+         result = pvr_bind_bptc_shadow(device, image);
    }
 
    if (result != VK_SUCCESS) {
@@ -705,7 +723,8 @@ static VkResult pvr_create_plane_images(struct pvr_device *device,
       const VkImageCreateInfo create_info = {
          .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
          .flags = (image->vk.create_flags & ~(VK_IMAGE_CREATE_DISJOINT_BIT |
-                                              VK_IMAGE_CREATE_ALIAS_BIT)) |
+                                              VK_IMAGE_CREATE_ALIAS_BIT |
+                                              VK_IMAGE_CREATE_SPARSE_BINDING_BIT)) |
                   VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT,
          .imageType = image->vk.image_type,
          .format = vk_format_get_plane_format(image->vk.format, p),
@@ -784,6 +803,22 @@ VkResult pvr_image_init(struct pvr_device *device,
 
    return pvr_image_is_disjoint(image) ? pvr_create_plane_images(device, image)
                                        : VK_SUCCESS;
+}
+
+VkResult pvr_image_alias_planes(struct pvr_device *device,
+                                struct pvr_image *image)
+{
+   if (image->plane_count <= 1U || !device->ws->is_volcanic ||
+       image->plane_images[0])
+      return VK_SUCCESS;
+
+   VkResult result = pvr_create_plane_images(device, image);
+   for (unsigned p = 0; p < image->plane_count && result == VK_SUCCESS; p++) {
+      VK_FROM_HANDLE(pvr_image, plane, image->plane_images[p]);
+      plane->vma = image->vma;
+      plane->dev_addr = image->dev_addr;
+   }
+   return result;
 }
 
 static VkResult pvr_alloc_bptc_shadow(struct pvr_device *device,
@@ -1054,15 +1089,8 @@ VkResult pvr_BindImageMemory2(VkDevice _device,
                      image->vk.drm_format_mod != DRM_FORMAT_MOD_INVALID &&
                      image->vk.drm_format_mod != DRM_FORMAT_MOD_LINEAR)
                result = pvr_bind_plane_images(device, image, mem, offset);
-            else if (image->plane_count > 1U && device->ws->is_volcanic &&
-                     !image->plane_images[0]) {
-               result = pvr_create_plane_images(device, image);
-               for (unsigned p = 0; p < image->plane_count && result == VK_SUCCESS; p++) {
-                  VK_FROM_HANDLE(pvr_image, plane, image->plane_images[p]);
-                  plane->vma = image->vma;
-                  plane->dev_addr = image->dev_addr;
-               }
-            }
+            else
+               result = pvr_image_alias_planes(device, image);
 
             if (result != VK_SUCCESS) {
                pvr_unbind_memory(device, image->vma);

@@ -934,7 +934,8 @@ static bool pvr_physical_device_get_properties(
       .maxMemoryAllocationCount = is_volcanic ? UINT32_MAX : 4096U,
       .maxSamplerAllocationCount = 4000U,
       .bufferImageGranularity = 1U,
-      .sparseAddressSpaceSize = 0U, /* Requires sparseBinding */
+      .sparseAddressSpaceSize =
+         pdevice->ws->features.sparse_binding ? 1ULL << 37U : 0U,
       .maxBoundDescriptorSets = is_volcanic ? PVR_MAX_DESCRIPTOR_SETS : 4U,
       /* Volcanic descriptor sets are plain memory read by the shader, so the
        * only cap is the per-set bindless size already validated in
@@ -1753,6 +1754,16 @@ VkResult pvr_physical_device_init(struct pvr_physical_device *pdevice,
                                               &supported_features);
    supported_features.protectedMemory = ws->features.protected_memory;
    supported_features.pipelineProtectedAccess = ws->features.protected_memory;
+   if (ws->features.sparse_binding) {
+      supported_features.sparseBinding = true;
+      supported_features.sparseResidencyBuffer = true;
+      supported_features.sparseResidencyImage2D = true;
+      supported_features.sparseResidencyImage3D = true;
+      supported_features.sparseResidency2Samples = true;
+      supported_features.sparseResidency4Samples = true;
+      supported_features.sparseResidency8Samples = true;
+      supported_features.sparseImageInt64Atomics = true;
+   }
    if (!pvr_physical_device_get_properties(pdevice, &supported_properties)) {
       result = vk_errorf(instance,
                          VK_ERROR_INITIALIZATION_FAILED,
@@ -1861,6 +1872,8 @@ void pvr_GetPhysicalDeviceQueueFamilyProperties2(
          p->queueFamilyProperties.timestampValidBits = 64U;
       if (pdevice->ws->features.protected_memory)
          p->queueFamilyProperties.queueFlags |= VK_QUEUE_PROTECTED_BIT;
+      if (pdevice->ws->features.sparse_binding)
+         p->queueFamilyProperties.queueFlags |= VK_QUEUE_SPARSE_BINDING_BIT;
 
       vk_foreach_struct (sType, ext, p->pNext) {
          switch (sType) {
