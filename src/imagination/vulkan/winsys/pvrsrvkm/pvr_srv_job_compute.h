@@ -51,6 +51,8 @@ struct pvr_srv_winsys_compute_ctx {
 
    int timeline;
 
+   uint32_t cdm_resume_pds1;
+
    struct pvr_winsys_bo *cb_queue_bo;
    struct pvr_winsys_vma *cb_queue_vma;
    uint64_t cb_queue_va;

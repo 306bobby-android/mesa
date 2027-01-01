@@ -182,6 +182,14 @@ struct pvr_volcanic_compute_ctx {
    struct pvr_winsys_compute_ctx *ws_ctx;
    struct pvr_bo *context_state_bo;
    struct pvr_bo *reset_status_bo; /* Only allocated for the kick profiler. */
+
+   /* Shared registers of a job which is switched out. */
+   struct pvr_bo *sr_state_bo;
+   struct pvr_suballoc_bo *csw_store_usc_bo[2];
+   struct pvr_suballoc_bo *csw_resume_usc_bo[2];
+   struct pvr_pds_upload csw_store_pds[2];
+   struct pvr_pds_upload csw_resume_pds[2];
+   struct pvr_pds_upload csw_terminate_pds;
 };
 
 struct pvr_volcanic_deferred_bo_batch {

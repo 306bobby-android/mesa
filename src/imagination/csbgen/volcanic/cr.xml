@@ -172,43 +172,43 @@ Clean-room Volcanic Control Register (CR) definitions with verified provenance:
   <struct name="CDM_CONTEXT_STATE_BASE" length="2">
     <field name="addr" start="4" end="39" shift="4" type="address" />
   </struct>
-  <!-- [UPSTREAM-ROGUE] [V-HW:hw_csb_render_compute] struct CDM_CONTEXT_PDS0 -->
+  <!-- [V-HW:cdm_ctx_switch] struct CDM_CONTEXT_PDS0 -->
   <struct name="CDM_CONTEXT_PDS0" length="2">
     <field name="data_addr" start="36" end="63" shift="4" type="address" />
+    <field name="fence" start="32" end="32" type="bool" />
     <field name="code_addr" start="4" end="31" shift="4" type="address" />
   </struct>
-  <!-- [UPSTREAM-ROGUE] [V-HW:hw_csb_render_compute] struct CDM_CONTEXT_PDS1 -->
+  <!-- [V-HW:cdm_ctx_switch] struct CDM_CONTEXT_PDS1 -->
   <struct name="CDM_CONTEXT_PDS1" length="1">
-    <field name="pds_seq_dep" start="29" end="29" type="bool" />
-    <field name="usc_seq_dep" start="28" end="28" type="bool" />
-    <field name="target" start="27" end="27" type="bool" />
-    <field name="unified_size" start="21" end="26" type="uint" />
-    <field name="common_shared" start="20" end="20" type="bool" />
-    <field name="common_size" start="11" end="19" type="uint">
+    <field name="pds_seq_dep" start="31" end="31" type="bool" />
+    <field name="unified_size" start="23" end="30" type="uint">
+      <define name="UNIT_SIZE" value="2" />
+    </field>
+    <field name="common_shared" start="22" end="22" type="bool" />
+    <field name="common_size" start="13" end="21" type="uint">
       <define name="UNIT_SIZE" value="64" />
     </field>
-    <field name="temp_size" start="7" end="10" type="uint" />
-    <field name="data_size" start="1" end="6" type="uint">
-      <define name="UNIT_SIZE" value="16" />
-    </field>
-    <field name="fence" start="0" end="0" type="bool" />
+    <field name="temp_size" start="7" end="12" type="uint" />
+    <field name="data_size" start="0" end="6" type="uint" />
   </struct>
-  <!-- [UPSTREAM-ROGUE] [V-HW:hw_csb_render_compute] struct CDM_TERMINATE_PDS -->
+  <!-- [V-HW:cdm_ctx_switch] struct CDM_TERMINATE_PDS -->
   <struct name="CDM_TERMINATE_PDS" length="2">
     <field name="data_addr" start="36" end="63" shift="4" type="address" />
+    <field name="fence" start="32" end="32" type="bool" />
     <field name="code_addr" start="4" end="31" shift="4" type="address" />
   </struct>
-  <!-- [UPSTREAM-ROGUE] [V-HW:hw_csb_render_compute] struct CDM_TERMINATE_PDS1 -->
+  <!-- [V-HW:cdm_ctx_switch] struct CDM_TERMINATE_PDS1 -->
   <struct name="CDM_TERMINATE_PDS1" length="1">
-    <field name="pds_seq_dep" start="29" end="29" type="bool" />
-    <field name="usc_seq_dep" start="28" end="28" type="bool" />
-    <field name="target" start="27" end="27" type="bool" />
-    <field name="unified_size" start="21" end="26" type="uint" />
-    <field name="common_shared" start="20" end="20" type="bool" />
-    <field name="common_size" start="11" end="19" type="uint" />
-    <field name="temp_size" start="7" end="10" type="uint" />
-    <field name="data_size" start="1" end="6" type="uint" />
-    <field name="fence" start="0" end="0" type="bool" />
+    <field name="pds_seq_dep" start="31" end="31" type="bool" />
+    <field name="unified_size" start="23" end="30" type="uint">
+      <define name="UNIT_SIZE" value="2" />
+    </field>
+    <field name="common_shared" start="22" end="22" type="bool" />
+    <field name="common_size" start="13" end="21" type="uint">
+      <define name="UNIT_SIZE" value="64" />
+    </field>
+    <field name="temp_size" start="7" end="12" type="uint" />
+    <field name="data_size" start="0" end="6" type="uint" />
   </struct>
   <!-- [UPSTREAM-ROGUE] [V-HW:hw_csb_render_compute] struct COMPUTE_CLUSTER -->
   <struct name="COMPUTE_CLUSTER" length="1">

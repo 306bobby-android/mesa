@@ -422,7 +422,7 @@ CHECK_CDM(tpu_border_colour_table, 0x08, 8);
 CHECK_CDM(tpu_yuv_csc_coeff, 0x10, 8);
 CHECK_CDM(cdm_ctrl_stream_base, 0x18, 8);
 CHECK_CDM(cdm_context_state_base, 0x20, 8);
-CHECK_CDM(usc_shared_alloc, 0x28, 8);
+CHECK_CDM(resume_pds1, 0x28, 8);
 CHECK_CDM(cdm_snapshot_buffer, 0x30, 8);
 CHECK_CDM(cdm_item, 0x38, 4);
 CHECK_CDM(flags, 0x40, 4);
@@ -430,6 +430,18 @@ CHECK_CDM(task_override, 0x44, 4);
 CHECK_CDM(usc_task_range_limit, 0x48, 4);
 CHECK_CDM(usc_task_stride, 0x4c, 4);
 CHECK_CDM(secure_csw, 0x58, 32);
+
+/* Static state of a compute context */
+#define CHECK_CDM_CTX(field, offset) \
+   CHECK_FIELD(struct pvr_volcanic_fwif_cdm_ctx_ddk25, field, offset, 8)
+CHECK_SIZE(struct pvr_volcanic_fwif_cdm_ctx_ddk25, 0x78);
+CHECK_CDM_CTX(store_pds0, 0x00);
+CHECK_CDM_CTX(store_pds1, 0x08);
+CHECK_CDM_CTX(terminate_pds0, 0x10);
+CHECK_CDM_CTX(terminate_pds1, 0x18);
+CHECK_CDM_CTX(resume_pds0, 0x20);
+CHECK_CDM_CTX(store_pds0_b, 0x28);
+CHECK_CDM_CTX(resume_pds0_b, 0x30);
 
 /* =========================================================================
  * Fake kernel
@@ -1110,6 +1122,11 @@ static void test_cdm_build(void)
    info.prevent_all_overlap = false;
    assert(pvr_volcanic_cdm_ddk25_build(&info, &cmd));
    assert(cmd.flags == 0x10U);
+
+   info = base;
+   info.resume_pds1 = 0x1400081U;
+   assert(pvr_volcanic_cdm_ddk25_build(&info, &cmd));
+   assert(rd64(raw, 0x28) == (0x1400081U | 4U << 13));
 
    for (unsigned i = 0U; i < ARRAY_SIZE(strides); i++) {
       info = base;

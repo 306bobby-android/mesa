@@ -91,100 +91,21 @@ pvr_volcanic_reset_status_bo_alloc(struct pvr_device *device,
    return result;
 }
 
-VkResult pvr_volcanic_compute_ctx_create(
-   struct pvr_device *device,
-   enum pvr_winsys_ctx_priority priority,
-   bool track_resets,
-   struct pvr_volcanic_compute_ctx **ctx_out)
+static void
+pvr_volcanic_free_suballoc_maybe_unquiesced(struct pvr_device *device,
+                                            struct pvr_suballoc_bo **bo_ptr,
+                                            bool unquiesced)
 {
-   const struct pvr_device_info *dev_info = &device->pdevice->dev_info;
-   struct pvr_winsys_compute_ctx_create_info create_info = {
-      .priority = priority,
-   };
-   struct pvr_volcanic_compute_ctx *ctx;
-   VkResult result;
-
-   ctx = vk_zalloc(&device->vk.alloc,
-                   sizeof(*ctx),
-                   8,
-                   VK_SYSTEM_ALLOCATION_SCOPE_DEVICE);
-   if (!ctx)
-      return vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
-
-   ctx->device = device;
-
-   /* The winsys also uses the upper half of the buffer. */
-   assert(volcanic_get_cdm_context_resume_buffer_size(dev_info) <=
-          PVR_WINSYS_VOLCANIC_CDM_CSWITCH_UPPER_OFFSET);
-
-   result = pvr_bo_alloc(
-      device,
-      device->heaps.general_heap,
-      PVR_WINSYS_VOLCANIC_CDM_CSWITCH_BUFFER_SIZE,
-      volcanic_get_cdm_context_resume_buffer_alignment(dev_info),
-      PVR_BO_ALLOC_FLAG_CPU_MAPPED,
-      &ctx->context_state_bo);
-   if (result != VK_SUCCESS)
-      goto err_free_ctx;
-   memset(ctx->context_state_bo->bo->map,
-          0,
-          PVR_WINSYS_VOLCANIC_CDM_CSWITCH_BUFFER_SIZE);
-
-   if (track_resets) {
-      result =
-         pvr_volcanic_reset_status_bo_alloc(device, &ctx->reset_status_bo);
-      if (result != VK_SUCCESS)
-         goto err_free_bo;
-      create_info.reset_status_addr =
-         ctx->reset_status_bo->vma->dev_addr.addr;
-   }
-
-   result = device->ws->ops->compute_ctx_create(device->ws,
-                                                &create_info,
-                                                dev_info,
-                                                &ctx->ws_ctx);
-   if (result != VK_SUCCESS)
-      goto err_free_reset_status;
-
-   *ctx_out = ctx;
-   return VK_SUCCESS;
-
-err_free_reset_status:
-   if (ctx->reset_status_bo)
-      pvr_bo_free(device, ctx->reset_status_bo);
-err_free_bo:
-   pvr_bo_free(device, ctx->context_state_bo);
-err_free_ctx:
-   vk_free(&device->vk.alloc, ctx);
-   return result;
-}
-
-void pvr_volcanic_compute_ctx_destroy(struct pvr_volcanic_compute_ctx *ctx)
-{
-   if (!ctx)
+   if (!*bo_ptr)
       return;
 
-   if (ctx->ws_ctx)
-      ctx->device->ws->ops->compute_ctx_destroy(ctx->ws_ctx);
-
-   if (ctx->context_state_bo) {
-      if (ctx->device->ws->compute_teardown_unquiesced) {
-         simple_mtx_lock(&ctx->device->rs_mtx);
-         list_addtail(&ctx->context_state_bo->link,
-                      &ctx->device->volcanic_deferred_bos);
-         simple_mtx_unlock(&ctx->device->rs_mtx);
-      } else {
-         pvr_bo_free(ctx->device, ctx->context_state_bo);
-      }
+   if (unquiesced) {
+      pvr_bo_free_unquiesced_host(device, (*bo_ptr)->bo);
+      vk_free(&device->vk.alloc, *bo_ptr);
+   } else {
+      pvr_bo_suballoc_free(*bo_ptr);
    }
-   if (ctx->reset_status_bo) {
-      if (ctx->device->ws->compute_teardown_unquiesced)
-         pvr_bo_free_unquiesced_host(ctx->device, ctx->reset_status_bo);
-      else
-         pvr_bo_free(ctx->device, ctx->reset_status_bo);
-   }
-
-   vk_free(&ctx->device->vk.alloc, ctx);
+   *bo_ptr = NULL;
 }
 
 static uint32_t
@@ -235,6 +156,392 @@ pvr_volcanic_emit_limm_to_r(uint32_t dst_r, uint32_t imm, uint32_t *out)
    memcpy(&out[n], w, len * sizeof(uint32_t));
    n += len;
    return n;
+}
+
+static uint32_t
+pvr_volcanic_emit_limm(uint32_t slot, uint32_t imm, uint32_t *out)
+{
+   const unsigned len = pco_volcanic_encode_ctrl(&(struct pco_volcanic_ctrl){
+      .op = PCO_VOLCANIC_CTRL_LIMM,
+      .bcc = 1U,
+      .dst = slot,
+      .imm = imm,
+      .min_words = 2U,
+   }, out);
+   assert(len == 2U);
+   return len;
+}
+
+static uint32_t pvr_volcanic_emit_wait(uint32_t *out)
+{
+   return pco_volcanic_encode_ctrl(&(struct pco_volcanic_ctrl){
+      .op = PCO_VOLCANIC_CTRL_NOP,
+      .fence_wait = 1U,
+   }, out);
+}
+
+/* r[dst] = sr * sl0 */
+static uint32_t
+pvr_volcanic_emit_mul_sr_sl0(uint32_t dst, uint32_t sr, uint32_t *out)
+{
+   const unsigned len = pco_volcanic_encode_int(&(struct pco_volcanic_int){
+      .op = PCO_VOLCANIC_INT_TEST_NONE,
+      .alu_mode = PCO_VOLCANIC_INT_MODE_ALU,
+      .cc = PCO_VOLCANIC_CC_ALWAYS,
+      .sf = PCO_VOLCANIC_SF_0,
+      .res_fmt = PCO_VOLCANIC_INT_ALU_MUL,
+      .dst_fmt = PCO_VOLCANIC_INT_FMT_U32,
+      .dest_mask = true,
+      .dst0 = pco_vreg(PCO_VOLCANIC_BANK_TEMP, dst),
+      .dst1 = pco_vreg_none(),
+      .src0 = pco_vreg(PCO_VOLCANIC_BANK_SR, sr),
+      .src1 = pco_vreg(PCO_VOLCANIC_BANK_SC, 0U),
+      .src2 = pco_vreg(PCO_VOLCANIC_BANK_SLOT, 0U),
+      .src3 = pco_vreg(PCO_VOLCANIC_BANK_SC, 0U),
+      .src0_fmt = PCO_VOLCANIC_INT_FMT_U32,
+      .src1_fmt = PCO_VOLCANIC_INT_FMT_U32,
+      .src2_fmt = PCO_VOLCANIC_INT_FMT_U32,
+      .src3_fmt = PCO_VOLCANIC_INT_FMT_U32,
+   }, out);
+   assert(len > 0U);
+   return len;
+}
+
+#define PVR_VOLCANIC_CDM_CSW_CLUSTER_BYTES \
+   PVR_DW_TO_BYTES(PVR_VOLCANIC_MAX_STAGE_SHAREDS)
+#define PVR_VOLCANIC_CDM_CSW_TEMPS 4U
+#define PVR_VOLCANIC_CDM_CSW_MAX_DWORDS 48U
+
+/* The firmware runs these on every cluster when it switches a compute job out
+ * and back in. Each cluster has its own copy of the shared registers.
+ */
+static uint32_t
+pvr_volcanic_build_cdm_csw_usc(uint64_t buf_va,
+                               bool store,
+                               uint32_t out[static PVR_VOLCANIC_CDM_CSW_MAX_DWORDS])
+{
+   const struct pco_volcanic_reg sh = pco_vreg(PCO_VOLCANIC_BANK_SH, 0U);
+   uint32_t n = 0U;
+   unsigned len;
+
+   n += pvr_volcanic_emit_limm_to_r(0U, (uint32_t)buf_va, &out[n]);
+   n += pvr_volcanic_emit_limm_to_r(1U, (uint32_t)(buf_va >> 32), &out[n]);
+
+   n += pvr_volcanic_emit_limm(0U, PVR_VOLCANIC_CDM_CSW_CLUSTER_BYTES, &out[n]);
+   n += pvr_volcanic_emit_mul_sr_sl0(2U, PCO_VOLCANIC_SR_LOCAL_MEM_BASE, &out[n]);
+   n += pvr_volcanic_emit_wait(&out[n]);
+
+   /* Touching more registers than the job has would hit those of others. */
+   n += pvr_volcanic_emit_limm(0U,
+                               PVR_DW_TO_BYTES(PCO_VOLCANIC_SHARED_BLOCK_DWORDS),
+                               &out[n]);
+   n += pvr_volcanic_emit_mul_sr_sl0(3U, PCO_VOLCANIC_SR_SHARED_BLOCKS, &out[n]);
+   n += pvr_volcanic_emit_wait(&out[n]);
+
+   len = pco_volcanic_encode_dma(&(struct pco_volcanic_dma){
+      .op = store ? PCO_VOLCANIC_DMA_ST : PCO_VOLCANIC_DMA_LD,
+      .cc = PCO_VOLCANIC_CC_ALWAYS,
+      .sf = store ? 4U : 1U,
+      .fence_set = store ? 0U : 1U,
+      .cache_bypass = true,
+      .cache_coherent = true,
+      .data = store ? sh : pco_vreg_none(),
+      .index = pco_vreg_none(),
+      .addr_base = pco_vreg(PCO_VOLCANIC_BANK_TEMP, 0U),
+      .addr_off = pco_vreg(PCO_VOLCANIC_BANK_TEMP, 2U),
+      .dst = store ? pco_vreg_none() : sh,
+      .stride_src = pco_vreg(PCO_VOLCANIC_BANK_IMM, 1U),
+      .burst_bytes = pco_vreg(PCO_VOLCANIC_BANK_TEMP, 3U),
+      .elem_count = pco_vreg(PCO_VOLCANIC_BANK_IMM, 1U),
+      .aux_state = pco_vreg_none(),
+   }, &out[n]);
+   assert(len > 0U);
+   n += len;
+
+   len = pco_volcanic_encode_ctrl(&(struct pco_volcanic_ctrl){
+      .op = PCO_VOLCANIC_CTRL_END,
+      .fence_wait = 1U,
+   }, &out[n]);
+   assert(len > 0U);
+   n += len;
+   assert(n <= PVR_VOLCANIC_CDM_CSW_MAX_DWORDS);
+   return n;
+}
+
+static VkResult
+pvr_volcanic_upload_cdm_csw(struct pvr_device *device,
+                            pvr_dev_addr_t buf_va,
+                            bool store,
+                            struct pvr_suballoc_bo **usc_bo_out,
+                            struct pvr_pds_upload *pds_out)
+{
+   const struct pvr_device_info *dev_info = &device->pdevice->dev_info;
+   struct pvr_volcanic_compute_pds_prog pds = { 0 };
+   uint32_t words[PVR_VOLCANIC_CDM_CSW_MAX_DWORDS];
+   const uint32_t dwords =
+      pvr_volcanic_build_cdm_csw_usc(buf_va.addr, store, words);
+
+   VkResult result = pvr_gpu_upload_usc(device,
+                                        words,
+                                        PVR_DW_TO_BYTES(dwords),
+                                        pvr_get_slc_cache_line_size(dev_info),
+                                        usc_bo_out);
+   if (result != VK_SUCCESS)
+      return result;
+
+   pvr_volcanic_emit_fragment_pds(
+      dev_info,
+      PVR_DEV_ADDR((*usc_bo_out)->dev_addr.addr -
+                   device->heaps.usc_heap->base_addr.addr),
+      PVR_VOLCANIC_CDM_CSW_TEMPS,
+      false,
+      &pds);
+   return pvr_gpu_upload_pds(device,
+                             pds.data,
+                             pds.data_size_dw,
+                             16U,
+                             pds.code,
+                             pds.code_size_dw,
+                             16U,
+                             16U,
+                             pds_out);
+}
+
+static uint64_t
+pvr_volcanic_cdm_csw_pds0(const struct pvr_pds_upload *pds, bool fence)
+{
+   uint64_t word;
+
+   pvr_csb_pack (&word, CR_CDM_CONTEXT_PDS0, state) {
+      state.code_addr = PVR_DEV_ADDR(pds->code_offset);
+      state.data_addr = PVR_DEV_ADDR(pds->data_offset);
+      state.fence = fence;
+   }
+   return word;
+}
+
+static VkResult pvr_volcanic_compute_ctx_init_csw(
+   struct pvr_volcanic_compute_ctx *ctx,
+   struct pvr_volcanic_winsys_compute_ctx_static_state *state)
+{
+   struct pvr_device *device = ctx->device;
+   const struct pvr_device_info *dev_info = &device->pdevice->dev_info;
+   const uint32_t slot_size = PVR_VOLCANIC_CDM_CSW_CLUSTER_BYTES *
+                              PVR_GET_FEATURE_VALUE(dev_info, num_clusters, 1U);
+   uint32_t code[4], data[4];
+   VkResult result;
+
+   result = pvr_bo_alloc(device,
+                         device->heaps.general_heap,
+                         slot_size * 2ULL,
+                         pvr_get_slc_cache_line_size(dev_info),
+                         PVR_BO_ALLOC_FLAG_GPU_UNCACHED,
+                         &ctx->sr_state_bo);
+   if (result != VK_SUCCESS)
+      return result;
+
+   for (uint32_t i = 0U; i < 2U; i++) {
+      const pvr_dev_addr_t slot_va = PVR_DEV_ADDR_OFFSET(
+         ctx->sr_state_bo->vma->dev_addr, (uint64_t)i * slot_size);
+
+      result = pvr_volcanic_upload_cdm_csw(device,
+                                           slot_va,
+                                           true,
+                                           &ctx->csw_store_usc_bo[i],
+                                           &ctx->csw_store_pds[i]);
+      if (result != VK_SUCCESS)
+         return result;
+
+      result = pvr_volcanic_upload_cdm_csw(device,
+                                           slot_va,
+                                           false,
+                                           &ctx->csw_resume_usc_bo[i],
+                                           &ctx->csw_resume_pds[i]);
+      if (result != VK_SUCCESS)
+         return result;
+   }
+
+   pvr_volcanic_emit_compute_fence_pds(code, data);
+   /* Only the fence itself, there are no coefficients to skip here. */
+   result = pvr_gpu_upload_pds(device,
+                               data,
+                               ARRAY_SIZE(data),
+                               16U,
+                               &code[2],
+                               2U,
+                               16U,
+                               16U,
+                               &ctx->csw_terminate_pds);
+   if (result != VK_SUCCESS)
+      return result;
+
+   const uint32_t unified_size =
+      DIV_ROUND_UP(PVR_VOLCANIC_CDM_CSW_TEMPS,
+                   VOLCANIC_CR_CDM_CONTEXT_PDS1_UNIFIED_SIZE_UNIT_SIZE);
+
+   state->cdm_ctx_store_pds0 =
+      pvr_volcanic_cdm_csw_pds0(&ctx->csw_store_pds[0], true);
+   state->cdm_ctx_store_pds0_b =
+      pvr_volcanic_cdm_csw_pds0(&ctx->csw_store_pds[1], true);
+   pvr_csb_pack (&state->cdm_ctx_store_pds1, CR_CDM_CONTEXT_PDS1, pds1) {
+      pds1.pds_seq_dep = true;
+      pds1.unified_size = unified_size;
+      pds1.temp_size = 1U;
+      pds1.data_size = 1U;
+   }
+
+   state->cdm_ctx_terminate_pds =
+      pvr_volcanic_cdm_csw_pds0(&ctx->csw_terminate_pds, true);
+   pvr_csb_pack (&state->cdm_ctx_terminate_pds1, CR_CDM_TERMINATE_PDS1, pds1) {
+      pds1.pds_seq_dep = true;
+      /* Frees the shared registers. */
+      pds1.common_shared = true;
+      pds1.temp_size = 1U;
+      pds1.data_size = 1U;
+   }
+
+   state->cdm_ctx_resume_pds0 =
+      pvr_volcanic_cdm_csw_pds0(&ctx->csw_resume_pds[0], false);
+   state->cdm_ctx_resume_pds0_b =
+      pvr_volcanic_cdm_csw_pds0(&ctx->csw_resume_pds[1], false);
+   pvr_csb_pack (&state->cdm_ctx_resume_pds1, CR_CDM_CONTEXT_PDS1, pds1) {
+      pds1.unified_size = unified_size;
+      pds1.common_shared = true;
+      pds1.temp_size = 1U;
+      pds1.data_size = 1U;
+   }
+
+   return VK_SUCCESS;
+}
+
+static void pvr_volcanic_compute_ctx_fini_csw(struct pvr_volcanic_compute_ctx *ctx,
+                                              bool unquiesced)
+{
+   struct pvr_device *device = ctx->device;
+
+   pvr_volcanic_free_suballoc_maybe_unquiesced(
+      device, &ctx->csw_terminate_pds.pvr_bo, unquiesced);
+   for (uint32_t i = 0U; i < 2U; i++) {
+      pvr_volcanic_free_suballoc_maybe_unquiesced(
+         device, &ctx->csw_resume_pds[i].pvr_bo, unquiesced);
+      pvr_volcanic_free_suballoc_maybe_unquiesced(
+         device, &ctx->csw_resume_usc_bo[i], unquiesced);
+      pvr_volcanic_free_suballoc_maybe_unquiesced(
+         device, &ctx->csw_store_pds[i].pvr_bo, unquiesced);
+      pvr_volcanic_free_suballoc_maybe_unquiesced(
+         device, &ctx->csw_store_usc_bo[i], unquiesced);
+   }
+   if (ctx->sr_state_bo) {
+      if (unquiesced)
+         pvr_bo_free_unquiesced_host(device, ctx->sr_state_bo);
+      else
+         pvr_bo_free(device, ctx->sr_state_bo);
+   }
+}
+
+VkResult pvr_volcanic_compute_ctx_create(
+   struct pvr_device *device,
+   enum pvr_winsys_ctx_priority priority,
+   bool track_resets,
+   struct pvr_volcanic_compute_ctx **ctx_out)
+{
+   const struct pvr_device_info *dev_info = &device->pdevice->dev_info;
+   struct pvr_winsys_compute_ctx_create_info create_info = {
+      .priority = priority,
+   };
+   struct pvr_volcanic_compute_ctx *ctx;
+   VkResult result;
+
+   ctx = vk_zalloc(&device->vk.alloc,
+                   sizeof(*ctx),
+                   8,
+                   VK_SYSTEM_ALLOCATION_SCOPE_DEVICE);
+   if (!ctx)
+      return vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
+
+   ctx->device = device;
+
+   /* The winsys also uses the upper half of the buffer. */
+   assert(volcanic_get_cdm_context_resume_buffer_size(dev_info) <=
+          PVR_WINSYS_VOLCANIC_CDM_CSWITCH_UPPER_OFFSET);
+
+   result = pvr_bo_alloc(
+      device,
+      device->heaps.general_heap,
+      PVR_WINSYS_VOLCANIC_CDM_CSWITCH_BUFFER_SIZE,
+      volcanic_get_cdm_context_resume_buffer_alignment(dev_info),
+      PVR_BO_ALLOC_FLAG_CPU_MAPPED,
+      &ctx->context_state_bo);
+   if (result != VK_SUCCESS)
+      goto err_free_ctx;
+   memset(ctx->context_state_bo->bo->map,
+          0,
+          PVR_WINSYS_VOLCANIC_CDM_CSWITCH_BUFFER_SIZE);
+
+   if (track_resets) {
+      result =
+         pvr_volcanic_reset_status_bo_alloc(device, &ctx->reset_status_bo);
+      if (result != VK_SUCCESS)
+         goto err_free_bo;
+      create_info.reset_status_addr =
+         ctx->reset_status_bo->vma->dev_addr.addr;
+   }
+
+   result = pvr_volcanic_compute_ctx_init_csw(ctx,
+                                              &create_info.static_state.volcanic);
+   if (result != VK_SUCCESS)
+      goto err_free_csw;
+
+   result = device->ws->ops->compute_ctx_create(device->ws,
+                                                &create_info,
+                                                dev_info,
+                                                &ctx->ws_ctx);
+   if (result != VK_SUCCESS)
+      goto err_free_csw;
+
+   *ctx_out = ctx;
+   return VK_SUCCESS;
+
+err_free_csw:
+   pvr_volcanic_compute_ctx_fini_csw(ctx, false);
+   if (ctx->reset_status_bo)
+      pvr_bo_free(device, ctx->reset_status_bo);
+err_free_bo:
+   pvr_bo_free(device, ctx->context_state_bo);
+err_free_ctx:
+   vk_free(&device->vk.alloc, ctx);
+   return result;
+}
+
+void pvr_volcanic_compute_ctx_destroy(struct pvr_volcanic_compute_ctx *ctx)
+{
+   if (!ctx)
+      return;
+
+   if (ctx->ws_ctx)
+      ctx->device->ws->ops->compute_ctx_destroy(ctx->ws_ctx);
+
+   pvr_volcanic_compute_ctx_fini_csw(
+      ctx, ctx->device->ws->compute_teardown_unquiesced);
+
+   if (ctx->context_state_bo) {
+      if (ctx->device->ws->compute_teardown_unquiesced) {
+         simple_mtx_lock(&ctx->device->rs_mtx);
+         list_addtail(&ctx->context_state_bo->link,
+                      &ctx->device->volcanic_deferred_bos);
+         simple_mtx_unlock(&ctx->device->rs_mtx);
+      } else {
+         pvr_bo_free(ctx->device, ctx->context_state_bo);
+      }
+   }
+   if (ctx->reset_status_bo) {
+      if (ctx->device->ws->compute_teardown_unquiesced)
+         pvr_bo_free_unquiesced_host(ctx->device, ctx->reset_status_bo);
+      else
+         pvr_bo_free(ctx->device, ctx->reset_status_bo);
+   }
+
+   vk_free(&ctx->device->vk.alloc, ctx);
 }
 
 /* A geometry job can be switched out in the middle of a draw. The rest of the
@@ -593,23 +900,6 @@ err_free_callstack:
 err_free_ctx:
    vk_free(&device->vk.alloc, ctx);
    return result;
-}
-
-static void
-pvr_volcanic_free_suballoc_maybe_unquiesced(struct pvr_device *device,
-                                            struct pvr_suballoc_bo **bo_ptr,
-                                            bool unquiesced)
-{
-   if (!*bo_ptr)
-      return;
-
-   if (unquiesced) {
-      pvr_bo_free_unquiesced_host(device, (*bo_ptr)->bo);
-      vk_free(&device->vk.alloc, *bo_ptr);
-   } else {
-      pvr_bo_suballoc_free(*bo_ptr);
-   }
-   *bo_ptr = NULL;
 }
 
 void pvr_volcanic_render_ctx_destroy(struct pvr_volcanic_render_ctx *ctx)

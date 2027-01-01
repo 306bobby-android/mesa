@@ -223,11 +223,25 @@ VkResult pvr_srv_winsys_compute_ctx_create(
 
       pvr_srv_set_timeline_name(srv_ws, srv_ctx->timeline, "freepvr-cdm");
 
-      if (create_info->static_state.volcanic.cdm_ctx_terminate_pds) {
-         uint64_t tp0 = create_info->static_state.volcanic.cdm_ctx_terminate_pds;
-         uint64_t tp1 = create_info->static_state.volcanic.cdm_ctx_terminate_pds1;
-         memcpy(volcanic_ctx_data + 0x10, &tp0, sizeof(tp0));
-         memcpy(volcanic_ctx_data + 0x18, &tp1, sizeof(tp1));
+      if (pvr_volcanic_srv_get_cdm_layout(srv_ws->abi,
+                                          dev_info,
+                                          srv_ws->ddk26_release_cdm_v2) ==
+          PVR_VOLCANIC_SRV_CDM_LAYOUT_CSF5_DDK25) {
+         const struct pvr_volcanic_winsys_compute_ctx_static_state *state =
+            &create_info->static_state.volcanic;
+         const struct pvr_volcanic_fwif_cdm_ctx_ddk25 ctx_state = {
+            .store_pds0 = state->cdm_ctx_store_pds0,
+            .store_pds1 = state->cdm_ctx_store_pds1,
+            .terminate_pds0 = state->cdm_ctx_terminate_pds,
+            .terminate_pds1 = state->cdm_ctx_terminate_pds1,
+            .resume_pds0 = state->cdm_ctx_resume_pds0,
+            .store_pds0_b = state->cdm_ctx_store_pds0_b,
+            .resume_pds0_b = state->cdm_ctx_resume_pds0_b,
+         };
+
+         STATIC_ASSERT(sizeof(ctx_state) == sizeof(volcanic_ctx_data));
+         memcpy(volcanic_ctx_data, &ctx_state, sizeof(ctx_state));
+         srv_ctx->cdm_resume_pds1 = state->cdm_ctx_resume_pds1;
       }
 
       if (pvr_volcanic_uses_umq(dev_info)) {
@@ -752,6 +766,7 @@ VkResult pvr_volcanic_srv_winsys_compute_submit(
                : 0ULL,
          .snapshot_buffer_addr = cdm_context_state_base,
          .shared_dwords = submit_info->volcanic_shared_dwords,
+         .resume_pds1 = srv_ctx->cdm_resume_pds1,
          .prevent_all_overlap = submit_info->flags.prevent_all_overlap,
       };
 

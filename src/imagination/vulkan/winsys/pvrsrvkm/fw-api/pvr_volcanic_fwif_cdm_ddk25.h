@@ -24,7 +24,8 @@ struct pvr_volcanic_fwif_cmd_cdm_ddk25 {
    uint64_t tpu_yuv_csc_coeff;
    uint64_t cdm_ctrl_stream_base;
    uint64_t cdm_context_state_base;
-   uint64_t usc_shared_alloc;
+   /* Includes the allocation of the shared registers. */
+   uint64_t resume_pds1;
    uint64_t cdm_snapshot_buffer;
    uint32_t cdm_item;
    uint32_t pad_3c;
@@ -36,6 +37,18 @@ struct pvr_volcanic_fwif_cmd_cdm_ddk25 {
    uint64_t reserved_50;
    /* Only used by secure kicks. */
    uint64_t secure_csw[4];
+};
+
+/* Context switch programs, given when the context is created. */
+struct pvr_volcanic_fwif_cdm_ctx_ddk25 {
+   uint64_t store_pds0;
+   uint64_t store_pds1;
+   uint64_t terminate_pds0;
+   uint64_t terminate_pds1;
+   uint64_t resume_pds0;
+   uint64_t store_pds0_b;
+   uint64_t resume_pds0_b;
+   uint64_t reserved_38[8];
 };
 
 #define PVR_VOLCANIC_CDM_DDK25_FLAG_PREVENT_ALL_OVERLAP BITFIELD_BIT(1U)
@@ -64,6 +77,7 @@ struct pvr_volcanic_cdm_ddk25_info {
    uint64_t context_state_addr;
    uint64_t snapshot_buffer_addr;
    uint32_t shared_dwords;
+   uint32_t resume_pds1;
    /* 0 leaves both the task range limit and stride to the firmware. */
    uint32_t task_stride;
    bool prevent_all_overlap;
@@ -105,7 +119,8 @@ pvr_volcanic_cdm_ddk25_build(const struct pvr_volcanic_cdm_ddk25_info *info,
    cmd->tpu_yuv_csc_coeff = info->yuv_csc_coeff_addr >> 2;
    cmd->cdm_ctrl_stream_base = info->ctrl_stream_addr;
    cmd->cdm_context_state_base = info->context_state_addr;
-   cmd->usc_shared_alloc =
+   cmd->resume_pds1 =
+      info->resume_pds1 |
       pvr_volcanic_cdm_ddk25_shared_alloc(info->shared_dwords);
    cmd->cdm_snapshot_buffer = info->snapshot_buffer_addr;
 

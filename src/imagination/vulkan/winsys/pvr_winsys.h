@@ -300,6 +300,8 @@ struct pvr_winsys_compute_ctx_create_info {
 
          uint64_t cdm_ctx_resume_pds0;
          uint64_t cdm_ctx_resume_pds0_b;
+         /* Without the size of the shared registers, which is set per job. */
+         uint32_t cdm_ctx_resume_pds1;
       } volcanic;
    } static_state;
 };
