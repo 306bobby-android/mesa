@@ -1223,7 +1223,8 @@ nir_lower_blend_instr(nir_builder *b, nir_intrinsic_instr *store, void *data)
    blended = nir_color_mask(b, blended, dst, options->rt[rt].colormask);
 
    /* Shave off any components we don't want to store */
-   const unsigned num_components = util_format_get_nr_components(format);
+   const unsigned num_components =
+      util_format_is_alpha(format) ? 4 : util_format_get_nr_components(format);
    blended = nir_trim_vector(b, blended, num_components);
 
    /* Grow or shrink the store destination as needed */
