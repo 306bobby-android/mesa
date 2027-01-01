@@ -285,6 +285,7 @@ static void pvr_physical_device_get_supported_extensions(
       /* Its masks have 64 bits in GLSL, but Volcanic subgroups are larger. */
       .EXT_shader_subgroup_ballot = !is_volcanic,
       .EXT_shader_subgroup_vote = true,
+      .EXT_shader_tile_image = is_volcanic,
       .EXT_shader_viewport_index_layer = false,
       .EXT_subgroup_size_control = true,
       .EXT_subpass_merge_feedback = is_volcanic,
@@ -603,6 +604,11 @@ static void pvr_physical_device_get_supported_features(
 
       /* VK_EXT_image_compression_control */
       .imageCompressionControl = is_volcanic,
+
+      /* VK_EXT_shader_tile_image */
+      .shaderTileImageColorReadAccess = is_volcanic,
+      .shaderTileImageDepthReadAccess = is_volcanic,
+      .shaderTileImageStencilReadAccess = is_volcanic,
 
       /* VK_EXT_subpass_merge_feedback */
       .subpassMergeFeedback = is_volcanic,
@@ -1282,6 +1288,11 @@ static bool pvr_physical_device_get_properties(
 
       /* Vulkan 1.2 / VK_KHR_timeline_semaphore */
       .maxTimelineSemaphoreValueDifference = UINT64_MAX,
+
+      /* VK_EXT_shader_tile_image */
+      .shaderTileImageCoherentReadAccelerated = is_volcanic,
+      .shaderTileImageReadSampleFromPixelRateInvocation = false,
+      .shaderTileImageReadFromHelperInvocation = false,
 
       /* Vulkan 1.3 / VK_EXT_texel_buffer_alignment */
       .storageTexelBufferOffsetAlignmentBytes = PVR_TEXEL_BUFFER_OFFSET_ALIGNMENT,

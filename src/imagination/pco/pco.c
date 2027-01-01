@@ -157,6 +157,11 @@ const nir_shader_compiler_options *pco_ctx_nir_options(const pco_ctx *ctx)
    return ctx ? &ctx->nir_options : pco_nir_options();
 }
 
+const struct pvr_device_info *pco_ctx_dev_info(const pco_ctx *ctx)
+{
+   return ctx->dev_info;
+}
+
 uint32_t pco_ctx_subgroup_size(const pco_ctx *ctx)
 {
    if (!ctx || !ctx->dev_info)

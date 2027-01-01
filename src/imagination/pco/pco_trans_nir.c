@@ -3436,7 +3436,7 @@ static pco_instr *lower_isp_feedback(trans_ctx *tctx,
    bool does_discard = !nir_src_is_undef(intr->src[0]);
    bool does_depthf = !nir_src_is_undef(intr->src[1]);
 
-   if (!does_discard && !does_depthf)
+   if (!does_discard && !does_depthf && !tctx->shader->data.fs.uses.tile_image_ds)
       return NULL;
 
    if (does_discard) {
@@ -3883,6 +3883,12 @@ static pco_instr *trans_intr(trans_ctx *tctx, nir_intrinsic_instr *intr)
    case nir_intrinsic_load_output:
       assert(tctx->stage == MESA_SHADER_FRAGMENT);
       instr = trans_load_output_fs(tctx, intr, dest);
+      break;
+
+   case nir_intrinsic_load_tile_image:
+      instr = pco_isp_read(
+         &tctx->b, dest,
+         pco_ref_imm32(nir_intrinsic_io_semantics(intr).location == FRAG_RESULT_STENCIL));
       break;
 
    case nir_intrinsic_dummy_load_store_pco: {

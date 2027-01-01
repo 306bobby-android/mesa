@@ -2834,6 +2834,8 @@ pvr_volcanic_hash_graphics_pipeline(struct pvr_device *device,
    _mesa_blake3_update(&ctx,
                        pipeline->graphics.color_attachment_locations,
                        sizeof(pipeline->graphics.color_attachment_locations));
+   _mesa_blake3_update(&ctx, &pipeline->graphics.depth_bits,
+                       sizeof(pipeline->graphics.depth_bits));
 
    const VkPipelineShaderStageCreateInfo *stages[5] = {
       vs_stage, tcs_stage, tes_stage, gs_stage, fs_stage,
@@ -4411,6 +4413,39 @@ static uint32_t generic_varying_slots(const nir_variable *var)
    return BITFIELD_RANGE(slot, MIN2(count, MAX_VARYING - slot));
 }
 
+/* Where VK_EXT_shader_tile_image finds the color attachments. */
+static void
+pvr_volcanic_setup_tile_image(const struct pvr_volcanic_pipeline *pipeline,
+                              const struct pvr_device_info *dev_info,
+                              pco_data *data)
+{
+   const unsigned rt_count = MIN2(pipeline->graphics.color_attachment_count,
+                                  PVR_VOLCANIC_MAX_COLOR_ATTACHMENTS);
+   struct pvr_volcanic_mrt_layout mrt;
+   pvr_volcanic_alloc_mrt_layout(dev_info, pipeline->graphics.color_formats,
+                                 rt_count, &mrt);
+
+   data->fs.ia_by_location = true;
+   data->fs.ia_num_tile_buffers = mrt.num_tile_buffers;
+   data->fs.tile_depth_bits = pipeline->graphics.depth_bits;
+   for (unsigned a = 0U; a < rt_count; a++) {
+      const struct pvr_volcanic_mrt_rt *rt = &mrt.rts[a];
+      const uint8_t loc = pipeline->graphics.color_attachment_locations[a];
+      if (loc >= ARRAY_SIZE(data->fs.ia_formats) ||
+          pipeline->graphics.color_formats[a] == VK_FORMAT_UNDEFINED)
+         continue;
+      data->fs.ia_formats[loc] =
+         vk_format_to_pipe_format(pipeline->graphics.color_formats[a]);
+      data->fs.ias_onchip[loc] = (pco_range){
+         .start = rt->pout_or_tb,
+         .offset = rt->offset_dw,
+         .count = rt->dwords,
+      };
+      if (rt->in_tile_buffer)
+         data->fs.ia_tile_buffers |= BITFIELD_BIT(loc);
+   }
+}
+
 static void lower_fragment_ex(struct pvr_volcanic_pipeline *pipeline,
                               pco_ctx *ctx, nir_shader *vs, nir_shader *fs,
                               pco_data *data, bool force_depth_clamp)
@@ -4430,6 +4465,8 @@ static void lower_fragment_ex(struct pvr_volcanic_pipeline *pipeline,
       data->fs.depth_clamp = (pco_range){ .start = start + 4, .count = 2 };
       data->common.shareds = data->common.preamble.count = start + count;
    }
+   if (pipeline)
+      pvr_volcanic_setup_tile_image(pipeline, pco_ctx_dev_info(ctx), data);
    pco_lower_nir(ctx, fs, data);
 }
 
@@ -4464,8 +4501,10 @@ pvr_volcanic_lower_gpl_fragment(struct pvr_volcanic_pipeline *pipeline,
 {
    if (depth_clamp)
       lower_fragment_ex(pipeline, ctx, NULL, fs, data, true);
-   else
+   else {
+      pvr_volcanic_setup_tile_image(pipeline, pco_ctx_dev_info(ctx), data);
       pco_lower_nir(ctx, fs, data);
+   }
 }
 
 static bool
@@ -11500,6 +11539,7 @@ static void pvr_volcanic_init_color_attachments(
 {
    pipeline->graphics.color_attachment_count = 0U;
    pipeline->graphics.preserved_attachments = 0U;
+   pipeline->graphics.depth_bits = 0U;
    memset(pipeline->graphics.color_formats, 0,
           sizeof(pipeline->graphics.color_formats));
    memset(pipeline->graphics.color_attachment_locations,
@@ -11528,6 +11568,18 @@ static void pvr_volcanic_init_color_attachments(
 
    const VkPipelineRenderingCreateInfo *rendering =
       vk_find_struct_const(info->pNext, PIPELINE_RENDERING_CREATE_INFO);
+   switch (rendering ? rendering->depthAttachmentFormat : VK_FORMAT_UNDEFINED) {
+   case VK_FORMAT_D16_UNORM:
+   case VK_FORMAT_D16_UNORM_S8_UINT:
+      pipeline->graphics.depth_bits = 16U;
+      break;
+   case VK_FORMAT_X8_D24_UNORM_PACK32:
+   case VK_FORMAT_D24_UNORM_S8_UINT:
+      pipeline->graphics.depth_bits = 24U;
+      break;
+   default:
+      break;
+   }
    if (rendering && rendering->colorAttachmentCount &&
        rendering->pColorAttachmentFormats) {
       pipeline->graphics.color_attachment_count =
@@ -11875,6 +11927,7 @@ static VkResult pvr_volcanic_gpl_merge_library(
          dst->graphics.fs_writes_memory = src->graphics.fs_writes_memory;
          dst->graphics.fs_sample_rate = src->graphics.fs_sample_rate;
          dst->graphics.fs_needs_samples = src->graphics.fs_needs_samples;
+         dst->graphics.fs_tile_image = src->graphics.fs_tile_image;
          memcpy(dst->graphics.fs_desc_set_used, src->graphics.fs_desc_set_used,
                 sizeof(dst->graphics.fs_desc_set_used));
          memcpy(dst->graphics.fs_desc_set_in_memory,
@@ -11944,6 +11997,7 @@ static VkResult pvr_volcanic_gpl_merge_library(
 
    if (lf & VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_OUTPUT_INTERFACE_BIT_EXT) {
       dst->graphics.color_attachment_count = src->graphics.color_attachment_count;
+      dst->graphics.depth_bits = src->graphics.depth_bits;
       memcpy(dst->graphics.color_formats, src->graphics.color_formats,
              sizeof(dst->graphics.color_formats));
       memcpy(dst->graphics.color_attachment_locations,
@@ -12066,6 +12120,7 @@ struct pvr_volcanic_gpl_fs_cache_hdr {
    bool fs_writes_memory;
    bool fs_sample_rate;
    bool fs_needs_samples;
+   bool fs_tile_image;
    bool fs_desc_set_used[PVR_MAX_DESCRIPTOR_SETS];
    bool fs_desc_set_in_memory[PVR_MAX_DESCRIPTOR_SETS];
    uint32_t fs_desc_set_sh_start[PVR_MAX_DESCRIPTOR_SETS];
@@ -12868,6 +12923,7 @@ static VkResult pvr_volcanic_gpl_compile_fs_lib(
                   pipeline->graphics.fs_writes_memory = hdr->fs_writes_memory;
                   pipeline->graphics.fs_sample_rate = hdr->fs_sample_rate;
                   pipeline->graphics.fs_needs_samples = hdr->fs_needs_samples;
+                  pipeline->graphics.fs_tile_image = hdr->fs_tile_image;
                   memcpy(pipeline->graphics.fs_desc_set_used, hdr->fs_desc_set_used,
                          sizeof(hdr->fs_desc_set_used));
                   memcpy(pipeline->graphics.fs_desc_set_in_memory,
@@ -13279,8 +13335,10 @@ static VkResult pvr_volcanic_gpl_compile_fs_lib(
    }
    const unsigned max_samples =
       PVR_GET_FEATURE_VALUE(&device->pdevice->dev_info, max_multisample, 4U);
+   pipeline->graphics.fs_tile_image = sdata->fs.uses.tile_image;
    const bool may_relink =
       pipeline->graphics.fs_needs_samples ||
+      pipeline->graphics.fs_tile_image ||
       pipeline->graphics.fs_usc_temps > PCO_VOLCANIC_MAX_PIXEL_TEMPS / max_samples ||
       device->vk.enabled_features.extendedDynamicState3DepthClampEnable;
    if (!linking && (retain_lto || needs_prim_id || may_relink)) {
@@ -13350,6 +13408,7 @@ static VkResult pvr_volcanic_gpl_compile_fs_lib(
          hdr->fs_writes_memory = pipeline->graphics.fs_writes_memory;
          hdr->fs_sample_rate = pipeline->graphics.fs_sample_rate;
          hdr->fs_needs_samples = pipeline->graphics.fs_needs_samples;
+         hdr->fs_tile_image = pipeline->graphics.fs_tile_image;
          memcpy(hdr->fs_desc_set_used, pipeline->graphics.fs_desc_set_used,
                 sizeof(hdr->fs_desc_set_used));
          memcpy(hdr->fs_desc_set_in_memory, pipeline->graphics.fs_desc_set_in_memory,
@@ -13746,6 +13805,8 @@ static VkResult pvr_volcanic_gpl_get_fs_epilogue(
          blend_const_sh_base,
          fs_meta_sh_start,
          shareds,
+         pipeline->graphics.fs_tile_buffers_start,
+         pipeline->graphics.fs_tile_buffers_count,
       };
       _mesa_blake3_update(&bctx, &magic, sizeof(magic));
       _mesa_blake3_update(&bctx, &version, sizeof(version));
@@ -13989,6 +14050,15 @@ static VkResult pvr_volcanic_gpl_get_fs_epilogue(
          };
       }
    }
+   if (pipeline->graphics.fs_tile_buffers_count) {
+      /* The body reads them and has the addresses already. */
+      epilog_data.fs.num_tile_buffers = 0U;
+      epilog_data.fs.tile_buffers = (pco_range){
+         .start = pipeline->graphics.fs_tile_buffers_start,
+         .count = pipeline->graphics.fs_tile_buffers_count,
+         .stride = 2U,
+      };
+   }
    pvr_volcanic_alloc_shader_constants(&epilog_data, MESA_SHADER_FRAGMENT);
 
    pco_shader *epilog_shader = pco_trans_nir(ctx, b.shader, &epilog_data, mem_ctx);
@@ -14209,7 +14279,8 @@ static VkResult pvr_volcanic_gpl_finish_fast_link_fs(
       !sample_rate ||
       pipeline->graphics.fs_usc_temps <= PCO_VOLCANIC_MAX_PIXEL_TEMPS / samples;
    if (pipeline->graphics.lto_fs_nir_blob &&
-       (depth_clamp || needs_samples || !temps_fit)) {
+       (depth_clamp || needs_samples || !temps_fit ||
+        pipeline->graphics.fs_tile_image)) {
       vk_free2(&device->vk.alloc, allocator, pipeline->graphics.fs_binary_copy);
       pipeline->graphics.fs_binary_copy = NULL;
       pipeline->graphics.fs_fragcoord_vp_start = 0U;
@@ -14217,7 +14288,9 @@ static VkResult pvr_volcanic_gpl_finish_fast_link_fs(
       VkResult res = pvr_volcanic_gpl_compile_fs_lib(
          device, cache, false, pipeline, NULL, NULL,
          pipeline->graphics.fs_layout ? pipeline->graphics.fs_layout : pipeline->layout,
-         false, false, sample_rate || needs_samples ? samples : 1U, depth_clamp,
+         false, false,
+         sample_rate || needs_samples || pipeline->graphics.fs_tile_image ? samples : 1U,
+         depth_clamp,
          allocator, mem_ctx, NULL);
       if (res != VK_SUCCESS)
          return res;
@@ -14594,8 +14667,11 @@ static VkResult pvr_volcanic_gpl_link_lto(
    for (uint32_t u = 0U; u < rt_count; u++) {
       const enum pipe_format pfmt =
          vk_format_to_pipe_format(pipeline->graphics.color_formats[u]);
-      fs_data.fs.output_formats[FRAG_RESULT_DATA0 + u] = pfmt;
-      fs_data.fs.blend_opts.rt[u].format = pfmt;
+      const uint8_t loc = pipeline->graphics.color_attachment_locations[u];
+      if (loc >= PVR_VOLCANIC_MAX_COLOR_ATTACHMENTS)
+         continue;
+      fs_data.fs.output_formats[FRAG_RESULT_DATA0 + loc] = pfmt;
+      fs_data.fs.blend_opts.rt[loc].format = pfmt;
    }
    const pco_data lto_fs_data_init = fs_data;
    const bool lto_has_aux = tcs_nir || tes_nir || gs_nir;

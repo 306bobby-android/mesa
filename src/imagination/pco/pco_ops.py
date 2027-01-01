@@ -424,6 +424,8 @@ O_LD_BUFFER = hw_op('ld.buffer', OM_ALU_RPT1 + [OM_MCU_CACHE_MODE_LD], 1, 4)
 O_KEEP_DMA_OFFSET = hw_op('keep.dma.offset', [], 0, 1)
 O_PIXOUT_BLEND = hw_op('pixout.blend', [], 1, 2)
 O_PIXEL_POS = hw_op('pixel.pos', [], 1)
+# source is 0 for depth, 1 for stencil
+O_ISP_READ = hw_op('isp.read', [], 1, 1)
 O_LD_BOUNDED = hw_op('ld.bounded', OM_ALU_RPT1 + [OM_MCU_CACHE_MODE_LD], 1, 6)
 O_LD_BLOCK = hw_op('ld.block', OM_ALU_RPT1 + [OM_MCU_CACHE_MODE_LD], 1, 6)
 O_LD_WGID = hw_op('ld.wgid', OM_ALU_RPT1, 1, 1)

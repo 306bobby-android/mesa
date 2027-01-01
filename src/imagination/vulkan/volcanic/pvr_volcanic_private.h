@@ -341,6 +341,8 @@ struct pvr_volcanic_pipeline {
          bool sample_shading_enable;
          bool fs_sample_rate;
          bool fs_needs_samples; /* Compiled for one sample, but depends on the count. */
+         bool fs_tile_image; /* Has to know the attachments it reads. */
+         uint8_t depth_bits; /* Of a UNORM format, zero otherwise. */
          VkPrimitiveTopology topology;
          bool provoking_last;
          VkPolygonMode polygon_mode;

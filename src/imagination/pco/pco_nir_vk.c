@@ -307,7 +307,8 @@ lower_image_derefs(nir_builder *b, nir_intrinsic_instr *intr, pco_data *data)
          if (elem_idx < ARRAY_SIZE(data->fs.ia_formats) &&
              ia_idx < ARRAY_SIZE(data->fs.ia_formats) - elem_idx) {
             ia_idx += (unsigned)elem_idx;
-            onchip = data->fs.ia_formats[ia_idx] != PIPE_FORMAT_NONE;
+            onchip = !data->fs.ia_by_location &&
+                     data->fs.ia_formats[ia_idx] != PIPE_FORMAT_NONE;
 
             bool is_stencil = data->fs.ia_has_stencil & BITFIELD_BIT(ia_idx);
             is_stencil &= glsl_get_sampler_result_type(

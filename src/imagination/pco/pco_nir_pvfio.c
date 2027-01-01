@@ -637,13 +637,18 @@ static bool lower_isp_fb(nir_builder *b, struct pfo_state *state)
       state->depth_feedback_src = nir_fsat(b, state->depth_feedback_src);
    }
 
-   if (discard_cond || state->depth_feedback_src) {
+   /* The depth and stencil tests of a shader that reads the old values are held
+    * back until its feedback.
+    */
+   const bool release = state->fs->uses.tile_image_ds &&
+                        !shader->info.fs.early_fragment_tests;
+   if (discard_cond || state->depth_feedback_src || release) {
       nir_isp_feedback_pco(b,
             discard_cond ? discard_cond : undef,
             state->depth_feedback_src ? state->depth_feedback_src : undef);
    }
 
-   state->fs->uses.discard = !!discard_cond;
+   state->fs->uses.discard = discard_cond || release;
    state->fs->uses.depth_feedback = !!state->depth_feedback_src;
 
    return true;

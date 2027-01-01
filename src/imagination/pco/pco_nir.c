@@ -624,7 +624,8 @@ static void gather_fs_data(nir_shader *nir, pco_data *data)
    }
 
    data->fs.uses.fbfetch = nir->info.fs.uses_fbfetch_output;
-   data->fs.uses.fbfetch |= data->fs.meta_present.color_write_enable;
+   data->fs.uses.fbfetch |= data->fs.meta_present.color_write_enable ||
+                            data->fs.uses.tile_image;
    /* A blended output write depends on the old value just as well. */
    for (unsigned i = 0; i < ARRAY_SIZE(data->fs.hw_blend); ++i)
       data->fs.uses.fbfetch |= data->fs.hw_blend[i] != 0;
@@ -4356,6 +4357,118 @@ static void volcanic_pick_hw_blend(const nir_shader *nir, pco_fs_data *fs,
    }
 }
 
+struct tile_image_state {
+   pco_fs_data *fs;
+   nir_def *color[8];
+   nir_def *ds[2];
+};
+
+static nir_def *load_tile_color(nir_builder *b, struct tile_image_state *state,
+                                unsigned loc, nir_alu_type type)
+{
+   if (state->color[loc])
+      return state->color[loc];
+
+   const enum pipe_format format = state->fs->ia_formats[loc];
+   nir_def *color = nir_load_output(
+      b, 4, 32, nir_imm_int(b, 0), .base = loc, .dest_type = type | 32,
+      .io_semantics = { .location = FRAG_RESULT_COLOR, .num_slots = 1,
+                        .fb_fetch_output = true });
+
+   /* The tile holds these with more precision and range. */
+   if (format == PIPE_FORMAT_R10G10B10A2_UNORM ||
+       format == PIPE_FORMAT_B10G10R10A2_UNORM) {
+      nir_def *scale = nir_imm_vec4(b, 1023.0f, 1023.0f, 1023.0f, 3.0f);
+      nir_def *codes = nir_fround_even(b, nir_fmul(b, nir_fsat(b, color), scale));
+      color = nir_fdiv(b, codes, scale);
+   } else if (format == PIPE_FORMAT_R11G11B10_FLOAT) {
+      color = nir_fmax_imm(b, color, 0.0);
+   }
+
+   if (state->fs->ia_tile_buffers & BITFIELD_BIT(loc))
+      state->fs->num_tile_buffers = state->fs->ia_num_tile_buffers;
+   return state->color[loc] = color;
+}
+
+/* Every fragment waits for the ones before it, but only once. Read everything
+ * at the start, where the wait covers all paths through the shader.
+ */
+static bool lower_tile_image(nir_builder *b, nir_intrinsic_instr *intr, void *cb_data)
+{
+   if (intr->intrinsic != nir_intrinsic_load_tile_image)
+      return false;
+
+   struct tile_image_state *state = cb_data;
+   const gl_frag_result location = nir_intrinsic_io_semantics(intr).location;
+   nir_def *value;
+
+   if (location >= FRAG_RESULT_DATA0) {
+      const nir_alu_type type =
+         nir_alu_type_get_base_type(nir_intrinsic_dest_type(intr));
+      const unsigned base = location - FRAG_RESULT_DATA0;
+      const bool direct = nir_src_is_const(intr->src[0]);
+      const unsigned first = base + (direct ? nir_src_as_uint(intr->src[0]) : 0);
+      if (first >= ARRAY_SIZE(state->color)) {
+         nir_def_replace(&intr->def, nir_undef(b, intr->def.num_components,
+                                              intr->def.bit_size));
+         return true;
+      }
+
+      b->cursor = nir_before_impl(b->impl);
+      value = load_tile_color(b, state, first, type);
+      for (unsigned i = first + 1; !direct && i < ARRAY_SIZE(state->color); i++) {
+         if (state->fs->ia_formats[i] == PIPE_FORMAT_NONE)
+            continue;
+         b->cursor = nir_before_impl(b->impl);
+         nir_def *color = load_tile_color(b, state, i, type);
+         b->cursor = nir_before_instr(&intr->instr);
+         value = nir_bcsel(b, nir_ieq_imm(b, intr->src[0].ssa, i - base), color, value);
+      }
+
+      b->cursor = nir_before_instr(&intr->instr);
+      value = nir_trim_vector(b, value, intr->def.num_components);
+      if (intr->def.bit_size != 32)
+         value = nir_convert_to_bit_size(b, value, type, intr->def.bit_size);
+   } else {
+      const bool stencil = location == FRAG_RESULT_STENCIL;
+      if (!state->ds[stencil]) {
+         b->cursor = nir_before_impl(b->impl);
+         nir_def *ds = nir_load_tile_image(
+            b, 1, 32, nir_imm_int(b, 0), nir_imm_int(b, 0),
+            .dest_type = stencil ? nir_type_uint32 : nir_type_float32,
+            .io_semantics = { .location = location, .num_slots = 1 });
+         if (stencil)
+            ds = nir_iand_imm(b, ds, 0xff);
+         else if (state->fs->tile_depth_bits)
+            ds = nir_fmul_imm(b, nir_u2f32(b, ds),
+                              1.0 / BITFIELD_MASK(state->fs->tile_depth_bits));
+         state->ds[stencil] = ds;
+         state->fs->uses.tile_image_ds = true;
+      }
+      b->cursor = nir_before_instr(&intr->instr);
+      value = state->ds[stencil];
+      if (intr->def.bit_size != 32)
+         value = nir_convert_to_bit_size(b, value, stencil ? nir_type_uint : nir_type_float,
+                                         intr->def.bit_size);
+   }
+
+   nir_def_replace(&intr->def, value);
+   return true;
+}
+
+static bool pco_nir_lower_tile_image(nir_shader *nir, pco_fs_data *fs)
+{
+   struct tile_image_state state = { .fs = fs };
+   if (!nir_shader_intrinsics_pass(nir, lower_tile_image, nir_metadata_control_flow, &state))
+      return false;
+
+   fs->uses.tile_image = true;
+   /* Reads the sample that the shader runs for. */
+   if (fs->rasterization_samples > 1)
+      fs->uses.sample_shading = true;
+   return true;
+}
+
 /* gl_FragCoord.xy is the pixel center without sample shading. */
 static bool center_fragcoord_xy(nir_builder *b, nir_intrinsic_instr *intr, UNUSED void *data)
 {
@@ -4908,6 +5021,10 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
          is_volcanic && !internal && data->fs.rasterization_samples > 1 &&
          !data->fs.uses.sample_shading && !nir->info.fs.uses_sample_shading &&
          BITSET_TEST(nir->info.system_values_read, SYSTEM_VALUE_SAMPLE_MASK_IN);
+      if (is_volcanic && !internal)
+         NIR_PASS(_, nir, pco_nir_lower_tile_image, &data->fs);
+      const bool reads_late_ds =
+         data->fs.uses.tile_image_ds && !nir->info.fs.early_fragment_tests;
       const bool writes_sample_mask =
          (nir->info.outputs_written &
           BITFIELD64_BIT(FRAG_RESULT_SAMPLE_MASK)) != 0;
@@ -4926,13 +5043,13 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
       const bool color_only_discard =
          is_volcanic && !internal && data->fs.uses.color_only_discard &&
          data->fs.rasterization_samples <= 1U &&
-         !writes_sample_mask && !reads_coverage_or_helper &&
+         !writes_sample_mask && !reads_coverage_or_helper && !reads_late_ds &&
          !data->fs.uses.alpha_to_coverage &&
          !writes_depth && !nir->info.writes_memory &&
          data->fs.z_replicate == ~0u;
       const bool no_isp_feedback =
          is_volcanic && !internal && !data->fs.depth_clamp.count &&
-         !writes_sample_mask &&
+         !writes_sample_mask && !reads_late_ds &&
          (!nir->info.fs.uses_discard || color_only_discard) &&
          !data->fs.uses.alpha_to_coverage && !writes_depth &&
          !nir->info.writes_memory && data->fs.z_replicate == ~0u;

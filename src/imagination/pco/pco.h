@@ -113,6 +113,7 @@ const nir_shader_compiler_options *pco_nir_options(void);
 const struct spirv_to_nir_options *pco_ctx_spirv_options(const pco_ctx *ctx);
 const nir_shader_compiler_options *pco_ctx_nir_options(const pco_ctx *ctx);
 uint32_t pco_ctx_subgroup_size(const pco_ctx *ctx);
+const struct pvr_device_info *pco_ctx_dev_info(const pco_ctx *ctx);
 
 void pco_preprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data);
 void pco_nir_opt(pco_ctx *ctx, nir_shader *nir, pco_data *data, bool algebraic);

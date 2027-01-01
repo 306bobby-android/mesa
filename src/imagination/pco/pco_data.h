@@ -126,6 +126,9 @@ typedef struct _pco_fs_data {
 
    uint8_t ia_tile_buffers;
    uint8_t ia_has_stencil;
+   unsigned ia_num_tile_buffers;
+   bool ia_by_location; /** For tile images, input attachments are in memory. */
+   uint8_t tile_depth_bits; /** Zero if the tile holds the depth as a float. */
 
    unsigned num_tile_buffers;
 
@@ -164,6 +167,8 @@ typedef struct _pco_fs_data {
       bool olchk_skip;
       bool no_isp_feedback;
       bool color_only_discard;
+      bool tile_image; /** Reads its attachments from the tile. */
+      bool tile_image_ds;
    } uses;
 
    struct {

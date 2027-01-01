@@ -18114,6 +18114,23 @@ imadd64_unfolded:
       break;
    }
 
+   case PCO_OP_ISP_READ: {
+      struct pco_volcanic_reg dst;
+      if (!vmap_ref(vc, instr->dest[0], &dst) ||
+          !vemit_ensure_olchk(vc) ||
+          !vemit_emi(vc, (struct pco_volcanic_emi){
+             .op = pco_ref_get_imm(instr->src[0]) ? PCO_VOLCANIC_EMI_ISP_READ_STENCIL
+                                                  : PCO_VOLCANIC_EMI_ISP_READ_DEPTH,
+             .cc = PCO_VOLCANIC_CC_ALWAYS,
+             .sf = PCO_VOLCANIC_SF_1,
+             .src0 = pco_vreg_none(),
+             .src1 = pco_vreg_none(),
+             .dst = dst,
+          }))
+         return false;
+      break;
+   }
+
    case PCO_OP_PIXOUT_BLEND: {
       const uint32_t blend = pco_ref_get_imm(instr->src[1]);
       struct pco_volcanic_reg color;
@@ -20714,7 +20731,8 @@ bool pco_encode_volcanic_shader(pco_ctx *ctx, pco_shader *shader)
             if (instr->op == PCO_OP_SETL || instr->op == PCO_OP_SAVL) {
                vc.func_uses_setl = true;
             }
-            if (instr->op == PCO_OP_DEPTHF || instr->op == PCO_OP_ALPHAF) {
+            if (instr->op == PCO_OP_DEPTHF || instr->op == PCO_OP_ALPHAF ||
+                instr->op == PCO_OP_ISP_READ) {
                vc.func_has_isp_fb = true;
             }
             if (!vc.func_has_pout) {
