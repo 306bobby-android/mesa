@@ -123,6 +123,7 @@ struct pvr_volcanic_deferred_mem_bo {
 struct pvr_volcanic_shared_scratch {
    struct pvr_bo *bo;
    uint32_t stride; /* Bytes per hardware instance. */
+   uint32_t task_slots; /* Slots of each USC cluster that it is enough for. */
 };
 
 struct pvr_device {
@@ -174,10 +175,11 @@ struct pvr_device {
    struct {
       /* Backs spilled registers and private memory of all command buffers, see
        * pvr_volcanic_shared_scratch_get(). Protected by shared_scratch_mtx.
+       * Indexed by whether it's for protected jobs, and for limited ones.
        */
       simple_mtx_t shared_scratch_mtx;
-      struct pvr_volcanic_shared_scratch shared_spill[2];
-      struct pvr_volcanic_shared_scratch shared_private[2];
+      struct pvr_volcanic_shared_scratch shared_spill[2][2];
+      struct pvr_volcanic_shared_scratch shared_private[2][2];
       /* How long recording waits for jobs in flight to free scratch memory. */
       uint32_t scratch_wait_ms;
 

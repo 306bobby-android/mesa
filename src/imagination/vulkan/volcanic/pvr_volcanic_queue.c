@@ -1468,10 +1468,12 @@ pvr_volcanic_shared_scratch_trim_all_locked(struct pvr_device *device)
    bool freed = false;
 
    for (uint32_t i = 0U; i < ARRAY_SIZE(device->volcanic.shared_spill); i++) {
-      freed |= pvr_volcanic_shared_scratch_trim_locked(
-         device, &device->volcanic.shared_spill[i]);
-      freed |= pvr_volcanic_shared_scratch_trim_locked(
-         device, &device->volcanic.shared_private[i]);
+      for (uint32_t j = 0U; j < 2U; j++) {
+         freed |= pvr_volcanic_shared_scratch_trim_locked(
+            device, &device->volcanic.shared_spill[i][j]);
+         freed |= pvr_volcanic_shared_scratch_trim_locked(
+            device, &device->volcanic.shared_private[i][j]);
+      }
    }
 
    return freed;
@@ -1538,6 +1540,8 @@ static VkResult
 pvr_volcanic_shared_scratch_try_get(struct pvr_device *device,
                                     struct pvr_volcanic_shared_scratch *shared,
                                     uint32_t min_stride,
+                                    uint32_t task_slots,
+                                    bool is_protected,
                                     struct pvr_volcanic_shared_scratch *out)
 {
    VkResult result = VK_SUCCESS;
@@ -1548,22 +1552,16 @@ pvr_volcanic_shared_scratch_try_get(struct pvr_device *device,
    simple_mtx_lock(&device->volcanic.shared_scratch_mtx);
 
    if (!shared->bo || shared->stride < min_stride) {
-      /* 6 USC clusters * 64 slots * 128 instances = 49152 simultaneous hardware
-       * instances; flat_inst_id is clamped to 0..65535.
-       */
-      const uint64_t size = (uint64_t)min_stride * 65536ULL;
+      const uint64_t size = (uint64_t)min_stride *
+                            PVR_VOLCANIC_INSTANCES_PER_TASK_SLOT * task_slots;
       struct pvr_bo *bo = NULL;
 
       /* This one is too small for good. */
       pvr_volcanic_shared_scratch_trim_locked(device, shared);
 
       do {
-         result = pvr_volcanic_scratch_bo_try_alloc(
-            device,
-            size,
-            shared == &device->volcanic.shared_spill[1] ||
-               shared == &device->volcanic.shared_private[1],
-            &bo);
+         result =
+            pvr_volcanic_scratch_bo_try_alloc(device, size, is_protected, &bo);
       } while (result == VK_ERROR_OUT_OF_DEVICE_MEMORY &&
                (pvr_volcanic_shmem_pool_trim(device) ||
                 pvr_volcanic_shared_scratch_trim_all_locked(device)));
@@ -1572,6 +1570,7 @@ pvr_volcanic_shared_scratch_try_get(struct pvr_device *device,
          pvr_bo_free(device, shared->bo);
          shared->bo = bo;
          shared->stride = min_stride;
+         shared->task_slots = task_slots;
       }
    }
 
@@ -1588,11 +1587,11 @@ pvr_volcanic_shared_scratch_try_get(struct pvr_device *device,
 /* Returns whether new command buffers would get this buffer, too. */
 bool pvr_volcanic_shared_scratch_is_current(
    struct pvr_device *device,
-   const struct pvr_volcanic_shared_scratch *shared,
+   const struct pvr_volcanic_shared_scratch shared[2],
    const struct pvr_bo *bo)
 {
    simple_mtx_lock(&device->volcanic.shared_scratch_mtx);
-   const bool current = shared->bo == bo;
+   const bool current = shared[0].bo == bo || shared[1].bo == bo;
    simple_mtx_unlock(&device->volcanic.shared_scratch_mtx);
 
    return current;
@@ -1748,19 +1747,39 @@ static bool pvr_volcanic_shmem_pool_wait(struct pvr_device *device,
  * If a shader needs more than there is, allocate a new buffer. Command buffers
  * that use the old one keep it alive.
  *
- * \param[in] device      Logical device pointer.
- * \param[in,out] shared  A shared_spill or shared_private of the device.
- * \param[in] min_stride  Number of bytes each instance needs.
- * \param[out] out        The buffer, with a reference for the caller, and the
- *                        number of bytes per instance that shaders have to use.
+ * Instances are numbered by their task slot first. So with a large stride, the
+ * buffer is only for the first slots, and jobs have to be limited to these.
+ *
+ * \param[in] device        Logical device pointer.
+ * \param[in,out] shared    shared_spill or shared_private of the device, for
+ *                          protected jobs or for others.
+ * \param[in] min_stride    Number of bytes each instance needs.
+ * \param[in] can_limit     Whether the job can be limited.
+ * \param[in] is_protected  Whether the job is protected.
+ * \param[out] out          The buffer, with a reference for the caller, and the
+ *                          number of bytes per instance that shaders have to use.
  */
 VkResult
 pvr_volcanic_shared_scratch_get(struct pvr_device *device,
-                                struct pvr_volcanic_shared_scratch *shared,
+                                struct pvr_volcanic_shared_scratch shared[2],
                                 uint32_t min_stride,
+                                bool can_limit,
+                                bool is_protected,
                                 struct pvr_volcanic_shared_scratch *out)
 {
+   const uint32_t max_size = is_protected
+                                ? PVR_VOLCANIC_PROTECTED_LIMITED_SCRATCH_SIZE
+                                : PVR_VOLCANIC_LIMITED_SCRATCH_SIZE;
+   uint32_t task_slots = PVR_VOLCANIC_MAX_TASK_SLOTS;
    VkResult result;
+
+   if (can_limit && device->ws->features.compute_task_limit) {
+      task_slots =
+         CLAMP(max_size / PVR_VOLCANIC_INSTANCES_PER_TASK_SLOT / min_stride,
+               1U,
+               PVR_VOLCANIC_MAX_TASK_SLOTS);
+   }
+   shared += task_slots < PVR_VOLCANIC_MAX_TASK_SLOTS;
 
    /* Jobs in flight may have what is missing, see
     * pvr_volcanic_shmem_slot_acquire(). First drop the references of
@@ -1769,7 +1788,8 @@ pvr_volcanic_shared_scratch_get(struct pvr_device *device,
     */
    do {
       result =
-         pvr_volcanic_shared_scratch_try_get(device, shared, min_stride, out);
+         pvr_volcanic_shared_scratch_try_get(device, shared, min_stride,
+                                             task_slots, is_protected, out);
    } while (result == VK_ERROR_OUT_OF_DEVICE_MEMORY &&
             (pvr_volcanic_reclaim_completed_bo_batches(device) ||
              pvr_volcanic_shmem_pool_wait(device,
@@ -3231,6 +3251,7 @@ static VkResult pvr_volcanic_submit_compute_on_ctx(
       submit_info.fw_stream,
       sizeof(submit_info.fw_stream));
    submit_info.volcanic_shared_dwords = sub_cmd->num_shared_regs;
+   submit_info.volcanic_task_limit = sub_cmd->task_limit;
    if (sub_cmd->is_protected)
       submit_info.volcanic_protected_csw = compute_ctx->protected_csw;
    /* An API barrier after the last dispatch only affects later jobs, which

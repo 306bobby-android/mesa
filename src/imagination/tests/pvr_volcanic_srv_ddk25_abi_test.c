@@ -1137,6 +1137,14 @@ static void test_cdm_build(void)
    }
 
    info = base;
+   info.task_limit = 8U;
+   assert(pvr_volcanic_cdm_ddk25_build(&info, &cmd));
+   assert(rd32(raw, 0x48) == 8U && rd32(raw, 0x4c) == 0U);
+   info.task_limit = 64U;
+   assert(pvr_volcanic_cdm_ddk25_build(&info, &cmd));
+   assert(rd32(raw, 0x48) == 61U);
+
+   info = base;
    info.task_stride = 0x4001U;
    assert(!pvr_volcanic_cdm_ddk25_build(&info, &cmd));
 

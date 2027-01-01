@@ -1490,6 +1490,10 @@ struct pvr_volcanic_sub_cmd {
    uint32_t dispatch_count;
    uint32_t draw_count;
    uint32_t num_shared_regs;
+   /* Task slots per USC cluster that the scratch memory of a compute job is
+    * enough for, or 0 for all.
+    */
+   uint32_t task_limit;
    /* Set by API barriers, shaders with barriers and transfer dispatches. */
    bool uses_barrier;
    /* Set by API barriers only, unlike barriers within a workgroup. */
@@ -2923,14 +2927,24 @@ VkResult pvr_volcanic_scratch_bo_alloc_wait(struct pvr_device *device,
                                             uint64_t size,
                                             bool is_protected,
                                             struct pvr_bo **bo_out);
+
+/* SR9 can tell 8 clusters apart, 128 instances each. */
+#define PVR_VOLCANIC_INSTANCES_PER_TASK_SLOT (8U * 128U)
+#define PVR_VOLCANIC_MAX_TASK_SLOTS 64U
+/* Jobs which need more memory than this get fewer task slots if possible. */
+#define PVR_VOLCANIC_LIMITED_SCRATCH_SIZE (128U << 20)
+#define PVR_VOLCANIC_PROTECTED_LIMITED_SCRATCH_SIZE (32U << 20)
+
 VkResult
 pvr_volcanic_shared_scratch_get(struct pvr_device *device,
-                                struct pvr_volcanic_shared_scratch *shared,
+                                struct pvr_volcanic_shared_scratch shared[2],
                                 uint32_t min_stride,
+                                bool can_limit,
+                                bool is_protected,
                                 struct pvr_volcanic_shared_scratch *out);
 bool pvr_volcanic_shared_scratch_is_current(
    struct pvr_device *device,
-   const struct pvr_volcanic_shared_scratch *shared,
+   const struct pvr_volcanic_shared_scratch shared[2],
    const struct pvr_bo *bo);
 void pvr_volcanic_shmem_pool_fini(struct pvr_device *device);
 void pvr_volcanic_shmem_pool_free_unquiesced_host(struct pvr_device *device);

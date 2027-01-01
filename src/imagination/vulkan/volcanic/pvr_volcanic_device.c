@@ -871,12 +871,14 @@ static void pvr_volcanic_drain_deferred_bos(struct pvr_device *device,
                                             bool unquiesced)
 {
    for (uint32_t i = 0U; i < ARRAY_SIZE(device->volcanic.shared_spill); i++) {
-      pvr_volcanic_release_bo(device,
-                              &device->volcanic.shared_spill[i].bo,
-                              unquiesced);
-      pvr_volcanic_release_bo(device,
-                              &device->volcanic.shared_private[i].bo,
-                              unquiesced);
+      for (uint32_t j = 0U; j < 2U; j++) {
+         pvr_volcanic_release_bo(device,
+                                 &device->volcanic.shared_spill[i][j].bo,
+                                 unquiesced);
+         pvr_volcanic_release_bo(device,
+                                 &device->volcanic.shared_private[i][j].bo,
+                                 unquiesced);
+      }
    }
    list_for_each_entry_safe (struct pvr_volcanic_deferred_bo_batch,
                              batch,

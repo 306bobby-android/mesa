@@ -395,6 +395,11 @@ struct pvr_winsys_compute_submit_info {
    /* Volcanic only. Size of the largest shared register allocation in dwords. */
    uint32_t volcanic_shared_dwords;
 
+   /* Volcanic only. Number of task slots of each USC cluster that the job can
+    * use, or 0 for all. Needs pvr_winsys.features.compute_task_limit.
+    */
+   uint32_t volcanic_task_limit;
+
    /* Volcanic only. Set for protected jobs: the context switch store programs,
     * then the resume programs, which use protected memory.
     */
@@ -593,6 +598,7 @@ struct pvr_winsys {
       bool supports_threaded_submit : 1;
       bool volcanic_direct_kmd_info : 1;
       bool protected_memory : 1;
+      bool compute_task_limit : 1;
    } features;
 
    bool is_volcanic;

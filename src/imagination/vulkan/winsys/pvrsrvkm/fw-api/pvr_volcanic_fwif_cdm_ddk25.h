@@ -81,6 +81,10 @@ struct pvr_volcanic_cdm_ddk25_info {
    uint32_t resume_pds1;
    /* 0 leaves both the task range limit and stride to the firmware. */
    uint32_t task_stride;
+   /* Without a stride, this sets the limit itself. Tasks then only get slots
+    * below it on each USC cluster, even if other jobs run at the same time.
+    */
+   uint32_t task_limit;
    bool prevent_all_overlap;
    /* NULL, or the context switch programs of a protected job. */
    const uint64_t *protected_csw;
@@ -140,6 +144,9 @@ pvr_volcanic_cdm_ddk25_build(const struct pvr_volcanic_cdm_ddk25_info *info,
          MIN2(PVR_VOLCANIC_CDM_DDK25_TASK_STRIDE_SPACE / info->task_stride,
               PVR_VOLCANIC_CDM_DDK25_TASK_RANGE_LIMIT_MAX);
       cmd->usc_task_stride = info->task_stride;
+   } else if (info->task_limit) {
+      cmd->usc_task_range_limit =
+         MIN2(info->task_limit, PVR_VOLCANIC_CDM_DDK25_TASK_RANGE_LIMIT_MAX);
    }
 
    return true;

@@ -1238,6 +1238,7 @@ VkResult pvr_srv_winsys_create(const int render_fd,
        PVR_VOLCANIC_SRV_CDM_LAYOUT_CSF5_DDK25) {
       srv_ws->protected_heap_fd =
          open("/dev/dma_heap/vframe-secure", O_RDONLY | O_CLOEXEC);
+      srv_ws->base.features.compute_task_limit = true;
    }
    srv_ws->base.features.protected_memory = srv_ws->protected_heap_fd >= 0;
 

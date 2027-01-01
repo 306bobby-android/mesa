@@ -767,6 +767,7 @@ VkResult pvr_volcanic_srv_winsys_compute_submit(
          .snapshot_buffer_addr = cdm_context_state_base,
          .shared_dwords = submit_info->volcanic_shared_dwords,
          .resume_pds1 = srv_ctx->cdm_resume_pds1,
+         .task_limit = submit_info->volcanic_task_limit,
          .prevent_all_overlap = submit_info->flags.prevent_all_overlap,
          .protected_csw = submit_info->volcanic_protected_csw,
       };
