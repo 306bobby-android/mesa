@@ -3299,9 +3299,9 @@ index("unsigned", "mutex_op_pco")
 # Perform a mutex operation (slot granularity).
 intrinsic("mutex_pco", indices=[MUTEX_ID_PCO, MUTEX_OP_PCO])
 
-# isp_feedback_pco(discard condition/undef, depth value/undef)
+# isp_feedback_pco(discard condition/undef, depth value/undef, sample mask/undef)
 # Perform an ISP feedback operation.
-intrinsic("isp_feedback_pco", src_comp=[1, 1])
+intrinsic("isp_feedback_pco", src_comp=[1, 1, 1])
 
 # Loads the valid mask.
 intrinsic("load_savmsk_vm_pco", src_comp=[], dest_comp=1, indices=[], flags=[CAN_ELIMINATE, CAN_REORDER], bit_sizes=[32])

@@ -3429,14 +3429,17 @@ static pco_instr *lower_alphatst(trans_ctx *tctx,
 static pco_instr *lower_isp_feedback(trans_ctx *tctx,
                                      nir_intrinsic_instr *intr,
                                      pco_ref discard_src,
-                                     pco_ref depth_src)
+                                     pco_ref depth_src,
+                                     pco_ref mask_src)
 {
    assert(tctx->stage == MESA_SHADER_FRAGMENT);
 
    bool does_discard = !nir_src_is_undef(intr->src[0]);
    bool does_depthf = !nir_src_is_undef(intr->src[1]);
 
-   if (!does_discard && !does_depthf && !tctx->shader->data.fs.uses.tile_image_ds)
+   bool does_mask = !nir_src_is_undef(intr->src[2]);
+
+   if (!does_discard && !does_depthf && !does_mask && !tctx->shader->data.fs.uses.tile_image_ds)
       return NULL;
 
    if (does_discard) {
@@ -3448,7 +3451,12 @@ static pco_instr *lower_isp_feedback(trans_ctx *tctx,
    }
 
    pco_instr *instr;
-   if (does_depthf) {
+   if (does_mask) {
+      instr = pco_mskf(&tctx->b,
+                       pco_ref_drc(PCO_DRC_0),
+                       mask_src,
+                       does_depthf ? depth_src : pco_ref_null());
+   } else if (does_depthf) {
       instr = pco_depthf(&tctx->b,
                          pco_ref_drc(PCO_DRC_0),
                          depth_src,
@@ -4261,7 +4269,7 @@ static pco_instr *trans_intr(trans_ctx *tctx, nir_intrinsic_instr *intr)
       break;
 
    case nir_intrinsic_isp_feedback_pco:
-      instr = lower_isp_feedback(tctx, intr, src[0], src[1]);
+      instr = lower_isp_feedback(tctx, intr, src[0], src[1], src[2]);
       break;
 
    case nir_intrinsic_alpha_to_coverage:

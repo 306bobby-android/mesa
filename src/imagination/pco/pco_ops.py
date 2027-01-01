@@ -461,6 +461,8 @@ O_ALPHATST = hw_op('alphatst', OM_ALU_RPT1, 1, 4)
 
 O_ALPHAF = hw_op('alphaf', OM_ALU_RPT1, 1, 4)
 O_DEPTHF = hw_op('depthf', OM_ALU_RPT1, 0, 2)
+## Volcanic only: drc, sample mask, depth or null.
+O_MSKF = hw_op('mskf', [OM_EXEC_CND], 0, 3)
 
 O_SAVMSK = hw_op('savmsk', OM_ALU_RPT1 + [OM_SAVMSK_MODE], 2)
 

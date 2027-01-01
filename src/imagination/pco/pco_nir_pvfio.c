@@ -36,6 +36,9 @@ struct pfo_state {
    /* Src for depth feedback (NULL if unused). */
    nir_def *depth_feedback_src;
 
+   /* Samples to keep (NULL if unused). */
+   nir_def *sample_mask_src;
+
    pco_fs_data *fs; /** Fragment-specific data. */
 };
 
@@ -505,6 +508,16 @@ static bool lower_pfo(nir_builder *b, nir_intrinsic_instr *intr, void *cb_data)
          return true;
       }
 
+      if (sem.location == FRAG_RESULT_SAMPLE_MASK) {
+         assert(state->fs->uses.sample_mask_feedback && !state->sample_mask_src);
+         /* Bit 8 is sample 0. */
+         state->sample_mask_src = nir_ishl_imm(
+            b, nir_iand(b, intr->src[0].ssa, nir_load_sample_mask_in(b)), 8);
+
+         nir_instr_remove(&intr->instr);
+         return true;
+      }
+
       UNREACHABLE("Unhandled fragment output location.");
    }
 
@@ -642,13 +655,15 @@ static bool lower_isp_fb(nir_builder *b, struct pfo_state *state)
     */
    const bool release = state->fs->uses.tile_image_ds &&
                         !shader->info.fs.early_fragment_tests;
-   if (discard_cond || state->depth_feedback_src || release) {
+   if (discard_cond || state->depth_feedback_src || state->sample_mask_src ||
+       release) {
       nir_isp_feedback_pco(b,
             discard_cond ? discard_cond : undef,
-            state->depth_feedback_src ? state->depth_feedback_src : undef);
+            state->depth_feedback_src ? state->depth_feedback_src : undef,
+            state->sample_mask_src ? state->sample_mask_src : undef);
    }
 
-   state->fs->uses.discard = discard_cond || release;
+   state->fs->uses.discard = discard_cond || state->sample_mask_src || release;
    state->fs->uses.depth_feedback = !!state->depth_feedback_src;
 
    return true;

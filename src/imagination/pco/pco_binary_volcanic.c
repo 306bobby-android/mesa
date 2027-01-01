@@ -18194,11 +18194,13 @@ imadd64_unfolded:
       break;
    }
 
+   case PCO_OP_MSKF:
    case PCO_OP_DEPTHF:
    case PCO_OP_ALPHAF: {
       /* Volcanic ISP feedback (ISA_EMI):
        * - DEPTHF -> op 6 (depth feedback + implicit p0 keep/discard)
        * - ALPHAF -> op 4 (alpha-test/discard feedback + implicit p0 keep/discard)
+       * - MSKF -> op 5, or 7 with depth (also keeps just the samples in a mask)
        * Hardware requires CTRL.OLCHK with ISP bit (imm=2, or imm=3 combined
        * with PSB when the fragment shader also accesses POUT) before ISP
        * feedback, tests p0 implicitly with cc=ALWAYS, and inverts p0 when
@@ -18220,17 +18222,33 @@ imadd64_unfolded:
       }
 
       struct pco_volcanic_reg depth_reg = pco_vreg_none();
+      struct pco_volcanic_reg mask_reg = pco_vreg_none();
       enum pco_volcanic_emi_op emi_op = PCO_VOLCANIC_EMI_ISP_FEEDBACK_ATST;
-      if (instr->op == PCO_OP_DEPTHF) {
-         emi_op = PCO_VOLCANIC_EMI_ISP_FEEDBACK_DEPTH;
-         if (!vmap_ref(vc, instr->src[1], &depth_reg))
+      const bool has_mask = instr->op == PCO_OP_MSKF;
+      if (has_mask) {
+         emi_op = PCO_VOLCANIC_EMI_ISP_FEEDBACK_ATST_MASK;
+         if (!vmap_ref(vc, instr->src[1], &mask_reg))
             return false;
-         if (instr->src[1].neg || instr->src[1].abs || instr->src[1].flr) {
+         if (mask_reg.bank != PCO_VOLCANIC_BANK_TEMP) {
+            struct pco_volcanic_reg tmp;
+            if (!vemit_alloc_scratch_temp(vc, &tmp) ||
+                !vemit_bit_mov(vc, PCO_VOLCANIC_CC_EXEC_MASK, tmp, mask_reg))
+               return false;
+            mask_reg = tmp;
+         }
+      }
+      const pco_ref depth = instr->op == PCO_OP_ALPHAF ? pco_ref_null()
+                                                       : instr->src[has_mask ? 2 : 1];
+      if (!pco_ref_is_null(depth)) {
+         emi_op = has_mask ? PCO_VOLCANIC_EMI_ISP_FEEDBACK_DEPTH_MASK
+                           : PCO_VOLCANIC_EMI_ISP_FEEDBACK_DEPTH;
+         if (!vmap_ref(vc, depth, &depth_reg))
+            return false;
+         if (depth.neg || depth.abs || depth.flr) {
             struct pco_volcanic_reg tmp;
             if (!vemit_alloc_scratch_temp(vc, &tmp) ||
                 !vemit_reg_copy(vc, PCO_VOLCANIC_CC_EXEC_MASK, tmp, depth_reg,
-                                instr->src[1].neg, instr->src[1].abs,
-                                instr->src[1].flr))
+                                depth.neg, depth.abs, depth.flr))
                return false;
             depth_reg = tmp;
          }
@@ -18252,7 +18270,7 @@ imadd64_unfolded:
              .sf = PCO_VOLCANIC_SF_1,
              .fence_set = 0U,
              .isp_flag = isp_flag,
-             .src0 = pco_vreg_none(),
+             .src0 = mask_reg,
              .src1 = depth_reg,
              .dst = pco_vreg_none(),
           }))
@@ -20732,6 +20750,7 @@ bool pco_encode_volcanic_shader(pco_ctx *ctx, pco_shader *shader)
                vc.func_uses_setl = true;
             }
             if (instr->op == PCO_OP_DEPTHF || instr->op == PCO_OP_ALPHAF ||
+                instr->op == PCO_OP_MSKF ||
                 instr->op == PCO_OP_ISP_READ) {
                vc.func_has_isp_fb = true;
             }

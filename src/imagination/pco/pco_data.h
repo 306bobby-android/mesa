@@ -169,6 +169,7 @@ typedef struct _pco_fs_data {
       bool color_only_discard;
       bool tile_image; /** Reads its attachments from the tile. */
       bool tile_image_ds;
+      bool sample_mask_feedback; /** The ISP gets the written sample mask. */
    } uses;
 
    struct {

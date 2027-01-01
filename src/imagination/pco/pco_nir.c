@@ -5033,7 +5033,13 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
       /* The mask store becomes a discard indexed by SampleId. At pixel
        * rate that would apply one bit to the entire fragment.
        */
-      if (is_volcanic && writes_sample_mask && data->fs.rasterization_samples > 1)
+      data->fs.uses.sample_mask_feedback =
+         cdm_csf == 5 && is_volcanic && !internal && writes_sample_mask &&
+         data->fs.rasterization_samples > 1 && !data->fs.uses.sample_shading &&
+         !nir->info.fs.uses_sample_shading && !nir->info.fs.early_fragment_tests &&
+         !data->fs.uses.alpha_to_coverage;
+      if (is_volcanic && writes_sample_mask && data->fs.rasterization_samples > 1 &&
+          !data->fs.uses.sample_mask_feedback)
          data->fs.uses.sample_shading = true;
 
       const bool reads_coverage_or_helper =
@@ -5125,7 +5131,7 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
        * ISP feedback alone doesn't imply sample-rate execution: inserting
        * a SampleId test here can reject a whole pixel missing sample zero.
        */
-      if (!internal && !no_isp_feedback &&
+      if (!internal && !no_isp_feedback && !data->fs.uses.sample_mask_feedback &&
           (!is_volcanic || writes_sample_mask || data->fs.uses.alpha_to_coverage))
          NIR_PASS(_, nir, pco_nir_lower_sample_mask_out);
       NIR_PASS(_, nir, pco_nir_pfo, &data->fs);
@@ -5137,7 +5143,8 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
          NIR_PASS(_, nir, nir_opt_dce);
       }
       NIR_PASS(_, nir, nir_lower_is_helper_invocation);
-      NIR_PASS(_, nir, pco_nir_lower_fs_intrinsics, use_input_coverage);
+      NIR_PASS(_, nir, pco_nir_lower_fs_intrinsics,
+               use_input_coverage || data->fs.uses.sample_mask_feedback);
    } else if (nir->info.stage == MESA_SHADER_VERTEX) {
       /* If needed, duplicate the point size for xfb prior to it being clamped.
        */

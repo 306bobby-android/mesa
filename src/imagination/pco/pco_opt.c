@@ -352,7 +352,8 @@ static inline bool try_back_prop_instr(struct pco_use *uses, pco_instr *instr)
          if (rev_instr == instr)
             break;
 
-         if (rev_instr->op == PCO_OP_ALPHAF || rev_instr->op == PCO_OP_DEPTHF) {
+         if (rev_instr->op == PCO_OP_ALPHAF || rev_instr->op == PCO_OP_DEPTHF ||
+             rev_instr->op == PCO_OP_MSKF) {
             has_isp_fb = true;
             break;
          }
