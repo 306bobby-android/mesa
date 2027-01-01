@@ -18246,7 +18246,9 @@ vbo_pds_done:;
          sub_cmd->last_ppp_fs_coeff_off = fs_coeff_off.addr;
          sub_cmd->last_ppp_fs_usc_bytes = fs_usc_bytes;
          sub_cmd->last_ppp_cache_valid = true;
-         vk_dynamic_graphics_state_clear_dirty(&cmd_buffer->vk.dynamic_graphics_state);
+         /* The draw repeats for the other views. */
+         if (!sub_cmd->next_view)
+            vk_dynamic_graphics_state_clear_dirty(&cmd_buffer->vk.dynamic_graphics_state);
       } else if (ppp_fast_delta) {
          sub_cmd->last_ppp_words[sub_cmd->last_ppp_pds_idx] = fast_delta_word;
          sub_cmd->last_ppp_fs_tex_pds_data = fs_tex_pds_data_off.addr;
