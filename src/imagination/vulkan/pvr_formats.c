@@ -390,7 +390,9 @@ pvr_get_image_format_features2(struct pvr_physical_device *pdevice,
           (vk_format_get_blocksizebits(vk_format) == 32 ||
            (vk_format_get_blocksizebits(vk_format) == 64 &&
             pdevice->dev_info.ident.arch == PVR_DEVICE_ARCH_VOLCANIC)) &&
-          vk_format_is_int(vk_format)) {
+          (vk_format_is_int(vk_format) ||
+           (vk_format == VK_FORMAT_R32_SFLOAT &&
+            pdevice->dev_info.ident.arch == PVR_DEVICE_ARCH_VOLCANIC))) {
          flags |= VK_FORMAT_FEATURE_2_STORAGE_IMAGE_BIT |
                   VK_FORMAT_FEATURE_2_STORAGE_IMAGE_ATOMIC_BIT;
       }
@@ -400,6 +402,11 @@ pvr_get_image_format_features2(struct pvr_physical_device *pdevice,
 
       if (pvr_format->bind & PVR_BIND_STORAGE_IMAGE)
          flags |= VK_FORMAT_FEATURE_2_STORAGE_IMAGE_BIT;
+   } else if (pdevice->dev_info.ident.arch == PVR_DEVICE_ARCH_VOLCANIC &&
+              (vk_format == VK_FORMAT_R64_UINT ||
+               vk_format == VK_FORMAT_R64_SINT)) {
+      flags |= VK_FORMAT_FEATURE_2_STORAGE_IMAGE_BIT |
+               VK_FORMAT_FEATURE_2_STORAGE_IMAGE_ATOMIC_BIT;
    }
 
    if (pdevice->dev_info.ident.arch == PVR_DEVICE_ARCH_VOLCANIC &&
@@ -494,7 +501,9 @@ pvr_get_buffer_format_features2(struct pvr_physical_device *pdevice,
    if (vk_format_is_color(vk_format) &&
        vk_format_get_nr_components(vk_format) == 1 &&
        vk_format_get_blocksizebits(vk_format) == 32 &&
-       vk_format_is_int(vk_format)) {
+       (vk_format_is_int(vk_format) ||
+        (vk_format == VK_FORMAT_R32_SFLOAT &&
+         pdevice->dev_info.ident.arch == PVR_DEVICE_ARCH_VOLCANIC))) {
       flags |= VK_FORMAT_FEATURE_2_STORAGE_TEXEL_BUFFER_BIT |
                VK_FORMAT_FEATURE_2_STORAGE_TEXEL_BUFFER_ATOMIC_BIT;
    }

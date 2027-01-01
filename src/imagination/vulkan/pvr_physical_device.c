@@ -283,6 +283,7 @@ static void pvr_physical_device_get_supported_extensions(
       .EXT_robustness2 = true,
       .EXT_scalar_block_layout = true,
       .EXT_separate_stencil_usage = true,
+      .EXT_shader_atomic_float = is_volcanic,
       .EXT_shader_demote_to_helper_invocation = true,
       .EXT_shader_image_atomic_int64 = is_volcanic,
       .EXT_shader_replicated_composites = true,
@@ -392,6 +393,11 @@ static void pvr_physical_device_get_supported_features(
       .storagePushConstant8 = is_volcanic,
       .shaderBufferInt64Atomics = is_volcanic,
       .shaderSharedInt64Atomics = false,
+
+      /* VK_EXT_shader_atomic_float */
+      .shaderBufferFloat32Atomics = is_volcanic,
+      .shaderSharedFloat32Atomics = is_volcanic,
+      .shaderImageFloat32Atomics = is_volcanic,
 
       /* VK_EXT_shader_image_atomic_int64 */
       .shaderImageInt64Atomics = is_volcanic,
