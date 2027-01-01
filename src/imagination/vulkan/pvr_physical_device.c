@@ -175,6 +175,7 @@ static void pvr_physical_device_get_supported_extensions(
       .KHR_maintenance9 = is_volcanic,
       .KHR_map_memory2 = true,
       .KHR_multiview = true,
+      .KHR_pipeline_binary = is_volcanic,
       .KHR_pipeline_executable_properties = true,
       .KHR_pipeline_library = is_volcanic,
       .KHR_present_id = PVR_USE_WSI_PLATFORM,
@@ -474,6 +475,9 @@ static void pvr_physical_device_get_supported_features(
 
       /* VK_KHR_maintenance9 */
       .maintenance9 = is_volcanic,
+
+      /* VK_KHR_pipeline_binary */
+      .pipelineBinaries = is_volcanic,
 
       /* Vulkan 1.1 / VK_KHR_shader_draw_parameters */
       .shaderDrawParameters = true,
@@ -1342,6 +1346,13 @@ static bool pvr_physical_device_get_properties(
       .maxDescriptorSetUpdateAfterBindTotalUniformBuffersDynamic = PVR_MAX_DESCRIPTOR_SET_UNIFORM_DYNAMIC_BUFFERS,
       .maxDescriptorSetUpdateAfterBindTotalStorageBuffersDynamic = PVR_MAX_DESCRIPTOR_SET_STORAGE_DYNAMIC_BUFFERS,
       .maxDescriptorSetUpdateAfterBindTotalBuffersDynamic = PVR_MAX_DYNAMIC_BUFFERS,
+
+      /* VK_KHR_pipeline_binary */
+      .pipelineBinaryInternalCache = true,
+      .pipelineBinaryInternalCacheControl = true,
+      .pipelineBinaryPrefersInternalCache = false,
+      .pipelineBinaryPrecompiledInternalCache = false,
+      .pipelineBinaryCompressedData = false,
 
       /* VK_KHR_maintenance9 */
       .image2DViewOf3DSparse = false,

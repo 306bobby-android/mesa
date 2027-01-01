@@ -1187,8 +1187,10 @@ VkResult PVR_PER_ARCH(create_device)(struct pvr_physical_device *pdevice,
       .weak_ref = true,
    };
    simple_mtx_init(&device->volcanic.mem_cache.mtx, mtx_plain);
-   device->volcanic.mem_cache.cache =
-      vk_pipeline_cache_create(&device->vk, &mem_cache_info, NULL);
+   if (!device->vk.disable_internal_cache) {
+      device->volcanic.mem_cache.cache =
+         vk_pipeline_cache_create(&device->vk, &mem_cache_info, NULL);
+   }
 
    vk_device_set_drm_fd(&device->vk, ws->render_fd);
 

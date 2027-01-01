@@ -258,6 +258,9 @@ struct pvr_volcanic_pipeline {
    struct pco_target_info target_info;
    bool binary_encoded;
 
+   /* Captured for VK_KHR_pipeline_binary. */
+   struct vk_pipeline_cache *binaries;
+
    union {
       struct {
          uint32_t workgroup_size[PVR_WORKGROUP_DIMENSIONS];
@@ -677,6 +680,16 @@ VK_DEFINE_NONDISP_HANDLE_CASTS(pvr_volcanic_pipeline,
                                base,
                                VkPipeline,
                                VK_OBJECT_TYPE_PIPELINE)
+
+struct pvr_volcanic_pipeline_binary {
+   struct vk_object_base base;
+   struct vk_pipeline_cache_object *obj;
+};
+
+VK_DEFINE_NONDISP_HANDLE_CASTS(pvr_volcanic_pipeline_binary,
+                               base,
+                               VkPipelineBinaryKHR,
+                               VK_OBJECT_TYPE_PIPELINE_BINARY_KHR)
 
 struct pvr_rt_dataset;
 
