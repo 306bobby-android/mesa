@@ -379,7 +379,7 @@ static void pvr_physical_device_get_supported_features(
       .storageBuffer16BitAccess = is_volcanic,
       .uniformAndStorageBuffer16BitAccess = is_volcanic,
       .storagePushConstant16 = is_volcanic,
-      .storageInputOutput16 = false,
+      .storageInputOutput16 = is_volcanic,
       .variablePointersStorageBuffer = is_volcanic,
       .variablePointers = is_volcanic,
       .protectedMemory = false,

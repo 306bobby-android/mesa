@@ -162,6 +162,124 @@ lower_io(nir_builder *b, nir_intrinsic_instr *intr, void *cb_data)
    return true;
 }
 
+static const struct glsl_type *widen_io_type(const struct glsl_type *type)
+{
+   if (glsl_type_is_array(type)) {
+      return glsl_array_type(widen_io_type(glsl_get_array_element(type)),
+                             glsl_get_length(type),
+                             glsl_get_explicit_stride(type));
+   }
+
+   if (glsl_type_is_struct_or_ifc(type)) {
+      const unsigned count = glsl_get_length(type);
+      struct glsl_struct_field *fields =
+         ralloc_array(NULL, struct glsl_struct_field, count);
+      for (unsigned i = 0; i < count; i++) {
+         fields[i] = *glsl_get_struct_field_data(type, i);
+         fields[i].type = widen_io_type(fields[i].type);
+      }
+      type = glsl_type_is_interface(type)
+                ? glsl_interface_type(fields, count,
+                                      glsl_get_ifc_packing(type), false,
+                                      glsl_get_type_name(type))
+                : glsl_struct_type(fields, count, glsl_get_type_name(type),
+                                   glsl_struct_type_is_packed(type));
+      ralloc_free(fields);
+      return type;
+   }
+
+   enum glsl_base_type base;
+   switch (glsl_get_base_type(type)) {
+   case GLSL_TYPE_FLOAT16:
+      base = GLSL_TYPE_FLOAT;
+      break;
+   case GLSL_TYPE_INT16:
+      base = GLSL_TYPE_INT;
+      break;
+   case GLSL_TYPE_UINT16:
+      base = GLSL_TYPE_UINT;
+      break;
+   default:
+      return type;
+   }
+   return glsl_vector_type(base, glsl_get_vector_elements(type));
+}
+
+static bool widen_16bit_io(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+{
+   const bool store = intr->intrinsic == nir_intrinsic_store_deref;
+   switch (intr->intrinsic) {
+   case nir_intrinsic_load_deref:
+   case nir_intrinsic_store_deref:
+   case nir_intrinsic_interp_deref_at_centroid:
+   case nir_intrinsic_interp_deref_at_sample:
+   case nir_intrinsic_interp_deref_at_offset:
+   case nir_intrinsic_interp_deref_at_vertex:
+      break;
+   default:
+      return false;
+   }
+
+   nir_deref_instr *deref = nir_src_as_deref(intr->src[0]);
+   nir_def *val = store ? intr->src[1].ssa : &intr->def;
+   if (!nir_deref_mode_is_one_of(deref, nir_var_shader_in | nir_var_shader_out) ||
+       val->bit_size != 16)
+      return false;
+
+   const nir_alu_type type =
+      nir_alu_type_get_base_type(nir_get_nir_type_for_glsl_type(deref->type));
+   if (store) {
+      b->cursor = nir_before_instr(&intr->instr);
+      nir_src_rewrite(&intr->src[1],
+                      nir_convert_to_bit_size(b, val, type, 32));
+   } else {
+      b->cursor = nir_after_instr(&intr->instr);
+      val->bit_size = 32;
+      nir_def *res = nir_convert_to_bit_size(b, val, type, 16);
+      nir_def_rewrite_uses_after(val, res);
+   }
+   return true;
+}
+
+/* A 16-bit input or output takes a whole component of its slot either way. */
+bool pco_nir_widen_16bit_io(nir_shader *shader)
+{
+   bool progress = false;
+   nir_foreach_variable_with_modes (var, shader,
+                                    nir_var_shader_in | nir_var_shader_out) {
+      const struct glsl_type *type = widen_io_type(var->type);
+      progress |= type != var->type;
+      var->type = type;
+   }
+   if (!progress)
+      return false;
+
+   nir_foreach_function_impl (impl, shader) {
+      nir_foreach_block (block, impl) {
+         nir_foreach_instr (instr, block) {
+            if (instr->type != nir_instr_type_deref)
+               continue;
+            nir_deref_instr *deref = nir_instr_as_deref(instr);
+            if (!nir_deref_mode_is_one_of(deref,
+                                          nir_var_shader_in | nir_var_shader_out))
+               continue;
+            if (deref->deref_type == nir_deref_type_var)
+               deref->type = deref->var->type;
+            else if (deref->deref_type == nir_deref_type_struct)
+               deref->type = glsl_get_struct_field(
+                  nir_deref_instr_parent(deref)->type, deref->strct.index);
+            else
+               deref->type =
+                  glsl_get_array_element(nir_deref_instr_parent(deref)->type);
+         }
+      }
+   }
+
+   nir_shader_intrinsics_pass(shader, widen_16bit_io,
+                              nir_metadata_control_flow, NULL);
+   return true;
+}
+
 /**
  * \brief I/O lowering pass.
  *

@@ -128,6 +128,8 @@ bool pco_nir_find_missing_binding(nir_shader *nir,
                                   unsigned *desc_set,
                                   unsigned *binding);
 void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data);
+bool pco_nir_widen_16bit_io(nir_shader *shader);
+
 bool pco_lower_vertex_inputs(nir_shader *nir, pco_data *data);
 void pco_postprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data);
 

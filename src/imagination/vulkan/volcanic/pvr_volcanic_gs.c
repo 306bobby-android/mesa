@@ -1514,6 +1514,7 @@ pvr_volcanic_build_gs_shaders(struct pvr_device *device,
    NIR_PASS(_, gs_nir, nir_split_var_copies);
    NIR_PASS(_, gs_nir, nir_lower_var_copies);
    NIR_PASS(_, gs_nir, nir_split_per_member_structs);
+   NIR_PASS(_, gs_nir, pco_nir_widen_16bit_io);
    NIR_PASS(_, gs_nir, nir_lower_clip_cull_distance_to_vec4s);
    pvr_volcanic_lower_compact_indirects(gs_nir);
    NIR_PASS(_, gs_nir, nir_lower_io,
@@ -1562,6 +1563,7 @@ pvr_volcanic_build_gs_shaders(struct pvr_device *device,
    NIR_PASS(_, vs_nir, nir_split_var_copies);
    NIR_PASS(_, vs_nir, nir_lower_var_copies);
    NIR_PASS(_, vs_nir, nir_split_per_member_structs);
+   NIR_PASS(_, vs_nir, pco_nir_widen_16bit_io);
    NIR_PASS(_, vs_nir, nir_lower_clip_cull_distance_to_vec4s);
    pvr_volcanic_lower_compact_indirects(vs_nir);
    NIR_PASS(_, vs_nir, nir_lower_io,

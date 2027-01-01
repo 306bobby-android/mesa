@@ -2352,6 +2352,8 @@ void pco_preprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
    NIR_PASS(_, nir, nir_split_var_copies);
    NIR_PASS(_, nir, nir_lower_var_copies);
    NIR_PASS(_, nir, nir_split_per_member_structs);
+   if (is_volcanic)
+      NIR_PASS(_, nir, pco_nir_widen_16bit_io);
    NIR_PASS(_,
             nir,
             nir_split_struct_vars,

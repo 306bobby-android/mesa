@@ -80,6 +80,7 @@ pvr_tess_preprocess_stage_io(nir_shader *nir, bool lower_out_to_temps)
    NIR_PASS(_, nir, nir_split_var_copies);
    NIR_PASS(_, nir, nir_lower_var_copies);
    NIR_PASS(_, nir, nir_split_per_member_structs);
+   NIR_PASS(_, nir, pco_nir_widen_16bit_io);
    NIR_PASS(_, nir, nir_lower_clip_cull_distance_to_vec4s);
    pvr_volcanic_lower_compact_indirects(nir);
    NIR_PASS(_, nir, nir_lower_io_to_scalar, nir_var_shader_in | nir_var_shader_out,
