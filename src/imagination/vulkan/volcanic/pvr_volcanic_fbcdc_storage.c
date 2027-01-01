@@ -82,6 +82,7 @@ struct shadow_sync {
    const struct pvr_volcanic_sub_cmd *render_sub_cmd;
    const struct pvr_image_view *color_views[PVR_VOLCANIC_MAX_COLOR_ATTACHMENTS];
    uint32_t resolve_mask;
+   uint32_t resolve_only_mask;
    const struct pvr_image_view *ds_view;
    uint32_t prof_origin;
 
@@ -297,6 +298,7 @@ static void begin_sync(struct pvr_volcanic_cmd_buffer *cmd,
       .dyn_stencil_store = cmd->dyn_stencil_store,
       .render_sub_cmd = cmd->render_sub_cmd,
       .resolve_mask = cmd->resolve_mask,
+      .resolve_only_mask = cmd->resolve_only_mask,
       .ds_view = cmd->ds_view,
       .prof_origin = cmd->prof_origin,
       .occlusion_pool = cmd->draw.occlusion_pool,
@@ -340,6 +342,7 @@ static void end_sync(struct pvr_volcanic_cmd_buffer *cmd,
    cmd->dyn_stencil_store = sync->dyn_stencil_store;
    cmd->render_sub_cmd = sync->render_sub_cmd;
    cmd->resolve_mask = sync->resolve_mask;
+   cmd->resolve_only_mask = sync->resolve_only_mask;
    cmd->ds_view = sync->ds_view;
    cmd->prof_origin = sync->prof_origin;
    cmd->draw.occlusion_pool = sync->occlusion_pool;

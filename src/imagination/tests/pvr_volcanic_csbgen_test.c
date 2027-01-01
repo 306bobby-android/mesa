@@ -1076,7 +1076,7 @@ int main(void)
       .source_pos = VOLCANIC_PBESTATE_SOURCE_POS_START_BIT32,
       .source_format = VOLCANIC_PBESTATE_SOURCE_FORMAT_8_OR_RAW_PER_CHANNEL,
       .norm = true,
-      .gamma = true,
+      .average = true,
       .linestride = 2048U,
       .size_x_log2 = 11U,
       .size_y_log2 = 12U,
@@ -1108,7 +1108,7 @@ int main(void)
 
    assert((psw0.address_low.addr | psw1.address_high.addr) ==
           UINT64_C(0x8000100005));
-   assert(psw1.gamma && psw1.norm &&
+   assert(psw1.average && psw1.norm &&
           psw1.source_pos == VOLCANIC_PBESTATE_SOURCE_POS_START_BIT32);
    assert(psw2.mrt_index == 2U);
    assert(prw0.zslice == 3U && prw0.size_x == 11U && prw0.size_y == 12U);

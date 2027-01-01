@@ -1653,6 +1653,8 @@ struct pvr_volcanic_sub_cmd {
    VkClearValue clear_values[PVR_VOLCANIC_MAX_COLOR_ATTACHMENTS];
    uint32_t isp_ctl;
    uint32_t isp_xtp_pipe_enable;
+   uint8_t resolved_mask; /* Color attachments resolved by their store. */
+   uint8_t resolve_only_mask; /* Their samples are not read later. */
    uint32_t pbe_state_words[PVR_VOLCANIC_MAX_COLOR_ATTACHMENTS][3];
    uint64_t pbe_reg_words[PVR_VOLCANIC_MAX_COLOR_ATTACHMENTS][3];
    uint64_t pds_bgnd[3];
@@ -1662,6 +1664,7 @@ struct pvr_volcanic_sub_cmd {
    bool needs_bgnd_color_clear;
    uint32_t bgnd_pds_blob[9];
    uint32_t eot_pds_data_offset;
+   uint32_t pr_eot_pds_data_offset;
    uint32_t eot_usc_dwords;
    uint32_t bgnd_usc_dwords;
    pvr_dev_addr_t bgnd_tex_state_addr;
@@ -2470,6 +2473,7 @@ struct pvr_volcanic_cmd_buffer {
    const struct pvr_image_view *color_views[PVR_VOLCANIC_MAX_COLOR_ATTACHMENTS];
    const struct pvr_image_view *resolve_views[PVR_VOLCANIC_RESOLVE_STENCIL + 1U];
    uint32_t resolve_mask;
+   uint32_t resolve_only_mask;
    VkResolveModeFlagBits resolve_modes[PVR_VOLCANIC_RESOLVE_STENCIL + 1U];
    /* Depth/stencil resolve target aspects to clear instead. */
    VkImageAspectFlags resolve_clear_aspects;

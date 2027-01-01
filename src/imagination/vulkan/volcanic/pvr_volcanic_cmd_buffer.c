@@ -3814,7 +3814,8 @@ void pvr_volcanic_emit_cdm_fence(
 static void store_render_view(struct pvr_volcanic_cmd_buffer *cmd,
                               struct pvr_volcanic_sub_cmd *sub)
 {
-   bool pbe_dirty = false;
+   bool pbe_dirty = sub->resolve_only_mask != 0U;
+   sub->resolve_only_mask = 0U;
    const bool has_draws = sub->draw_count != 0U || sub->indirect_draws.size != 0U;
 
    for (uint32_t i = 0; i < PVR_VOLCANIC_MAX_COLOR_ATTACHMENTS; i++) {
@@ -13358,6 +13359,160 @@ pvr_volcanic_emit_bgnd_load_object(struct pvr_volcanic_cmd_buffer *cmd_buffer,
    }
 }
 
+/* Writes an attachment from the tile to memory: every sample, or the average
+ * of each pixel's samples.
+ */
+static struct pvr_volcanic_eot_rt
+setup_color_store(struct pvr_volcanic_cmd_buffer *cmd_buffer,
+                  struct pvr_volcanic_sub_cmd *sub_cmd,
+                  unsigned slot,
+                  const struct pvr_image_view *iview,
+                  const struct pvr_volcanic_mrt_rt *rt_loc,
+                  bool load,
+                  bool average)
+{
+   const struct pvr_device *device = cmd_buffer->device;
+   struct pvr_volcanic_pbe_info pbe_info = { 0 };
+   uint64_t layer_stride = 0U;
+   const struct pvr_image *img = pvr_image_view_get_image(iview);
+   const VkFormat format = iview->vk.format;
+   const bool volume = img->memlayout == PVR_MEMLAYOUT_3DTWIDDLED;
+   const uint32_t layer = iview->vk.base_array_layer + sub_cmd->view_index;
+   const VkImageSubresource resource = {
+      .aspectMask = iview->vk.aspects,
+      .mipLevel = iview->vk.base_mip_level,
+      .arrayLayer = volume ? 0U : layer,
+   };
+   VkSubresourceLayout layout;
+   pvr_get_image_subresource_layout(img, &resource, &layout);
+   const VkExtent3D extent = iview->vk.extent;
+   const VkRect2D area = sub_cmd->render_area;
+   const int64_t x0 = MAX2(area.offset.x, 0);
+   const int64_t y0 = MAX2(area.offset.y, 0);
+   const int64_t x1 = MIN2((int64_t)extent.width, (int64_t)area.offset.x + area.extent.width);
+   const int64_t y1 = MIN2((int64_t)extent.height, (int64_t)area.offset.y + area.extent.height);
+   pbe_info.minclip_x = MIN2(x0, extent.width - 1);
+   pbe_info.minclip_y = MIN2(y0, extent.height - 1);
+   pbe_info.emptytile = x1 <= x0 || y1 <= y0;
+   pbe_info.maxclip_x = MAX2(x1 - 1, 0);
+   pbe_info.maxclip_y = MAX2(y1 - 1, 0);
+   if (img->fbcdc.bound) {
+      sub_cmd->load_tile_clip_align_x =
+         MAX2(sub_cmd->load_tile_clip_align_x, (uint16_t)img->fbcdc.store_w);
+      sub_cmd->load_tile_clip_align_y =
+         MAX2(sub_cmd->load_tile_clip_align_y, (uint16_t)img->fbcdc.store_h);
+   }
+   if (iview->vk.base_mip_level == 0U) {
+      pvr_volcanic_fbcdc_adjust_pbe_clip(
+         &img->fbcdc,
+         extent,
+         load,
+         &pbe_info);
+   }
+   assert(!img->fbcdc.bound || layout.offset < img->fbcdc.data_bytes);
+   pbe_info.surface_addr =
+      img->fbcdc.bound
+         ? PVR_DEV_ADDR_OFFSET(img->fbcdc.encoded_addr, layout.offset)
+         : PVR_DEV_ADDR_OFFSET(img->dev_addr, layout.offset);
+   const struct pvr_volcanic_pbe_format_props fmt_props =
+      pvr_volcanic_get_pbe_format_props(format);
+   pbe_info.packmode = fmt_props.packmode;
+   pbe_info.mrt_index = slot;
+   pbe_info.source_pos =
+      rt_loc->in_tile_buffer ? rt_loc->offset_dw : rt_loc->pout_or_tb;
+   pbe_info.source_format = fmt_props.source_format;
+   pbe_info.norm = fmt_props.norm;
+   pbe_info.dither = cmd_buffer->dithering && fmt_props.norm;
+   pbe_info.average = average;
+   pbe_info.gamma_reg = fmt_props.is_srgb ? 1U : 0U;
+   pbe_info.linestride = layout.rowPitch / fmt_props.blocksize;
+   const uint32_t mip_phys_w =
+      MAX2(u_minify(img->planes[0].physical_extent.width,
+                    iview->vk.base_mip_level), 1U);
+   const uint32_t mip_phys_h =
+      MAX2(u_minify(img->planes[0].physical_extent.height,
+                    iview->vk.base_mip_level), 1U);
+   pbe_info.size_x_log2 = util_logbase2_ceil(
+      (img->fbcdc.bound && img->memlayout != PVR_MEMLAYOUT_LINEAR)
+         ? mip_phys_w
+         : extent.width);
+   pbe_info.size_y_log2 = util_logbase2_ceil(
+      (img->fbcdc.bound && img->memlayout != PVR_MEMLAYOUT_LINEAR)
+         ? mip_phys_h
+         : extent.height);
+   if (volume) {
+      /* Each mip is a grid of 4x4x4 cubes. PBE adds the render target
+       * ID to zslice; arrayPitch would skip the entire mip chain.
+       */
+      pbe_info.memlayout = VOLCANIC_PBESTATE_MEMLAYOUT_TWIDDLED_3D;
+      pbe_info.size_x_log2 = MAX2(pbe_info.size_x_log2, 2U);
+      pbe_info.size_y_log2 = MAX2(pbe_info.size_y_log2, 2U);
+      pbe_info.size_z_log2 = util_logbase2_ceil(MAX2(extent.depth, 4U));
+      pbe_info.zslice = layer;
+   } else {
+      if (sub_cmd->layers > 1U)
+         layer_stride = layout.arrayPitch;
+      pbe_info.memlayout = img->memlayout == PVR_MEMLAYOUT_LINEAR
+                              ? VOLCANIC_PBESTATE_MEMLAYOUT_STRIDE
+                              : VOLCANIC_PBESTATE_MEMLAYOUT_TWIDDLED_2D;
+   }
+   pbe_info.fbc_mode = img->fbcdc.bound ? img->fbcdc.tile_shape
+                                        : VOLCANIC_PBESTATE_FBC_MODE_NONE;
+   pbe_info.swiz_chan0 = fmt_props.swiz_chan[0];
+   pbe_info.swiz_chan1 = fmt_props.swiz_chan[1];
+   pbe_info.swiz_chan2 = fmt_props.swiz_chan[2];
+   pbe_info.swiz_chan3 = fmt_props.swiz_chan[3];
+
+   pvr_volcanic_pack_pbe_state_words(&pbe_info, sub_cmd->pbe_state_words[slot]);
+   pvr_volcanic_pack_pbe_reg_words(&pbe_info, sub_cmd->pbe_reg_words[slot]);
+
+   const uint64_t tb_addr =
+      rt_loc->in_tile_buffer
+         ? device->tile_buffer_state.buffers[rt_loc->pout_or_tb]->vma->dev_addr.addr
+         : 0ULL;
+   return (struct pvr_volcanic_eot_rt){
+      .state_words = sub_cmd->pbe_state_words[slot],
+      .layer_stride = layer_stride,
+      .pout_offset = rt_loc->in_tile_buffer ? rt_loc->offset_dw : rt_loc->pout_or_tb,
+      .in_tile_buffer = rt_loc->in_tile_buffer,
+      .tile_buffer_idx = rt_loc->in_tile_buffer ? rt_loc->pout_or_tb : 0U,
+      .dwords = fmt_props.accum_dwords,
+      .tile_buffer_addr = tb_addr,
+   };
+}
+
+/* Whether the pixel backend can resolve color attachment i. It averages half
+ * floats and 8-bit channels only, and can't pick a sample of integers.
+ */
+static bool can_resolve_on_store(const struct pvr_volcanic_cmd_buffer *cmd,
+                                 const struct pvr_volcanic_sub_cmd *sub,
+                                 unsigned i)
+{
+   const struct pvr_image_view *src = cmd->color_views[i];
+   const struct pvr_image_view *dst = cmd->resolve_views[i];
+   /* 8x is not tested. */
+   if ((sub->samples != VK_SAMPLE_COUNT_2_BIT &&
+        sub->samples != VK_SAMPLE_COUNT_4_BIT) ||
+       !src || !dst || dst->vk.format != src->vk.format)
+      return false;
+
+   const struct pvr_image *img = pvr_image_view_get_image(dst);
+   const struct pvr_volcanic_pbe_format_props props =
+      pvr_volcanic_get_pbe_format_props(dst->vk.format);
+   const bool averages =
+      props.source_format == VOLCANIC_PBESTATE_SOURCE_FORMAT_F16_PER_CHANNEL ||
+      (props.norm &&
+       util_format_description(vk_format_to_pipe_format(dst->vk.format))->channel[0].size < 16);
+   /* A tile has 2048 samples. Packed blocks that span several tiles end up
+    * corrupt and can hang the GPU.
+    */
+   return averages &&
+          img->fbcdc.store_w * img->fbcdc.store_h * sub->samples <= 2048U &&
+          !img->fbcdc.storage_id &&
+          !pvr_volcanic_fbcdc_needs_clear_draw(&img->fbcdc, dst->vk.extent,
+                                               sub->render_area);
+}
+
 static void pvr_volcanic_setup_render_pass_pbe_isp(
    struct pvr_volcanic_cmd_buffer *cmd_buffer,
    struct pvr_volcanic_sub_cmd *sub_cmd,
@@ -13437,120 +13592,28 @@ static void pvr_volcanic_setup_render_pass_pbe_isp(
          continue;
       }
 
-      const struct pvr_volcanic_mrt_rt *rt_loc = &mrt.rts[i];
-      struct pvr_volcanic_pbe_info pbe_info = { 0 };
-      uint64_t layer_stride = 0U;
-      const struct pvr_image *img = pvr_image_view_get_image(iview);
-      const VkFormat format = iview->vk.format;
-      const bool volume = img->memlayout == PVR_MEMLAYOUT_3DTWIDDLED;
-      const uint32_t layer = iview->vk.base_array_layer + sub_cmd->view_index;
-      const VkImageSubresource resource = {
-         .aspectMask = iview->vk.aspects,
-         .mipLevel = iview->vk.base_mip_level,
-         .arrayLayer = volume ? 0U : layer,
-      };
-      VkSubresourceLayout layout;
-      pvr_get_image_subresource_layout(img, &resource, &layout);
-      const VkExtent3D extent = iview->vk.extent;
-      const VkRect2D area = sub_cmd->render_area;
-      const int64_t x0 = MAX2(area.offset.x, 0);
-      const int64_t y0 = MAX2(area.offset.y, 0);
-      const int64_t x1 = MIN2((int64_t)extent.width, (int64_t)area.offset.x + area.extent.width);
-      const int64_t y1 = MIN2((int64_t)extent.height, (int64_t)area.offset.y + area.extent.height);
-      pbe_info.minclip_x = MIN2(x0, extent.width - 1);
-      pbe_info.minclip_y = MIN2(y0, extent.height - 1);
-      pbe_info.emptytile = x1 <= x0 || y1 <= y0;
-      pbe_info.maxclip_x = MAX2(x1 - 1, 0);
-      pbe_info.maxclip_y = MAX2(y1 - 1, 0);
-      if (img->fbcdc.bound) {
-         sub_cmd->load_tile_clip_align_x =
-            MAX2(sub_cmd->load_tile_clip_align_x, (uint16_t)img->fbcdc.store_w);
-         sub_cmd->load_tile_clip_align_y =
-            MAX2(sub_cmd->load_tile_clip_align_y, (uint16_t)img->fbcdc.store_h);
-      }
-      if (iview->vk.base_mip_level == 0U) {
-         pvr_volcanic_fbcdc_adjust_pbe_clip(
-            &img->fbcdc,
-            extent,
-            sub_cmd->color_load_mask & BITFIELD_BIT(i),
-            &pbe_info);
-      }
-      assert(!img->fbcdc.bound || layout.offset < img->fbcdc.data_bytes);
-      pbe_info.surface_addr =
-         img->fbcdc.bound
-            ? PVR_DEV_ADDR_OFFSET(img->fbcdc.encoded_addr, layout.offset)
-            : PVR_DEV_ADDR_OFFSET(img->dev_addr, layout.offset);
-      const struct pvr_volcanic_pbe_format_props fmt_props =
-         pvr_volcanic_get_pbe_format_props(format);
-      pbe_info.packmode = fmt_props.packmode;
-      pbe_info.mrt_index = i;
-      pbe_info.source_pos =
-         rt_loc->in_tile_buffer ? rt_loc->offset_dw : rt_loc->pout_or_tb;
-      pbe_info.source_format = fmt_props.source_format;
-      pbe_info.norm = fmt_props.norm;
-      pbe_info.dither = cmd_buffer->dithering && fmt_props.norm;
-      /* On Volcanic silicon, PBESTATE_REG_WORD0[5] (gamma_reg) enables
-       * linear-to-sRGB encoding, whereas setting STATE_WORD1[29] triggers
-       * 2x2 PBE downscale on sRGB render targets.
-       */
-      pbe_info.gamma = false;
-      pbe_info.gamma_reg = fmt_props.is_srgb ? 1U : 0U;
-      pbe_info.linestride = layout.rowPitch / fmt_props.blocksize;
-      const uint32_t mip_phys_w =
-         MAX2(u_minify(img->planes[0].physical_extent.width,
-                       iview->vk.base_mip_level), 1U);
-      const uint32_t mip_phys_h =
-         MAX2(u_minify(img->planes[0].physical_extent.height,
-                       iview->vk.base_mip_level), 1U);
-      pbe_info.size_x_log2 = util_logbase2_ceil(
-         (img->fbcdc.bound && img->memlayout != PVR_MEMLAYOUT_LINEAR)
-            ? mip_phys_w
-            : extent.width);
-      pbe_info.size_y_log2 = util_logbase2_ceil(
-         (img->fbcdc.bound && img->memlayout != PVR_MEMLAYOUT_LINEAR)
-            ? mip_phys_h
-            : extent.height);
-      if (volume) {
-         /* Each mip is a grid of 4x4x4 cubes. PBE adds the render target
-          * ID to zslice; arrayPitch would skip the entire mip chain.
-          */
-         pbe_info.memlayout = VOLCANIC_PBESTATE_MEMLAYOUT_TWIDDLED_3D;
-         pbe_info.size_x_log2 = MAX2(pbe_info.size_x_log2, 2U);
-         pbe_info.size_y_log2 = MAX2(pbe_info.size_y_log2, 2U);
-         pbe_info.size_z_log2 = util_logbase2_ceil(MAX2(extent.depth, 4U));
-         pbe_info.zslice = layer;
-      } else {
-         if (sub_cmd->layers > 1U)
-            layer_stride = layout.arrayPitch;
-         pbe_info.memlayout = img->memlayout == PVR_MEMLAYOUT_LINEAR
-                                 ? VOLCANIC_PBESTATE_MEMLAYOUT_STRIDE
-                                 : VOLCANIC_PBESTATE_MEMLAYOUT_TWIDDLED_2D;
-      }
-      pbe_info.fbc_mode = img->fbcdc.bound ? img->fbcdc.tile_shape
-                                           : VOLCANIC_PBESTATE_FBC_MODE_NONE;
-      pbe_info.swiz_chan0 = fmt_props.swiz_chan[0];
-      pbe_info.swiz_chan1 = fmt_props.swiz_chan[1];
-      pbe_info.swiz_chan2 = fmt_props.swiz_chan[2];
-      pbe_info.swiz_chan3 = fmt_props.swiz_chan[3];
+      eot_rts[eot_rt_count] =
+         setup_color_store(cmd_buffer, sub_cmd, i, iview, &mrt.rts[i],
+                           sub_cmd->color_load_mask & BITFIELD_BIT(i), false);
+      rt_accum_dwords[i] = eot_rts[eot_rt_count++].dwords;
+   }
 
-      pvr_volcanic_pack_pbe_state_words(&pbe_info, sub_cmd->pbe_state_words[i]);
-      pvr_volcanic_pack_pbe_reg_words(&pbe_info, sub_cmd->pbe_reg_words[i]);
-
-      const uint8_t word_count = fmt_props.accum_dwords;
-      rt_accum_dwords[i] = word_count;
-      const uint64_t tb_addr =
-         rt_loc->in_tile_buffer
-            ? device->tile_buffer_state.buffers[rt_loc->pout_or_tb]->vma->dev_addr.addr
-            : 0ULL;
-      eot_rts[eot_rt_count++] = (struct pvr_volcanic_eot_rt){
-         .state_words = sub_cmd->pbe_state_words[i],
-         .layer_stride = layer_stride,
-         .pout_offset = rt_loc->in_tile_buffer ? rt_loc->offset_dw : rt_loc->pout_or_tb,
-         .in_tile_buffer = rt_loc->in_tile_buffer,
-         .tile_buffer_idx = rt_loc->in_tile_buffer ? rt_loc->pout_or_tb : 0U,
-         .dwords = word_count,
-         .tile_buffer_addr = tb_addr,
-      };
+   uint32_t free_slots = BITFIELD_MASK(PVR_VOLCANIC_MAX_COLOR_ATTACHMENTS);
+   for (uint32_t i = 0U; i < PVR_VOLCANIC_MAX_COLOR_ATTACHMENTS; i++) {
+      if (cmd_buffer->color_views[i] && (sub_cmd->color_store_mask & BITFIELD_BIT(i)))
+         free_slots &= ~BITFIELD_BIT(i);
+   }
+   sub_cmd->resolved_mask = 0U;
+   u_foreach_bit (i, cmd_buffer->resolve_mask &
+                     BITFIELD_MASK(PVR_VOLCANIC_MAX_COLOR_ATTACHMENTS)) {
+      if (!free_slots || !can_resolve_on_store(cmd_buffer, sub_cmd, i))
+         continue;
+      const unsigned slot = u_bit_scan(&free_slots);
+      eot_rts[eot_rt_count++] =
+         setup_color_store(cmd_buffer, sub_cmd, slot, cmd_buffer->resolve_views[i],
+                           &mrt.rts[i], false, true);
+      pvr_volcanic_sub_cmd_mark_external_write(sub_cmd, cmd_buffer->resolve_views[i]);
+      sub_cmd->resolved_mask |= BITFIELD_BIT(i);
    }
 
    if (eot_rt_count == 0U) {
@@ -13581,6 +13644,25 @@ static void pvr_volcanic_setup_render_pass_pbe_isp(
    if (!pvr_volcanic_setup_eot(cmd_buffer, sub_cmd, eot_rts, eot_rt_count,
                                mrt.tile_buffer_regs))
       return;
+   sub_cmd->pr_eot_pds_data_offset = sub_cmd->eot_pds_data_offset;
+
+   /* If nothing reads the samples after the resolve, only a partial render has
+    * to store them.
+    */
+   const uint32_t unread = sub_cmd->resolved_mask & sub_cmd->resolve_only_mask;
+   if (unread) {
+      uint32_t count = 0U;
+      for (uint32_t k = 0U; k < eot_rt_count; k++) {
+         bool skip = false;
+         u_foreach_bit (i, unread)
+            skip |= eot_rts[k].state_words == sub_cmd->pbe_state_words[i];
+         if (!skip)
+            eot_rts[count++] = eot_rts[k];
+      }
+      if (!pvr_volcanic_setup_eot(cmd_buffer, sub_cmd, eot_rts, count,
+                                  mrt.tile_buffer_regs))
+         return;
+   }
 
    /* Upload BGND Clear/Load USC + combined 36B PDS blob. */
    memset(sub_cmd->pds_bgnd, 0, sizeof(sub_cmd->pds_bgnd));
@@ -18510,6 +18592,7 @@ static void begin_subpass_view(struct pvr_volcanic_cmd_buffer *cmd,
       pvr_volcanic_sub_cmd_force_geom_wait_frag(sub);
    sub->clear_value_count = sp->color_attachment_count;
    cmd->resolve_mask = 0;
+   cmd->resolve_only_mask = 0;
    cmd->resolve_clear_aspects = 0;
    /* Find first subpass after the merged chain starting at cmd->subpass_idx. */
    uint32_t next_unmerged = cmd->subpass_idx + 1U;
@@ -18542,6 +18625,9 @@ static void begin_subpass_view(struct pvr_volcanic_cmd_buffer *cmd,
       if (resolve != VK_ATTACHMENT_UNUSED) {
          sub->has_resolve_attachment = true;
          cmd->resolve_mask |= BITFIELD_BIT(i);
+         if (att->store_op != VK_ATTACHMENT_STORE_OP_STORE &&
+             att->last_subpass < next_unmerged)
+            cmd->resolve_only_mask |= BITFIELD_BIT(i);
          cmd->resolve_views[i] = cmd->attachments[resolve].view;
          cmd->attachments[resolve].used_views |= view;
       }
@@ -18652,6 +18738,7 @@ static void begin_subpass_view(struct pvr_volcanic_cmd_buffer *cmd,
          return;
       }
    }
+   sub->resolve_only_mask = cmd->resolve_only_mask;
    pvr_volcanic_setup_render_pass_pbe_isp(cmd, sub, rt, color_views,
                                           fb->width, fb->height, &mrt);
    if (color_clear || ds_clear)
@@ -19337,7 +19424,7 @@ static void end_render_with_resolves(struct pvr_volcanic_cmd_buffer *cmd)
    const VkRect2D area = cmd->render_sub_cmd->render_area;
    const uint32_t layer_count = cmd->render_sub_cmd->layers;
    const uint32_t views = pvr_volcanic_current_view_mask(cmd);
-   const uint32_t mask = cmd->resolve_mask;
+   const uint32_t mask = cmd->resolve_mask & ~cmd->render_sub_cmd->resolved_mask;
    const VkImageAspectFlags clear_aspects = cmd->resolve_clear_aspects;
    cmd->resolve_mask = 0;
    cmd->resolve_clear_aspects = 0;
@@ -19881,6 +19968,7 @@ void PVR_PER_ARCH(CmdBeginRendering)(VkCommandBuffer commandBuffer,
       sub_cmd->color_clear_mask = 0U;
       sub_cmd->color_load_mask = 0U;
       sub_cmd->color_store_mask = 0U;
+      sub_cmd->resolve_only_mask = 0U;
       sub_cmd->depth_clear = false;
       sub_cmd->stencil_clear = false;
       sub_cmd->depth_load = false;
@@ -19913,6 +20001,8 @@ void PVR_PER_ARCH(CmdBeginRendering)(VkCommandBuffer commandBuffer,
          if (resolve) {
             sub_cmd->has_resolve_attachment = true;
             cmd_buffer->resolve_mask |= BITFIELD_BIT(i);
+            if (att->storeOp != VK_ATTACHMENT_STORE_OP_STORE)
+               sub_cmd->resolve_only_mask |= BITFIELD_BIT(i);
             cmd_buffer->resolve_views[i] = pvr_image_view_from_handle(att->resolveImageView);
          }
          sub_cmd->clear_values[i] = att->clearValue;
@@ -19927,6 +20017,7 @@ void PVR_PER_ARCH(CmdBeginRendering)(VkCommandBuffer commandBuffer,
          }
       }
       cmd_buffer->dyn_color_store_mask = sub_cmd->color_store_mask;
+      cmd_buffer->resolve_only_mask = sub_cmd->resolve_only_mask;
       struct pvr_volcanic_mrt_layout mrt;
       pvr_volcanic_alloc_mrt_layout(&cmd_buffer->device->pdevice->dev_info,
                                     color_formats, ccount, &mrt);
@@ -20662,6 +20753,7 @@ static void resume_render_view(struct pvr_volcanic_cmd_buffer *cmd,
    }
    sub->color_store_mask =
       cmd->in_dynamic_rendering ? cmd->dyn_color_store_mask : prev->color_store_mask;
+   sub->resolve_only_mask = cmd->resolve_only_mask;
    sub->has_depth_buffer = prev->has_depth_buffer;
    sub->has_stencil_buffer = prev->has_stencil_buffer;
    sub->ds_format = prev->ds_format;

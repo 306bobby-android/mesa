@@ -203,7 +203,7 @@ struct pvr_volcanic_pbe_info {
    uint32_t source_format;
    bool emptytile;
    bool norm;
-   bool gamma;
+   bool average;
    uint32_t yuv_pack_flags;
    /* PBE channel swizzle (VOLCANIC_PBESTATE_SWIZ enum). When all zero the
     * packer uses the identity swizzle (CHAN0..CHAN3) so existing RGBA paths

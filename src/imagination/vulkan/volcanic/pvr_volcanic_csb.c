@@ -1388,7 +1388,7 @@ void pvr_volcanic_pack_pbe_state_words(const struct pvr_volcanic_pbe_info *info,
 
    pvr_csb_pack (&state_words_out[1], PBESTATE_STATE_WORD1, w1) {
       w1.yuv_pack_flags = info->yuv_pack_flags;
-      w1.gamma = info->gamma;
+      w1.average = info->average;
       w1.source_pos = info->source_pos;
       w1.norm = info->norm;
       w1.packmode = info->packmode;

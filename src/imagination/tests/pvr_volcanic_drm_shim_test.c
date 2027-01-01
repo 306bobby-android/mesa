@@ -2451,7 +2451,7 @@ static void check_load_jobs(PFN_vkGetDeviceProcAddr p_vkGetDeviceProcAddr, VkDev
                 ((1U << driver_cmd->device->pdevice->dev_info.features.max_partitions) - 1U));
       struct VOLCANIC_PBESTATE_STATE_WORD1 w1 = pvr_csb_unpack(&job->pbe_state_words[0][1], PBESTATE_STATE_WORD1);
       struct VOLCANIC_PBESTATE_STATE_WORD2 w2 = pvr_csb_unpack(&job->pbe_state_words[0][2], PBESTATE_STATE_WORD2);
-      assert(w1.packmode == cases[i].packmode && !w1.norm && !w1.gamma);
+      assert(w1.packmode == cases[i].packmode && !w1.norm && !w1.average);
       const uint32_t expected_src_fmt =
          cases[i].format == VK_FORMAT_R16G16_SFLOAT
             ? VOLCANIC_PBESTATE_SOURCE_FORMAT_F16_PER_CHANNEL
@@ -2746,7 +2746,7 @@ static void check_load_jobs(PFN_vkGetDeviceProcAddr p_vkGetDeviceProcAddr, VkDev
       }
    }
 
-   /* Verify 2-RT sRGB + UNORM MRT PBE words (gamma_reg without STATE_WORD1.gamma,
+   /* Verify 2-RT sRGB + UNORM MRT PBE words (gamma_reg without STATE_WORD1.average,
     * per-RT mrt_index/source_pos) and multi-RT EOT wr_mode=2 -> wr_mode=3.
     */
    {
@@ -2811,9 +2811,9 @@ static void check_load_jobs(PFN_vkGetDeviceProcAddr p_vkGetDeviceProcAddr, VkDev
          pvr_csb_unpack(&job->pbe_state_words[1][2], PBESTATE_STATE_WORD2);
       const struct VOLCANIC_PBESTATE_REG_WORD0 r0_1 =
          pvr_csb_unpack(&job->pbe_reg_words[1][0], PBESTATE_REG_WORD0);
-      assert(!w1_0.gamma && r0_0.gamma == 1U &&
+      assert(!w1_0.average && r0_0.gamma == 1U &&
              w1_0.source_pos == 0U && w2_0.mrt_index == 0U);
-      assert(!w1_1.gamma && r0_1.gamma == 0U &&
+      assert(!w1_1.average && r0_1.gamma == 0U &&
              w1_1.source_pos == 2U && w2_1.mrt_index == 1U);
       assert(job->eot_usc_dwords > 0U &&
              pco_volcanic_validate_binary(job->eot_usc_words, job->eot_usc_dwords, NULL));
@@ -9352,13 +9352,17 @@ static void check_load_tile_clip_cases(
    p_vkCmdSetScissor(cb, 0U, 1U, &sc40);
    p_vkCmdDraw(cb, 3U, 1U, 0U, 0U);
    p_vkCmdEndRenderPass(cb);
-   const struct pvr_volcanic_sub_cmd *resolved = list_last_entry(
-      &drv_cb->sub_cmds, struct pvr_volcanic_sub_cmd, link);
    assert(drv_cb->status == VK_SUCCESS);
-   assert(resolved->samples == 1 && resolved->draw_count == 1);
-   sub = list_entry(resolved->link.prev, struct pvr_volcanic_sub_cmd, link);
+   sub = list_last_entry(&drv_cb->sub_cmds, struct pvr_volcanic_sub_cmd, link);
    assert(sub->samples == 4 && sub->has_resolve_attachment);
    assert(sub->color_store_mask == 1 && sub->disable_pixel_merging);
+   /* The render stores all samples and their average. */
+   assert(sub->resolved_mask == 1);
+   for (unsigned i = 0; i < 2; i++) {
+      const struct VOLCANIC_PBESTATE_STATE_WORD1 w1 =
+         pvr_csb_unpack(&sub->pbe_state_words[i][1], PBESTATE_STATE_WORD1);
+      assert(!w1.emptytile && w1.average == (i == 1));
+   }
    inspect_ppp_terminate_words(drv_cb, sub, &tl, &tr, &tb);
    assert(tl == 0U && tr == 7U && tb == 7U);
 
@@ -9491,8 +9495,17 @@ static void check_load_tile_clip_cases(
    unpack_last_ppp_region_clip(sub, &rl, &rr, &rt_y, &rb);
    assert(rl == 0U && rr == 7U && rt_y == 0U && rb == 7U);
 
-   assert(sub->samples == 1 && sub->draw_count == 1);
+   assert(sub->samples == 4 && sub->resolved_mask == 1);
    assert(!drv_cb->resolve_mask && !drv_cb->in_render_pass);
+   const VkImageResolve full = {
+      .srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
+      .dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
+      .extent = { 256, 256, 1 },
+   };
+   p_vkCmdResolveImage(cb, m_img, VK_IMAGE_LAYOUT_GENERAL,
+                       r_img, VK_IMAGE_LAYOUT_GENERAL, 1, &full);
+   sub = list_last_entry(&drv_cb->sub_cmds, struct pvr_volcanic_sub_cmd, link);
+   assert(sub->samples == 1 && sub->draw_count == 1);
    const VkImageResolve partial = {
       .srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
       .dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 },
@@ -9531,7 +9544,8 @@ static void check_load_tile_clip_cases(
       }
    }
    assert(found_rect);
-   resolved = list_last_entry(&drv_cb->sub_cmds, struct pvr_volcanic_sub_cmd, link);
+   const struct pvr_volcanic_sub_cmd *resolved =
+      list_last_entry(&drv_cb->sub_cmds, struct pvr_volcanic_sub_cmd, link);
    assert(resolved != sub && resolved->type == PVR_SUB_CMD_TYPE_GRAPHICS);
    assert(resolved->samples == 1 && resolved->draw_count == 1);
    assert(resolved->color_load_mask == 1 && resolved->color_store_mask == 1);
@@ -29907,7 +29921,7 @@ static int run_draw_reset_pbe_lut_child(void)
          assert(w1.packmode == fmt_cases[i].packmode);
          assert(w2.source_format == fmt_cases[i].src_fmt);
          assert(w1.norm == fmt_cases[i].norm);
-         assert(!w1.gamma);
+         assert(!w1.average);
          assert(r0.gamma == (fmt_cases[i].srgb ? 1U : 0U));
          assert(r0.swiz_chan0 == fmt_cases[i].swiz0);
          if (fmt_cases[i].fmt == VK_FORMAT_B8G8R8A8_UNORM ||

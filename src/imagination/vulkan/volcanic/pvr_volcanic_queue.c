@@ -5651,6 +5651,12 @@ static VkResult pvr_volcanic_submit_graphics_sub_cmd(
       }
       pr_frag_ptr = &pr_frag_info;
    }
+   if (sub_cmd->pr_eot_pds_data_offset != sub_cmd->eot_pds_data_offset) {
+      if (pr_frag_ptr == &frag_info)
+         pr_frag_info = frag_info;
+      pr_frag_info.event_pixel_pds_data = sub_cmd->pr_eot_pds_data_offset;
+      pr_frag_ptr = &pr_frag_info;
+   }
 
    if (use_direct_kmd) {
       submit_info.geometry.fw_stream_len = 0U;
