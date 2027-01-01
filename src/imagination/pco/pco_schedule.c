@@ -1572,6 +1572,103 @@ static bool match_volcanic_select_group(pco_instr *cmp,
    return true;
 }
 
+/* Whether a select can take the place of this instruction's result. */
+static bool is_select_side(const pco_instr *instr)
+{
+   if (instr->op != PCO_OP_FADD && instr->op != PCO_OP_FMUL && instr->op != PCO_OP_FMAD)
+      return false;
+   return pco_instr_has_default_exec(instr) && pco_instr_get_rpt(instr) == 1 &&
+          !pco_instr_get_atom(instr) && !pco_instr_get_end(instr) &&
+          pco_ref_is_ssa(instr->dest[0]) && pco_ref_is_scalar(instr->dest[0]) &&
+          pco_ref_get_bits(instr->dest[0]) == 32;
+}
+
+static bool can_move_before(pco_instr *instr, const pco_instr *before)
+{
+   for (pco_instr *cur = pco_next_instr(instr); cur != before; cur = pco_next_instr(cur)) {
+      pco_foreach_instr_dest (pdest, cur) {
+         pco_foreach_instr_src (psrc, instr) {
+            if (pco_ref_is_reg(*pdest) && pco_ref_is_reg(*psrc) &&
+                pdest->reg_class == psrc->reg_class && pdest->val == psrc->val)
+               return false;
+         }
+      }
+   }
+   return true;
+}
+
+/* Move the sides of each select right before it, so that the encoder can write
+ * them to its register under p0.
+ */
+static bool schedule_volcanic_select_sides(pco_func *func)
+{
+   unsigned *uses = calloc(func->next_ssa, sizeof(*uses));
+   if (!uses)
+      return false;
+
+   pco_foreach_instr_in_func (instr, func) {
+      pco_foreach_instr_src_ssa (src, instr)
+         uses[src->val]++;
+      pco_foreach_phi_src_in_instr (phi_src, instr) {
+         if (pco_ref_is_ssa(phi_src->ref))
+            uses[phi_src->ref.val]++;
+      }
+   }
+   pco_foreach_vreg_ssa_if_in_func (pif, func) {
+      if (pco_ref_is_ssa(pif->cond))
+         uses[pif->cond.val]++;
+   }
+
+   bool progress = false;
+   pco_foreach_instr_in_func_safe (sel, func) {
+      if (sel->op != PCO_OP_PSEL || !pco_instr_has_default_exec(sel))
+         continue;
+
+      /* The later one comes first. */
+      pco_instr *sides[2];
+      unsigned count = 0;
+      for (pco_instr *cur = pco_prev_instr(sel);
+           cur && cur->parent_block == sel->parent_block && count < 2;
+           cur = pco_prev_instr(cur)) {
+         if (!is_select_side(cur) || uses[cur->dest[0].val] != 1)
+            continue;
+         for (unsigned s = 1; s <= 2; ++s) {
+            if (pco_ref_is_ssa(sel->src[s]) && sel->src[s].val == cur->dest[0].val &&
+                !pco_ref_has_mods_set(sel->src[s]))
+               sides[count++] = cur;
+         }
+      }
+      if (!count || !can_move_before(sides[0], sel))
+         continue;
+      if (count == 2 && !can_move_before(sides[1], sel))
+         count = 1;
+
+      if (count == 1) {
+         /* The register of the select has to be able to hold the other side. */
+         const bool first = pco_ref_is_ssa(sel->src[1]) &&
+                            sel->src[1].val == sides[0]->dest[0].val;
+         const pco_ref other = sel->src[first ? 2 : 1];
+         if (pco_ref_has_mods_set(other) ||
+             (!(pco_ref_is_ssa(other) && uses[other.val] == 1) &&
+              !pco_refs_are_equal(other, sel->dest[0], true)))
+            continue;
+      }
+
+      pco_instr *before = sel;
+      for (unsigned i = 0; i < count; ++i) {
+         if (pco_next_instr(sides[i]) != before) {
+            list_del(&sides[i]->link);
+            list_addtail(&sides[i]->link, &before->link);
+            progress = true;
+         }
+         before = sides[i];
+      }
+   }
+
+   free(uses);
+   return progress;
+}
+
 static bool schedule_volcanic_selects(pco_func *func)
 {
    unsigned *uses = calloc(func->next_ssa, sizeof(*uses));
@@ -2978,6 +3075,10 @@ bool pco_schedule(pco_shader *shader)
        pco_volcanic_wf_tail_enabled()) {
       pco_foreach_func_in_shader (func, shader)
          progress |= schedule_volcanic_selects(func);
+      if (!shader->data.volcanic.high_reg_pressure) {
+         pco_foreach_func_in_shader (func, shader)
+            progress |= schedule_volcanic_select_sides(func);
+      }
    }
    if (shader->data.volcanic.stream_shared_loads &&
        shader->data.volcanic.stream_row_pairs && pco_volcanic_wf_tail_enabled())

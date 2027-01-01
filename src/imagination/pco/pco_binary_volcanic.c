@@ -2963,6 +2963,7 @@ struct vemit_ctx {
    const pco_instr *elided_shift_sh_instr;
    uint16_t elided_shift_sh_idx;
    const pco_instr *elided_instr;
+   const pco_instr *half_select; /* one side is already in its register */
    uint8_t next_scratch_int;   /* i0..i1 for per-lane scratch */
    struct {
       bool valid;
@@ -13232,6 +13233,93 @@ static bool vint_can_forward(const struct vemit_ctx *vc, pco_instr *instr,
    return false;
 }
 
+/* The source of the select that only this instruction provides, or 0. */
+static unsigned vselect_side(const pco_instr *instr, pco_instr *sel)
+{
+   if ((instr->op != PCO_OP_FADD && instr->op != PCO_OP_FMUL && instr->op != PCO_OP_FMAD) ||
+       sel->op != PCO_OP_PSEL || sel->parent_block != instr->parent_block ||
+       !pco_instr_has_default_exec(instr) || !pco_instr_has_default_exec(sel) ||
+       pco_instr_get_rpt(instr) != 1U || pco_instr_get_rpt(sel) != 1U ||
+       pco_instr_get_atom(instr) || pco_instr_get_atom(sel) ||
+       pco_instr_get_end(instr) || pco_instr_get_end(sel) ||
+       !pco_ref_is_temp(instr->dest[0]) || !pco_ref_is_scalar(instr->dest[0]) ||
+       !pco_ref_is_temp(sel->dest[0]) || !pco_ref_is_scalar(sel->dest[0]))
+      return 0U;
+   pco_foreach_instr_src (psrc, instr) {
+      if (psrc->flr)
+         return 0U;
+   }
+
+   const unsigned temp = instr->dest[0].val;
+   unsigned side = 0U;
+   for (unsigned s = 1U; s <= 2U; ++s) {
+      if (!pco_ref_is_temp(sel->src[s]) || sel->src[s].val != temp)
+         continue;
+      if (side || pco_ref_has_mods_set(sel->src[s]))
+         return 0U;
+      side = s;
+   }
+   if (!side || temp >= 128U || sel->dest[0].val == temp)
+      return side;
+
+   const pco_instr *after = pco_next_instr(sel);
+   if (!after || after->parent_block != sel->parent_block || !after->live_temps ||
+       vinstr_refs_temp(after, temp, true, false) ||
+       (vint_promo_is_temp_live(after->live_temps_mask, temp) &&
+        !vinstr_refs_temp(after, temp, false, true)))
+      return 0U;
+   return side;
+}
+
+/* Write the sides of a select straight to its register and skip the select.
+ * Either both sides come right before it and are written under opposite
+ * predicates, or one does and the register already holds the other.
+ */
+static void vfold_select(struct vemit_ctx *vc, pco_instr *instr, struct pco_volcanic_fop *f)
+{
+   pco_instr *next = pco_next_instr(instr);
+   if (!next || f->cc != PCO_VOLCANIC_CC_EXEC_MASK || f->dst0.bank != PCO_VOLCANIC_BANK_TEMP)
+      return;
+
+   pco_instr *sel = next;
+   unsigned side = vselect_side(instr, sel);
+   if (vc->half_select) {
+      assert(side && vc->half_select == sel);
+      vc->half_select = NULL;
+      vc->elided_instr = sel;
+   } else {
+      if (!side) {
+         sel = pco_next_instr(next);
+         if (!sel)
+            return;
+         side = vselect_side(instr, sel);
+         const unsigned next_side = vselect_side(next, sel);
+         if (!side || !next_side || side == next_side ||
+             vinstr_refs_temp(next, f->dst0.index, true, false))
+            return;
+      }
+      const unsigned dst = sel->dest[0].val;
+      if (sel == next && (dst == f->dst0.index || !pco_ref_is_temp(sel->src[3U - side]) ||
+                          sel->src[3U - side].val != dst ||
+                          pco_ref_has_mods_set(sel->src[3U - side])))
+         return;
+
+      /* The register may hold a value that hasn't been written yet. */
+      if (dst >= 128U || vc->temp_from_sh[dst].valid || vc->temp_const[dst].valid ||
+          vc->ssbo_addr[dst].valid)
+         return;
+
+      if (sel == next)
+         vc->elided_instr = sel;
+      else
+         vc->half_select = sel;
+   }
+
+   f->dst0.index = (uint16_t)sel->dest[0].val;
+   f->cc = side == 1U ? PCO_VOLCANIC_CC_P0 : PCO_VOLCANIC_CC_NOT_P0;
+   vssbo_invalidate_temp(vc, f->dst0.index);
+}
+
 static bool vemit_pco_instr(struct vemit_ctx *vc, pco_instr *instr)
 {
    if (!vemit_int_promo_sync_instr(vc, instr))
@@ -13267,6 +13355,8 @@ static bool vemit_pco_instr(struct vemit_ctx *vc, pco_instr *instr)
                vemit_mark_temp_busy(vc->live_temps_mask, psrc->val + k);
          }
       }
+      if (vc->half_select)
+         vemit_mark_temp_busy(vc->live_temps_mask, vc->half_select->dest[0].val);
    }
    vc->scratch_used_mask[0] = 0;
    vc->scratch_used_mask[1] = 0;
@@ -14110,6 +14200,8 @@ static bool vemit_pco_instr(struct vemit_ctx *vc, pco_instr *instr)
          .src2_abs = s2_abs,
          .src2_flr = false,
       };
+      if (!packed && !half_add)
+         vfold_select(vc, instr, &f);
       if (!vemit_fop(vc, f))
          return false;
       break;
@@ -14600,6 +14692,10 @@ static bool vemit_pco_instr(struct vemit_ctx *vc, pco_instr *instr)
    }
 
    case PCO_OP_PSEL: {
+      if (vc->half_select) {
+         mesa_loge("pco-volcanic: only one side of a select was written");
+         return false;
+      }
       struct pco_volcanic_reg dst, s1, s2;
       if (!vmap_ref(vc, instr->dest[0], &dst) ||
           !vmap_alu_ref(vc, cc, instr->src[1], &s1) ||

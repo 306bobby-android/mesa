@@ -576,6 +576,53 @@ static void test_volcanic_merged_int_ops(pco_ctx *ctx, bool negated)
    ralloc_free(b.shader);
 }
 
+/* Both sides of a select are written to its register under opposite predicates. */
+static void test_volcanic_folded_select(pco_ctx *ctx)
+{
+   nir_builder b = nir_builder_init_simple_shader(
+      MESA_SHADER_COMPUTE, pco_ctx_nir_options(ctx), "folded_select");
+   b.shader->info.internal = false;
+   b.shader->info.workgroup_size[0] = 64;
+   b.shader->info.workgroup_size[1] = b.shader->info.workgroup_size[2] = 1;
+
+   nir_def *lid = nir_load_local_invocation_index(&b);
+   nir_def *x = nir_u2f32(&b, lid);
+   nir_def *res = nir_bcsel(&b, nir_flt_imm(&b, x, 7.0),
+                            nir_fmul_imm(&b, x, 0.5), nir_fadd_imm(&b, x, 0.25));
+   nir_store_global_2x32(&b, res,
+                         nir_vec2(&b, nir_ishl_imm(&b, lid, 2), nir_imm_int(&b, 0)),
+                         .write_mask = 0x1, .align_mul = 4);
+
+   pco_data data = { 0 };
+   pco_preprocess_nir(ctx, b.shader, &data);
+   pco_lower_nir(ctx, b.shader, &data);
+   pco_postprocess_nir(ctx, b.shader, &data);
+   data.cs.workgroup_size[0] = 64;
+   data.cs.workgroup_size[1] = data.cs.workgroup_size[2] = 1;
+   pco_shader *sh = pco_trans_nir(ctx, b.shader, &data, b.shader);
+   assert(sh);
+   pco_process_ir(ctx, sh);
+   pco_encode_ir(ctx, sh);
+   assert(pco_shader_encode_status(sh) == PCO_ENCODE_STATUS_OK);
+
+   const uint32_t *words = util_dynarray_begin(&sh->binary);
+   const unsigned num_words = util_dynarray_num_elements(&sh->binary, uint32_t);
+   unsigned predicated = 0, copies = 0, len = 0;
+   for (unsigned i = 0; i < num_words; i += len) {
+      enum pco_volcanic_family family;
+      uint32_t packet[4];
+      struct pco_volcanic_fop fop;
+      assert(pco_volcanic_unpack_words(&words[i], num_words - i, &family, packet, &len));
+      if (family != PCO_VOLCANIC_FAM_FOP ||
+          !pco_volcanic_decode_fop(&words[i], num_words - i, &fop, NULL))
+         continue;
+      predicated += fop.cc == PCO_VOLCANIC_CC_P0 || fop.cc == PCO_VOLCANIC_CC_NOT_P0;
+      copies += fop.op == PCO_VOLCANIC_FOP_FMOVC_PRED;
+   }
+   assert(predicated == 2 && copies == 0);
+   ralloc_free(b.shader);
+}
+
 /* Samples from the same image share what they need from its descriptor. */
 static void test_volcanic_shared_image_desc(pco_ctx *ctx, bool null_descriptor)
 {
@@ -1127,6 +1174,7 @@ void test_volcanic_robust_ubo(pco_ctx *ctx)
    test_volcanic_temp_arrays(ctx);
    test_volcanic_merged_int_ops(ctx, false);
    test_volcanic_merged_int_ops(ctx, true);
+   test_volcanic_folded_select(ctx);
    test_volcanic_shared_image_desc(ctx, false);
    test_volcanic_shared_image_desc(ctx, true);
    test_volcanic_batch_image_desc(ctx, false);
