@@ -6143,6 +6143,39 @@ pack_volcanic_half_regs(nir_shader *nir)
    return progress;
 }
 
+/* A 64-bit atomic takes its address and data in four consecutive TEMPs, half
+ * of the budget of the largest workgroups. Don't keep the address around from
+ * an earlier access, too.
+ */
+static bool remat_volcanic_atomic64_addr(nir_builder *b, nir_intrinsic_instr *intr,
+                                         UNUSED void *data)
+{
+   if (intr->intrinsic != nir_intrinsic_global_atomic_pco ||
+       intr->def.num_components != 2)
+      return false;
+
+   nir_alu_instr *vec = nir_src_as_alu(intr->src[0]);
+   if (!vec || vec->op != nir_op_vec4)
+      return false;
+
+   nir_alu_instr *addr = nir_src_as_alu(vec->src[0].src);
+   if (!addr || addr->op != nir_op_uadd64_32 ||
+       vec->src[1].src.ssa != &addr->def)
+      return false;
+
+   bool shared = false;
+   nir_foreach_use (use, &addr->def)
+      shared |= nir_src_is_if(use) || nir_src_use_instr(use) != &vec->instr;
+   if (!shared)
+      return false;
+
+   nir_instr *clone = nir_instr_clone(b->shader, &addr->instr);
+   nir_instr_insert_before(&vec->instr, clone);
+   nir_src_rewrite(&vec->src[0].src, nir_instr_def(clone));
+   nir_src_rewrite(&vec->src[1].src, nir_instr_def(clone));
+   return true;
+}
+
 static bool
 remat_volcanic_shared_base_ptrs(nir_shader *shader)
 {
@@ -10904,6 +10937,8 @@ void pco_postprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
 
    if (pco_nir_is_volcanic_multi_slot_barrier(ctx, nir, data) &&
        data->cs.global_shmem) {
+      NIR_PASS(_, nir, nir_shader_intrinsics_pass, remat_volcanic_atomic64_addr,
+               nir_metadata_control_flow, NULL);
       NIR_PASS(_, nir, remat_volcanic_shared_base_ptrs);
    }
 

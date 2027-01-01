@@ -346,7 +346,7 @@ static void pvr_physical_device_get_supported_features(
       .pipelineStatisticsQuery = false,
       .vertexPipelineStoresAndAtomics = is_volcanic,
       .fragmentStoresAndAtomics = true,
-      .shaderTessellationAndGeometryPointSize = false,
+      .shaderTessellationAndGeometryPointSize = is_volcanic,
       .shaderImageGatherExtended = true,
       .shaderStorageImageExtendedFormats = true,
       .shaderStorageImageMultisample = false,
@@ -392,7 +392,7 @@ static void pvr_physical_device_get_supported_features(
       .uniformAndStorageBuffer8BitAccess = is_volcanic,
       .storagePushConstant8 = is_volcanic,
       .shaderBufferInt64Atomics = is_volcanic,
-      .shaderSharedInt64Atomics = false,
+      .shaderSharedInt64Atomics = is_volcanic,
 
       /* VK_EXT_shader_atomic_float */
       .shaderBufferFloat32Atomics = is_volcanic,
@@ -428,7 +428,7 @@ static void pvr_physical_device_get_supported_features(
       .samplerFilterMinmax = false,
       .vulkanMemoryModel = true,
       .vulkanMemoryModelDeviceScope = true,
-      .vulkanMemoryModelAvailabilityVisibilityChains = false,
+      .vulkanMemoryModelAvailabilityVisibilityChains = is_volcanic,
       /* CXTP silicon / DDK does not expose VS ViewportIndex output cleanly. */
       .shaderOutputViewportIndex = false,
       .shaderOutputLayer = is_volcanic,
