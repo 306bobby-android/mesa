@@ -474,7 +474,7 @@ pvr_volcanic_sampled_image_range(const struct pvr_image_view *iview,
       }
       return;
    }
-   if (image->dev_addr.addr && image->total_size) {
+   if (!pvr_image_is_disjoint(image) && image->dev_addr.addr && image->total_size) {
       *addr_out = image->dev_addr.addr;
       *size_out = image->total_size;
       return;

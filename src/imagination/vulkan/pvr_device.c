@@ -1391,8 +1391,13 @@ void pvr_GetDeviceImageMemoryRequirements(
 
    vk_image_init(&device->vk, &image.vk, pInfo->pCreateInfo);
    if (pvr_image_init(device, pInfo->pCreateInfo, &image) == VK_SUCCESS) {
+      const VkImagePlaneMemoryRequirementsInfo plane_info = {
+         .sType = VK_STRUCTURE_TYPE_IMAGE_PLANE_MEMORY_REQUIREMENTS_INFO,
+         .planeAspect = pInfo->planeAspect,
+      };
       VkImageMemoryRequirementsInfo2 image_info = {
          .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_REQUIREMENTS_INFO_2,
+         .pNext = pvr_image_is_disjoint(&image) ? &plane_info : NULL,
          .image = pvr_image_to_handle(&image),
       };
 
@@ -1423,6 +1428,13 @@ void pvr_GetImageMemoryRequirements2(VkDevice _device,
 {
    VK_FROM_HANDLE(pvr_device, device, _device);
    VK_FROM_HANDLE(pvr_image, image, pInfo->image);
+
+   if (pvr_image_is_disjoint(image)) {
+      const VkImagePlaneMemoryRequirementsInfo *plane_info =
+         vk_find_struct_const(pInfo->pNext, IMAGE_PLANE_MEMORY_REQUIREMENTS_INFO);
+      image = pvr_image_from_handle(
+         pvr_image_plane_handle(image, plane_info->planeAspect));
+   }
 
    /* The Vulkan 1.0.166 spec says:
     *

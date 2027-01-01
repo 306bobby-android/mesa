@@ -10376,6 +10376,18 @@ static void pvr_volcanic_cmd_copy_buffer_image(
    VK_FROM_HANDLE(pvr_buffer, buf, bufferHandle);
    VK_FROM_HANDLE(pvr_image, img, imageHandle);
 
+   if (pvr_image_is_disjoint(img)) {
+      for (uint32_t i = 0U; i < regionCount; i++) {
+         VkBufferImageCopy2 r = pRegions[i];
+         const VkImage plane =
+            pvr_image_plane_handle(img, r.imageSubresource.aspectMask);
+         r.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+         pvr_volcanic_cmd_copy_buffer_image(cmd_buffer, bufferHandle, plane, 1U, &r,
+                                            to_image);
+      }
+      return;
+   }
+
    img = pvr_volcanic_fbcdc_storage_access(cmd_buffer, img, to_image);
    imageHandle = pvr_image_to_handle(img);
    if (to_image && begin_image_copy(cmd_buffer) != VK_SUCCESS)
@@ -10728,6 +10740,19 @@ void PVR_PER_ARCH(CmdCopyImage2)(VkCommandBuffer commandBuffer,
    VK_FROM_HANDLE(pvr_image, src_img, pCopyImageInfo->srcImage);
    VK_FROM_HANDLE(pvr_image, dst_img, pCopyImageInfo->dstImage);
    struct pvr_device *device = cmd_buffer->device;
+
+   if (pvr_image_is_disjoint(src_img) || pvr_image_is_disjoint(dst_img)) {
+      for (uint32_t i = 0U; i < pCopyImageInfo->regionCount; i++) {
+         VkImageCopy2 r = pCopyImageInfo->pRegions[i];
+         VkCopyImageInfo2 info = *pCopyImageInfo;
+         info.srcImage = pvr_volcanic_copy_plane(info.srcImage, &r.srcSubresource);
+         info.dstImage = pvr_volcanic_copy_plane(info.dstImage, &r.dstSubresource);
+         info.regionCount = 1U;
+         info.pRegions = &r;
+         PVR_PER_ARCH(CmdCopyImage2)(commandBuffer, &info);
+      }
+      return;
+   }
 
    src_img = pvr_volcanic_fbcdc_storage_access(cmd_buffer, src_img, false);
    dst_img = pvr_volcanic_fbcdc_storage_access(cmd_buffer, dst_img, true);

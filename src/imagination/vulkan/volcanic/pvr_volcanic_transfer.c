@@ -2406,6 +2406,20 @@ PVR_PER_ARCH(CopyMemoryToImage)(VkDevice _device,
                                 const VkCopyMemoryToImageInfo *pInfo)
 {
    VK_FROM_HANDLE(pvr_device, device, _device);
+
+   if (pvr_image_is_disjoint(pvr_image_from_handle(pInfo->dstImage))) {
+      VkResult res = VK_SUCCESS;
+      for (uint32_t i = 0U; i < pInfo->regionCount && res == VK_SUCCESS; i++) {
+         VkMemoryToImageCopy r = pInfo->pRegions[i];
+         VkCopyMemoryToImageInfo info = *pInfo;
+         info.dstImage = pvr_volcanic_copy_plane(pInfo->dstImage, &r.imageSubresource);
+         info.regionCount = 1U;
+         info.pRegions = &r;
+         res = PVR_PER_ARCH(CopyMemoryToImage)(_device, &info);
+      }
+      return res;
+   }
+
    struct transfer_map image;
    VkResult result = host_map_image(device, pInfo->dstImage, true, &image);
    if (result != VK_SUCCESS)
@@ -2427,6 +2441,20 @@ PVR_PER_ARCH(CopyImageToMemory)(VkDevice _device,
                                 const VkCopyImageToMemoryInfo *pInfo)
 {
    VK_FROM_HANDLE(pvr_device, device, _device);
+
+   if (pvr_image_is_disjoint(pvr_image_from_handle(pInfo->srcImage))) {
+      VkResult res = VK_SUCCESS;
+      for (uint32_t i = 0U; i < pInfo->regionCount && res == VK_SUCCESS; i++) {
+         VkImageToMemoryCopy r = pInfo->pRegions[i];
+         VkCopyImageToMemoryInfo info = *pInfo;
+         info.srcImage = pvr_volcanic_copy_plane(pInfo->srcImage, &r.imageSubresource);
+         info.regionCount = 1U;
+         info.pRegions = &r;
+         res = PVR_PER_ARCH(CopyImageToMemory)(_device, &info);
+      }
+      return res;
+   }
+
    struct transfer_map image;
    VkResult result = host_map_image(device, pInfo->srcImage, false, &image);
    if (result != VK_SUCCESS)
@@ -2448,6 +2476,22 @@ PVR_PER_ARCH(CopyImageToImage)(VkDevice _device,
                                const VkCopyImageToImageInfo *pInfo)
 {
    VK_FROM_HANDLE(pvr_device, device, _device);
+
+   if (pvr_image_is_disjoint(pvr_image_from_handle(pInfo->srcImage)) ||
+       pvr_image_is_disjoint(pvr_image_from_handle(pInfo->dstImage))) {
+      VkResult res = VK_SUCCESS;
+      for (uint32_t i = 0U; i < pInfo->regionCount && res == VK_SUCCESS; i++) {
+         VkImageCopy2 r = pInfo->pRegions[i];
+         VkCopyImageToImageInfo info = *pInfo;
+         info.srcImage = pvr_volcanic_copy_plane(pInfo->srcImage, &r.srcSubresource);
+         info.dstImage = pvr_volcanic_copy_plane(pInfo->dstImage, &r.dstSubresource);
+         info.regionCount = 1U;
+         info.pRegions = &r;
+         res = PVR_PER_ARCH(CopyImageToImage)(_device, &info);
+      }
+      return res;
+   }
+
    struct transfer_map src, dst;
    VkResult result = host_map_image(device, pInfo->srcImage, false, &src);
    if (result != VK_SUCCESS)

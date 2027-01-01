@@ -74,8 +74,9 @@ struct pvr_image {
    struct pvr_image_plane planes[PVR_MAX_PLANE_COUNT];
    /* The second plane holds Cr before Cb (NV21 hardware buffers). */
    bool chroma_swapped;
-   /* Compressed multi-planar images have one of these per plane, since each
-    * plane is compressed on its own.
+   /* Multi-planar images have one of these per plane on Volcanic. Each plane is
+    * compressed on its own, and disjoint ones have their own memory. They are
+    * aliases of this image otherwise.
     */
    VkImage plane_images[PVR_MAX_PLANE_COUNT];
 
@@ -95,6 +96,18 @@ struct pvr_image {
 
    struct pvr_volcanic_implicit_ms *implicit_ms;
 };
+
+VK_DEFINE_NONDISP_HANDLE_CASTS(pvr_image, vk.base, VkImage, VK_OBJECT_TYPE_IMAGE)
+
+static inline VkImage pvr_image_plane_handle(const struct pvr_image *image,
+                                             VkImageAspectFlags aspect)
+{
+   return image->plane_images[aspect & (VK_IMAGE_ASPECT_PLANE_1_BIT |
+                                        VK_IMAGE_ASPECT_MEMORY_PLANE_1_BIT_EXT) ? 1
+                              : aspect & (VK_IMAGE_ASPECT_PLANE_2_BIT |
+                                          VK_IMAGE_ASPECT_MEMORY_PLANE_2_BIT_EXT) ? 2
+                                                                                  : 0];
+}
 
 /* Gets the first plane and asserts we only have one plane. For use in areas
  * where we never want to deal with multiplanar images.
@@ -128,6 +141,26 @@ static inline VkFormat pvr_image_get_plane_format(const struct pvr_image *image,
 static inline uint8_t pvr_image_storage_plane_count(const struct pvr_image *image)
 {
    return image->plane_count + (image->fbcdc.split_ds ? 1U : 0U);
+}
+
+static inline bool pvr_image_is_disjoint(const struct pvr_image *image)
+{
+   return image->plane_count > 1 &&
+          (image->vk.create_flags & VK_IMAGE_CREATE_DISJOINT_BIT);
+}
+
+/* The image to use in a copy. Planes of disjoint images become color images. */
+static inline VkImage pvr_volcanic_copy_plane(VkImage _image,
+                                              VkImageSubresourceLayers *sub)
+{
+   const struct pvr_image *image = pvr_image_from_handle(_image);
+
+   if (!pvr_image_is_disjoint(image))
+      return _image;
+
+   const VkImage plane = pvr_image_plane_handle(image, sub->aspectMask);
+   sub->aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+   return plane;
 }
 
 static inline struct pvr_image_plane *
@@ -192,7 +225,6 @@ struct pvr_image_view {
    uint64_t sampler_words[ROGUE_NUM_TEXSTATE_SAMPLER_WORDS];
 };
 
-VK_DEFINE_NONDISP_HANDLE_CASTS(pvr_image, vk.base, VkImage, VK_OBJECT_TYPE_IMAGE)
 
 VK_DEFINE_NONDISP_HANDLE_CASTS(pvr_image_view,
                                vk.base,

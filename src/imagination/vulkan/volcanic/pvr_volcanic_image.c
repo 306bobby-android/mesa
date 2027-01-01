@@ -66,6 +66,8 @@ static uint32_t pvr_volcanic_chroma_swap_format(uint32_t format)
       return VOLCANIC_TEXSTATE_FORMAT_YUV420_2PLANE;
    case VOLCANIC_TEXSTATE_FORMAT_YVU420_3PLANE:
       return VOLCANIC_TEXSTATE_FORMAT_YUV420_3PLANE;
+   case VOLCANIC_TEXSTATE_FORMAT_YVU422_2PLANE:
+      return VOLCANIC_TEXSTATE_FORMAT_YUV422_2PLANE;
    default:
       UNREACHABLE("Unsupported YCbCr format");
       return VOLCANIC_TEXSTATE_FORMAT_INVALID;
@@ -230,6 +232,16 @@ VkResult PVR_PER_ARCH(CreateImageView)(VkDevice _device,
    struct pvr_image_view *iview;
    uint64_t words[4] = { 0 };
 
+   VK_FROM_HANDLE(pvr_image, whole_image, pCreateInfo->image);
+   VkImageViewCreateInfo plane_info = *pCreateInfo;
+   const VkImageAspectFlags aspect = pCreateInfo->subresourceRange.aspectMask;
+   if (whole_image->plane_count > 1U && aspect != VK_IMAGE_ASPECT_COLOR_BIT &&
+       whole_image->plane_images[0]) {
+      plane_info.image = pvr_image_plane_handle(whole_image, aspect);
+      plane_info.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+      pCreateInfo = &plane_info;
+   }
+
    iview = vk_image_view_create(&device->vk,
                                 pCreateInfo,
                                 pAllocator,
@@ -358,12 +370,16 @@ VkResult PVR_PER_ARCH(CreateImageView)(VkDevice _device,
       }
 
       /* Tags for the compressed planes, like for any compressed image. */
+      const bool disjoint = pvr_image_is_disjoint(image);
       pvr_dev_addr_t *const plane_addrs[] = {
          &tex_info.texaddr, &tex_info.plane2_addr, &tex_info.plane3_addr,
       };
       for (unsigned p = 0; p < image->plane_count; p++) {
          VK_FROM_HANDLE(pvr_image, plane_image, image->plane_images[p]);
-         if (plane_image) {
+         if (disjoint) {
+            *plane_addrs[p] = PVR_DEV_ADDR_OFFSET(
+               plane_image->dev_addr, layer * image->planes[p].layer_size);
+         } else if (plane_image && plane_image->fbcdc.bound) {
             *plane_addrs[p] = plane_image->fbcdc.encoded_addr;
             tex_info.fbc_mode = plane_image->fbcdc.tile_shape;
          }

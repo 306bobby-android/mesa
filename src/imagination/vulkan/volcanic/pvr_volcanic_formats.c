@@ -258,6 +258,9 @@ static const struct pvr_format pvr_volcanic_format_table[] = {
    FORMAT_YCBCR(G8_B8R8_420_UNORM, YVU420_2PLANE),                   /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
    FORMAT_YCBCR(G8_B8_R8_420_UNORM, YUV420_3PLANE),                  /* [UPSTREAM-ROGUE] [V-HW:hw_pvr_formats] */
    FORMAT_YCBCR(X6G10_X6B10X6R10_420_UNORM, YVU420_2PLANE_10),
+   FORMAT_YCBCR(NV16, YVU422_2PLANE),
+   FORMAT_YCBCR(G8_B8R8_444_UNORM, YVU444_2PLANE),
+   FORMAT_YCBCR(Y8_U8_V8_444_UNORM, YUV444_3PLANE),
 };
 /* clang-format on */
 

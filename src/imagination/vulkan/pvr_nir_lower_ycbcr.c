@@ -11,6 +11,7 @@
 #include "pvr_nir_lower_ycbcr.h"
 
 #include "nir_builder.h"
+#include "vk_format.h"
 #include "vk_nir_convert_ycbcr.h"
 #include "vk_ycbcr_conversion.h"
 
@@ -21,7 +22,9 @@ struct lower_ycbcr_tex_state {
 
 bool pvr_ycbcr_is_shader_converted(const struct vk_ycbcr_conversion_state *state)
 {
-   return state->format == VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16 &&
+   return (state->format == VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16 ||
+           state->format == VK_FORMAT_G8_B8R8_2PLANE_444_UNORM ||
+           state->format == VK_FORMAT_G8_B8_R8_3PLANE_444_UNORM) &&
           state->mapping[0] == VK_COMPONENT_SWIZZLE_B;
 }
 
@@ -64,7 +67,9 @@ lower_ycbcr_tex_instr(nir_builder *b, nir_tex_instr *tex, void *_state)
       const unsigned swapped[] = { 2, 1, 0, 3 };
       nir_def *color = nir_swizzle(b, &tex->def, swapped, 4);
       if (conversion->ycbcr_model != VK_SAMPLER_YCBCR_MODEL_CONVERSION_RGB_IDENTITY) {
-         uint32_t bpcs[] = { 10, 10, 10 };
+         const uint32_t bpc =
+            vk_format_get_bpc(vk_format_get_plane_format(conversion->format, 0));
+         uint32_t bpcs[] = { bpc, bpc, bpc };
          color = nir_convert_ycbcr_to_rgb(b, conversion->ycbcr_model,
                                           conversion->ycbcr_range, color, bpcs);
       }

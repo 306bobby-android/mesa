@@ -114,7 +114,11 @@ SPDX-License-Identifier: MIT
     <value name="U24ST8" value="57" />
     <value name="F10F11F11" value="61" />
     <value name="F10F10F10A2" value="63" />
+    <value name="YVU422_2PLANE" value="70" />
+    <value name="YVU444_2PLANE" value="71" />
     <value name="YVU420_2PLANE_10" value="74" />
+    <value name="YUV422_2PLANE" value="76" />
+    <value name="YUV444_3PLANE" value="77" />
     <value name="ASTC_4x4" value="98" />
     <value name="ASTC_5x4" value="99" />
     <value name="ASTC_5x5" value="100" />

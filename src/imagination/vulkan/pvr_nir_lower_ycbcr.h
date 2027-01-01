@@ -16,7 +16,7 @@ typedef const struct vk_ycbcr_conversion_state *(
                                         uint32_t binding,
                                         uint32_t array_index);
 
-/* The TPU can't swap the chroma of 10 bit 2 plane formats. Such textures are
+/* The TPU can't swap the chroma of P010 and 444 formats. Such textures are
  * sampled without a conversion, and shaders do all of it.
  */
 bool pvr_ycbcr_is_shader_converted(const struct vk_ycbcr_conversion_state *state);

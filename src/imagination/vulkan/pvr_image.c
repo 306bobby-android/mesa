@@ -100,8 +100,10 @@ static void pvr_image_init_memlayout(struct pvr_device *device,
    default:
       UNREACHABLE("bad VkImageTiling");
    case VK_IMAGE_TILING_OPTIMAL:
+      /* Single-plane images with the disjoint flag can alias a plane. */
       if (image->vk.wsi_legacy_scanout ||
-          vk_format_get_ycbcr_info(image->vk.format))
+          vk_format_get_ycbcr_info(image->vk.format) ||
+          (image->vk.create_flags & VK_IMAGE_CREATE_DISJOINT_BIT))
          image->memlayout = PVR_MEMLAYOUT_LINEAR;
       else if (pvr_volcanic_fbcdc_setup_internal_image(device, image, pCreateInfo))
          image->memlayout = PVR_MEMLAYOUT_TWIDDLED;
@@ -690,6 +692,50 @@ void pvr_DestroyImage(VkDevice _device,
    vk_image_destroy(&device->vk, pAllocator, &image->vk);
 }
 
+/* Creates the images for the planes of an uncompressed multi-planar image. */
+static VkResult pvr_create_plane_images(struct pvr_device *device,
+                                        struct pvr_image *image)
+{
+   const struct vk_format_ycbcr_info *info =
+      vk_format_get_ycbcr_info(image->vk.format);
+
+   for (unsigned p = 0; p < image->plane_count; p++) {
+      const VkImageCreateInfo create_info = {
+         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+         .flags = (image->vk.create_flags & ~(VK_IMAGE_CREATE_DISJOINT_BIT |
+                                              VK_IMAGE_CREATE_ALIAS_BIT)) |
+                  VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT,
+         .imageType = image->vk.image_type,
+         .format = vk_format_get_plane_format(image->vk.format, p),
+         .extent = {
+            DIV_ROUND_UP(image->vk.extent.width, info->planes[p].denominator_scales[0]),
+            DIV_ROUND_UP(image->vk.extent.height, info->planes[p].denominator_scales[1]),
+            image->vk.extent.depth,
+         },
+         .mipLevels = image->vk.mip_levels,
+         .arrayLayers = image->vk.array_layers,
+         .samples = VK_SAMPLE_COUNT_1_BIT,
+         .tiling = VK_IMAGE_TILING_LINEAR,
+         .usage = image->vk.usage,
+      };
+      VkResult result = pvr_CreateImage(pvr_device_to_handle(device), &create_info,
+                                        NULL, &image->plane_images[p]);
+      if (result != VK_SUCCESS)
+         return result;
+
+      /* The pitch of the chroma has to match the luma's. */
+      struct pvr_image *plane = pvr_image_from_handle(image->plane_images[p]);
+      plane->memlayout = image->memlayout;
+      plane->planes[0] = image->planes[p];
+      plane->total_size = image->total_size;
+      if (pvr_image_is_disjoint(image)) {
+         plane->planes[0].offset = 0;
+         plane->total_size = plane->planes[0].layer_size * image->vk.array_layers;
+      }
+   }
+   return VK_SUCCESS;
+}
+
 VkResult pvr_image_init(struct pvr_device *device,
                         const VkImageCreateInfo *pCreateInfo,
                         struct pvr_image *image)
@@ -734,7 +780,8 @@ VkResult pvr_image_init(struct pvr_device *device,
    }
    pvr_image_setup_mip_levels(image);
 
-   return VK_SUCCESS;
+   return pvr_image_is_disjoint(image) ? pvr_create_plane_images(device, image)
+                                       : VK_SUCCESS;
 }
 
 static VkResult pvr_alloc_bptc_shadow(struct pvr_device *device,
@@ -871,8 +918,12 @@ void pvr_image_fini(struct pvr_device *device, struct pvr_image *image)
 {
    pvr_volcanic_implicit_ms_finish(device, image);
    pvr_volcanic_fbcdc_unbind_image(device, image);
-   for (unsigned p = 0; p < ARRAY_SIZE(image->plane_images); p++)
+   for (unsigned p = 0; p < ARRAY_SIZE(image->plane_images); p++) {
+      VK_FROM_HANDLE(pvr_image, plane, image->plane_images[p]);
+      if (plane && plane->vma == image->vma)
+         plane->vma = NULL;
       pvr_DestroyImage(pvr_device_to_handle(device), image->plane_images[p], NULL);
+   }
 
    struct pvr_bo *shadow = image->bptc_shadow_bo;
    if (shadow) {
@@ -975,7 +1026,15 @@ VkResult pvr_BindImageMemory2(VkDevice _device,
       }
 #endif
 
-      if (result == VK_SUCCESS) {
+      if (result == VK_SUCCESS && pvr_image_is_disjoint(image)) {
+         const VkBindImagePlaneMemoryInfo *plane_info =
+            vk_find_struct_const(pBindInfos[i].pNext, BIND_IMAGE_PLANE_MEMORY_INFO);
+         struct pvr_image *plane = pvr_image_from_handle(
+            pvr_image_plane_handle(image, plane_info->planeAspect));
+         result = pvr_bind_memory(device, device->heaps.general_heap, mem, offset,
+                                  plane->total_size, plane->alignment, &plane->vma,
+                                  &plane->dev_addr);
+      } else if (result == VK_SUCCESS) {
          result = pvr_bind_memory(device,
                                   device->heaps.general_heap,
                                   mem,
@@ -993,6 +1052,15 @@ VkResult pvr_BindImageMemory2(VkDevice _device,
                      image->vk.drm_format_mod != DRM_FORMAT_MOD_INVALID &&
                      image->vk.drm_format_mod != DRM_FORMAT_MOD_LINEAR)
                result = pvr_bind_plane_images(device, image, mem, offset);
+            else if (image->plane_count > 1U && device->ws->is_volcanic &&
+                     !image->plane_images[0]) {
+               result = pvr_create_plane_images(device, image);
+               for (unsigned p = 0; p < image->plane_count && result == VK_SUCCESS; p++) {
+                  VK_FROM_HANDLE(pvr_image, plane, image->plane_images[p]);
+                  plane->vma = image->vma;
+                  plane->dev_addr = image->dev_addr;
+               }
+            }
 
             if (result != VK_SUCCESS) {
                pvr_unbind_memory(device, image->vma);
@@ -1034,7 +1102,10 @@ void pvr_get_image_subresource_layout(const struct pvr_image *image,
                                       VkSubresourceLayout *layout)
 {
    const struct pvr_image_plane *plane =
-      pvr_plane_from_aspect_const(image, subresource->aspectMask);
+      pvr_image_is_disjoint(image)
+         ? &pvr_image_from_handle(
+              pvr_image_plane_handle(image, subresource->aspectMask))->planes[0]
+         : pvr_plane_from_aspect_const(image, subresource->aspectMask);
 
    pvr_get_plane_subresource_layout(plane,
                                     subresource->mipLevel,

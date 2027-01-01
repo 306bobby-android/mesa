@@ -300,6 +300,24 @@ enum pipe_format pvr_volcanic_decoded_blit_format(enum pipe_format format)
 }
 
 static VkFormatFeatureFlags2
+pvr_ycbcr_features(const struct pvr_physical_device *pdevice)
+{
+   VkFormatFeatureFlags2 flags = VK_FORMAT_FEATURE_2_COSITED_CHROMA_SAMPLES_BIT;
+
+   /* The TPU never filters chroma, so none of these change anything. */
+   if (pdevice->dev_info.ident.arch == PVR_DEVICE_ARCH_VOLCANIC) {
+      flags |=
+         VK_FORMAT_FEATURE_2_MIDPOINT_CHROMA_SAMPLES_BIT |
+         VK_FORMAT_FEATURE_2_DISJOINT_BIT |
+         VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_YCBCR_CONVERSION_SEPARATE_RECONSTRUCTION_FILTER_BIT |
+         VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_YCBCR_CONVERSION_CHROMA_RECONSTRUCTION_EXPLICIT_BIT |
+         VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_YCBCR_CONVERSION_CHROMA_RECONSTRUCTION_EXPLICIT_FORCEABLE_BIT;
+   }
+
+   return flags;
+}
+
+static VkFormatFeatureFlags2
 pvr_get_image_format_features2(struct pvr_physical_device *pdevice,
                                VkFormat vk_format,
                                VkImageTiling vk_tiling)
@@ -343,7 +361,7 @@ pvr_get_image_format_features2(struct pvr_physical_device *pdevice,
          }
 
          if (ycbcr_info) {
-            flags |= VK_FORMAT_FEATURE_2_COSITED_CHROMA_SAMPLES_BIT;
+            flags |= pvr_ycbcr_features(pdevice);
          } else {
             flags |= VK_FORMAT_FEATURE_2_BLIT_SRC_BIT;
          }
@@ -359,7 +377,7 @@ pvr_get_image_format_features2(struct pvr_physical_device *pdevice,
          }
 
          if (ycbcr_info) {
-            flags |= VK_FORMAT_FEATURE_2_COSITED_CHROMA_SAMPLES_BIT;
+            flags |= pvr_ycbcr_features(pdevice);
          } else {
             flags |= VK_FORMAT_FEATURE_2_BLIT_SRC_BIT;
          }
@@ -586,7 +604,8 @@ static void pvr_get_drm_format_modifier_properties_list(
     */
    VkDrmFormatModifierPropertiesListEXT *p = (void *)ext;
    const VkFormatFeatureFlags2 linear_features =
-      pvr_get_image_format_features2(pdevice, vk_format, VK_IMAGE_TILING_LINEAR);
+      pvr_get_image_format_features2(pdevice, vk_format, VK_IMAGE_TILING_LINEAR) &
+      ~VK_FORMAT_FEATURE_2_DISJOINT_BIT;
 
    /* We support LINEAR only yet */
    if (!linear_features) {
