@@ -3005,6 +3005,7 @@ struct vemit_ctx {
    uint16_t scratch_temp_base;
    uint16_t scratch_temp_slots[4];
    uint16_t even_temp_scratch; /* Quad-aligned TEMP pair, if used. */
+   uint16_t quad_temps; /* TEMP pair that nothing else uses, if allocated. */
    uint8_t func_dma_st_wait_mask; /* Wait-Fence (1=W0, 2=W1) for CTRL.END after DMA.ST */
    bool cached_ld;
    bool ld_coherent;
@@ -6528,6 +6529,52 @@ static bool vemit_alloc_scratch_temp(struct vemit_ctx *vc,
    return true;
 }
 
+
+/* Registers that are also written in inactive invocations. Those can still hold
+ * live values in any register that the register allocator used.
+ */
+static bool vemit_get_quad_temps(struct vemit_ctx *vc,
+                                 struct pco_volcanic_reg *a,
+                                 struct pco_volcanic_reg *b)
+{
+   if (vc->quad_temps == UINT16_MAX) {
+      const unsigned base = MAX3(vc->ra_temps,
+                                 vc->shader->data.common.temps,
+                                 vemit_scratch_temp_base(vc));
+      if (base + 1U > 255U)
+         return false;
+      vc->quad_temps = (uint16_t)base;
+      vc->shader->data.common.temps = base + 2U;
+      for (unsigned t = base; t < MIN2(base + 2U, 128U); t++)
+         vemit_mark_temp_busy(vc->pinned_temps_mask, t);
+   }
+   *a = pco_vreg(PCO_VOLCANIC_BANK_TEMP, vc->quad_temps);
+   *b = pco_vreg(PCO_VOLCANIC_BANK_TEMP, vc->quad_temps + 1U);
+   return true;
+}
+
+static bool vemit_quad_swap(struct vemit_ctx *vc,
+                            enum pco_volcanic_cc cc,
+                            enum pco_volcanic_fop_op op,
+                            struct pco_volcanic_reg dst,
+                            struct pco_volcanic_reg src)
+{
+   const struct pco_volcanic_reg sc0 = pco_vreg(PCO_VOLCANIC_BANK_SC, 0);
+   return vemit_fop(vc, (struct pco_volcanic_fop){
+                           .op = op,
+                           .cc = cc,
+                           .sf = PCO_VOLCANIC_SF_NONE,
+                           .dst0 = dst,
+                           .dst1 = pco_vreg_none(),
+                           .src0 = src,
+                           .src1 = sc0,
+                           .src2 = sc0,
+                           .dst0_fmt = PCO_VOLCANIC_FOP_FMT_F32,
+                           .src0_fmt = PCO_VOLCANIC_FOP_FMT_F32,
+                           .src1_fmt = PCO_VOLCANIC_FOP_FMT_F32,
+                           .src2_fmt = PCO_VOLCANIC_FOP_FMT_F32,
+                        });
+}
 
 /* Emit canonical shipping bitwise-exact 32-bit copy (zero FTZ):
  *  - SH -> INTERNAL: shipping INT.IADD iN = sc0 + shM (12x in shipping)
@@ -14207,6 +14254,37 @@ static bool vemit_pco_instr(struct vemit_ctx *vc, pco_instr *instr)
       break;
    }
 
+   case PCO_OP_QUAD_SWAP_XY: {
+      struct pco_volcanic_reg dst, src, val, other;
+      if (!vmap_ref(vc, instr->dest[0], &dst) ||
+          !vmap_ref(vc, instr->src[0], &src) ||
+          !vemit_get_quad_temps(vc, &val, &other) ||
+          !vemit_bit_mov(vc, cc, val, src) ||
+          !vemit_quad_swap(vc, PCO_VOLCANIC_CC_ALWAYS,
+                           PCO_VOLCANIC_FOP_QUAD_SWAP_X, other, val) ||
+          !vemit_quad_swap(vc, cc, PCO_VOLCANIC_FOP_QUAD_SWAP_Y, dst, other))
+         return false;
+      break;
+   }
+
+   case PCO_OP_QUAD_IOR: {
+      struct pco_volcanic_reg dst, src, val, other;
+      const struct pco_volcanic_reg sc0 = pco_vreg(PCO_VOLCANIC_BANK_SC, 0);
+      if (!vmap_ref(vc, instr->dest[0], &dst) ||
+          !vmap_ref(vc, instr->src[0], &src) ||
+          !vemit_get_quad_temps(vc, &val, &other) ||
+          !vemit_bit_mov(vc, PCO_VOLCANIC_CC_ALWAYS, val, sc0) ||
+          !vemit_bit_mov(vc, cc, val, src) ||
+          !vemit_quad_swap(vc, PCO_VOLCANIC_CC_ALWAYS,
+                           PCO_VOLCANIC_FOP_QUAD_SWAP_X, other, val) ||
+          !vemit_bit_lut2(vc, PCO_VOLCANIC_CC_ALWAYS, 0xeeeeU, val, val, other) ||
+          !vemit_quad_swap(vc, PCO_VOLCANIC_CC_ALWAYS,
+                           PCO_VOLCANIC_FOP_QUAD_SWAP_Y, other, val) ||
+          !vemit_bit_lut2(vc, cc, 0xeeeeU, dst, val, other))
+         return false;
+      break;
+   }
+
    case PCO_OP_QUAD_SWAP_X:
    case PCO_OP_QUAD_SWAP_Y:
    case PCO_OP_FDSX:
@@ -20529,6 +20607,7 @@ bool pco_encode_volcanic_shader(pco_ctx *ctx, pco_shader *shader)
       .scratch_temp_base = UINT16_MAX,
       .scratch_temp_slots = { UINT16_MAX, UINT16_MAX, UINT16_MAX, UINT16_MAX },
       .even_temp_scratch = UINT16_MAX,
+      .quad_temps = UINT16_MAX,
       .wgid_spill_uncached = -1,
       .wgid_spill_coherent = -1,
       .wgid_coeff_default = -1,

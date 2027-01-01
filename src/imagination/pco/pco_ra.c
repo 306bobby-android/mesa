@@ -1613,6 +1613,8 @@ static bool volcanic_op_keeps_d0_open(enum pco_op op)
    case PCO_OP_FDSYF:
    case PCO_OP_QUAD_SWAP_X:
    case PCO_OP_QUAD_SWAP_Y:
+   case PCO_OP_QUAD_SWAP_XY:
+   case PCO_OP_QUAD_IOR:
    case PCO_OP_FITR:
    case PCO_OP_FITRP:
    case PCO_OP_SMP:

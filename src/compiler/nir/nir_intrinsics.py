@@ -3358,6 +3358,9 @@ intrinsic("dma_st_pco", src_comp=[0], indices=[FLAGS], bit_sizes=[32])
 # dma_st_tiled_pco(address_data, valid_mask)
 intrinsic("dma_st_tiled_pco", src_comp=[3, 1], bit_sizes=[32])
 
+# Bitwise OR over the active invocations of a quad.
+intrinsic("quad_ior_pco", src_comp=[1], dest_comp=1, flags=QUADGROUP_FLAGS, bit_sizes=[32])
+
 # dma_flush_pco(address)
 intrinsic("dma_flush_pco", src_comp=[2], dest_comp=1, bit_sizes=[32])
 

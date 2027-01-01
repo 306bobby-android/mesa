@@ -1951,6 +1951,7 @@ bool pco_nir_lower_shared_derefs_to_global(nir_shader *shader,
                                            bool reserve_tickets,
                                            glsl_type_size_align_func size_align);
 #define PCO_VOLCANIC_FLAT_LOCAL_TAG 0x10000U
+bool pco_nir_has_hw_quads(const nir_shader *shader);
 bool pco_nir_lower_subgroups(nir_shader *shader,
                              unsigned subgroup_size,
                              unsigned hw_subgroup_size,

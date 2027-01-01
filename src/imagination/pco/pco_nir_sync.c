@@ -1165,6 +1165,7 @@ struct subgroup_state {
    unsigned hw_subgroup_size;
    unsigned ballot_components;
    bool is_volcanic;
+   bool hw_quads;
    nir_variable *per_subgroup_var;
    nir_variable *per_subgroup_ballot_var;
    nir_variable *per_invoc_var;
@@ -5112,6 +5113,19 @@ quad_swap_x_words(nir_builder *b, nir_def *val)
    return unpack_u32_words_to_val(b, words, val->num_components, val->bit_size);
 }
 
+/* Don't chain the other two swaps: the invocation in the middle may be inactive. */
+static nir_def *
+quad_swap_xy_words(nir_builder *b, nir_def *val)
+{
+   nir_def *words[8] = { NULL };
+   unsigned num_words = 0U;
+   pack_val_to_u32_words(b, val, words, &num_words);
+   assert(num_words <= ARRAY_SIZE(words));
+   for (unsigned w = 0; w < num_words; ++w)
+      words[w] = nir_quad_swap_diagonal(b, words[w]);
+   return unpack_u32_words_to_val(b, words, val->num_components, val->bit_size);
+}
+
 static nir_def *
 quad_swap_y_words(nir_builder *b, nir_def *val)
 {
@@ -5124,8 +5138,21 @@ quad_swap_y_words(nir_builder *b, nir_def *val)
    return unpack_u32_words_to_val(b, words, val->num_components, val->bit_size);
 }
 
+/* Quads are four invocations in a row, so they have to start at a multiple of
+ * four in every workgroup.
+ */
+bool pco_nir_has_hw_quads(const nir_shader *shader)
+{
+   const struct shader_info *info = &shader->info;
+
+   return info->stage == MESA_SHADER_FRAGMENT ||
+          (info->stage == MESA_SHADER_COMPUTE && !info->workgroup_size_variable &&
+           (info->workgroup_size[0] * info->workgroup_size[1] *
+            info->workgroup_size[2]) % 4U == 0U);
+}
+
 static nir_def *
-lower_quad_broadcast_volcanic_fs(nir_builder *b, nir_intrinsic_instr *intr)
+lower_quad_broadcast_volcanic(nir_builder *b, nir_intrinsic_instr *intr)
 {
    nir_def *val = intr->src[0].ssa;
    nir_def *idx = intr->src[1].ssa;
@@ -5135,7 +5162,7 @@ lower_quad_broadcast_volcanic_fs(nir_builder *b, nir_intrinsic_instr *intr)
       unsigned target = (unsigned)(nir_src_as_uint(intr->src[1]) & 3U);
       nir_def *sx = quad_swap_x_words(b, val);
       nir_def *sy = quad_swap_y_words(b, val);
-      nir_def *sxy = quad_swap_y_words(b, sx);
+      nir_def *sxy = quad_swap_xy_words(b, val);
       nir_def *sel_x = nir_bcsel(b, nir_ieq_imm(b, nir_iand_imm(b, lane, 1U), target & 1U),
                                  val, sx);
       nir_def *sel_y = nir_bcsel(b, nir_ieq_imm(b, nir_iand_imm(b, lane, 1U), target & 1U),
@@ -5147,7 +5174,7 @@ lower_quad_broadcast_volcanic_fs(nir_builder *b, nir_intrinsic_instr *intr)
    nir_def *diff = nir_ixor(b, lane, nir_iand_imm(b, idx, 3U));
    nir_def *sx = quad_swap_x_words(b, val);
    nir_def *sy = quad_swap_y_words(b, val);
-   nir_def *sxy = quad_swap_y_words(b, sx);
+   nir_def *sxy = quad_swap_xy_words(b, val);
    nir_def *sel_lo = nir_bcsel(b, nir_i2b(b, nir_iand_imm(b, diff, 1U)), sx, val);
    nir_def *sel_hi = nir_bcsel(b, nir_i2b(b, nir_iand_imm(b, diff, 1U)), sxy, sy);
    return nir_bcsel(b, nir_i2b(b, nir_iand_imm(b, diff, 2U)), sel_hi, sel_lo);
@@ -5227,29 +5254,46 @@ static bool lower_subgroup_intrinsic(nir_builder *b,
       break;
 
    case nir_intrinsic_quad_swap_horizontal:
-      if (!state->is_volcanic || info->stage != MESA_SHADER_FRAGMENT ||
+      if (!state->hw_quads ||
           (intr->def.num_components == 1U && intr->def.bit_size == 32U))
          return false;
       new_def = quad_swap_x_words(b, intr->src[0].ssa);
       break;
 
    case nir_intrinsic_quad_swap_vertical:
-      if (!state->is_volcanic || info->stage != MESA_SHADER_FRAGMENT ||
+      if (!state->hw_quads ||
           (intr->def.num_components == 1U && intr->def.bit_size == 32U))
          return false;
       new_def = quad_swap_y_words(b, intr->src[0].ssa);
       break;
 
    case nir_intrinsic_quad_swap_diagonal:
-      if (!state->is_volcanic || info->stage != MESA_SHADER_FRAGMENT)
+      if (!state->hw_quads ||
+          (intr->def.num_components == 1U && intr->def.bit_size == 32U))
          return false;
-      new_def = quad_swap_y_words(b, quad_swap_x_words(b, intr->src[0].ssa));
+      new_def = quad_swap_xy_words(b, intr->src[0].ssa);
       break;
 
    case nir_intrinsic_quad_broadcast:
-      if (!state->is_volcanic || info->stage != MESA_SHADER_FRAGMENT)
+      if (!state->hw_quads)
          return false;
-      new_def = lower_quad_broadcast_volcanic_fs(b, intr);
+      new_def = lower_quad_broadcast_volcanic(b, intr);
+      break;
+
+   case nir_intrinsic_quad_vote_any:
+      if (!state->hw_quads)
+         return false;
+      new_def = nir_ine_imm(
+         b, nir_quad_ior_pco(b, nir_b2i32(b, intr->src[0].ssa)), 0);
+      break;
+
+   case nir_intrinsic_quad_vote_all:
+      if (!state->hw_quads)
+         return false;
+      new_def = nir_ieq_imm(
+         b,
+         nir_quad_ior_pco(b, nir_b2i32(b, nir_inot(b, intr->src[0].ssa))),
+         0);
       break;
 
    default:
@@ -5288,6 +5332,7 @@ bool pco_nir_lower_subgroups(nir_shader *shader,
       .hw_subgroup_size = hw_subgroup_size,
       .ballot_components = DIV_ROUND_UP(subgroup_size, 32U),
       .is_volcanic = is_volcanic,
+      .hw_quads = is_volcanic && pco_nir_has_hw_quads(shader),
    };
    bool progress = false;
    if (is_volcanic && shader->info.stage == MESA_SHADER_COMPUTE) {

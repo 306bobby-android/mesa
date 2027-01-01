@@ -4482,6 +4482,14 @@ static pco_instr *trans_intr(trans_ctx *tctx, nir_intrinsic_instr *intr)
       instr = pco_quad_swap_y(&tctx->b, dest, src[0]);
       break;
 
+   case nir_intrinsic_quad_swap_diagonal:
+      instr = pco_quad_swap_xy(&tctx->b, dest, src[0]);
+      break;
+
+   case nir_intrinsic_quad_ior_pco:
+      instr = pco_quad_ior(&tctx->b, dest, src[0]);
+      break;
+
    case nir_intrinsic_vote_any:
    case nir_intrinsic_vote_all:
       instr = pco_vote(&tctx->b,

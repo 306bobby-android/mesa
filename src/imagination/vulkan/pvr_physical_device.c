@@ -198,6 +198,8 @@ static void pvr_physical_device_get_supported_extensions(
       .KHR_shader_integer_dot_product = true,
       .KHR_shader_non_semantic_info = true,
       .KHR_shader_relaxed_extended_instruction = true,
+      .KHR_shader_maximal_reconvergence = is_volcanic,
+      .KHR_shader_quad_control = is_volcanic,
       .KHR_shader_subgroup_extended_types = true,
       .KHR_shader_subgroup_rotate = true,
       .KHR_shader_subgroup_uniform_control_flow = true,
@@ -460,6 +462,12 @@ static void pvr_physical_device_get_supported_features(
       /* VK_KHR_compute_shader_derivatives */
       .computeDerivativeGroupLinear = is_volcanic,
       .computeDerivativeGroupQuads = is_volcanic,
+
+      /* VK_KHR_shader_maximal_reconvergence */
+      .shaderMaximalReconvergence = is_volcanic,
+
+      /* VK_KHR_shader_quad_control */
+      .shaderQuadControl = is_volcanic,
 
       /* VK_KHR_maintenance8 */
       .maintenance8 = is_volcanic,
