@@ -22658,6 +22658,7 @@ static void test_volcanic_cndend_w0_rename_and_add64_raw_pair(pco_ctx *ctx);
 static void test_volcanic_wgid_spill_cache_and_coalesce(pco_ctx *ctx);
 static void test_volcanic_vec_no_extend_long_lived_src(pco_ctx *ctx);
 static void test_volcanic_ld_batch_end_guard(pco_ctx *ctx);
+static void test_volcanic_ld_batch_wf1(pco_ctx *ctx);
 static void test_volcanic_post_ra_mbyp(pco_ctx *ctx);
 static void test_volcanic_smp_slot_cache(pco_ctx *ctx);
 static void test_volcanic_temp_copy_elision(pco_ctx *ctx);
@@ -22895,6 +22896,7 @@ int main(void)
    test_volcanic_wgid_spill_cache_and_coalesce(volcanic_ctx);
    test_volcanic_vec_no_extend_long_lived_src(volcanic_ctx);
    test_volcanic_ld_batch_end_guard(volcanic_ctx);
+   test_volcanic_ld_batch_wf1(volcanic_ctx);
    test_volcanic_post_ra_mbyp(volcanic_ctx);
    test_volcanic_smp_slot_cache(volcanic_ctx);
    test_volcanic_temp_copy_elision(volcanic_ctx);
@@ -36940,6 +36942,56 @@ test_volcanic_ld_batch_end_guard(pco_ctx *ctx)
    ralloc_free(sh->nir);
    assert(unsetenv("PVR_VOLCANIC_WF_MODE") == 0);
    printf("PASS: volcanic_ld_batch_end_guard\n");
+}
+
+static void
+test_volcanic_ld_batch_wf1(pco_ctx *ctx)
+{
+   /* A load may only drop its self-wait if no later packet relies on the W1
+    * wait the load took over.
+    */
+   assert(setenv("PVR_VOLCANIC_WF_MODE", "tail", 1) == 0);
+   for (unsigned uses_wf1 = 0; uses_wf1 < 2; uses_wf1++) {
+      pco_builder b = volcanic_schedule_test_builder(ctx, "volcanic_ld_batch_wf1");
+      pco_shader *sh = b.func->parent_shader;
+      sh->stage = sh->nir->info.stage = MESA_SHADER_COMPUTE;
+      sh->data.cs.global_shmem = false;
+
+      pco_ref r[24];
+      for (unsigned i = 0; i < ARRAY_SIZE(r); i++)
+         r[i] = pco_ref_hwreg(i, PCO_REG_CLASS_TEMP);
+      pco_ref base = pco_ref_hwreg_vec(12, PCO_REG_CLASS_SHARED, 2);
+      pco_shift(&b, r[0], r[20], pco_ref_imm8(1), pco_ref_null(), .shiftop = PCO_SHIFTOP_LSL);
+      pco_shift(&b, r[1], r[0], pco_ref_imm8(1), pco_ref_null(), .shiftop = PCO_SHIFTOP_LSL);
+      pco_ld_buffer(&b, r[2], pco_ref_drc(PCO_DRC_0), pco_ref_imm8(1), base, r[0]);
+      for (unsigned i = 0; i < 5; i++)
+         pco_shift(&b, r[4 + i], r[uses_wf1 ? 1 : 21], pco_ref_imm8(2 + i), pco_ref_null(),
+                   .shiftop = PCO_SHIFTOP_LSL);
+      pco_shift(&b, r[10], r[2], r[4], pco_ref_null(), .shiftop = PCO_SHIFTOP_LSL);
+      pco_nop(&b, .end = true);
+      pco_end(sh);
+
+      pco_encode_ir(ctx, sh);
+      assert(pco_shader_encode_status(sh) == PCO_ENCODE_STATUS_OK);
+      const uint32_t *words = pco_shader_binary_data(sh);
+      const unsigned size = pco_shader_binary_size(sh) / sizeof(*words);
+      unsigned loads = 0;
+      for (unsigned off = 0, len; off < size; off += len) {
+         len = pco_volcanic_packet_len(words + off, size - off);
+         assert(len && len <= size - off);
+         struct pco_volcanic_dma dma;
+         if (pco_volcanic_classify_w0(words[off]) != PCO_VOLCANIC_FAM_DMA)
+            continue;
+         assert(pco_volcanic_decode_dma(words + off, len, &dma, NULL));
+         test_check(dma.fence_wait == 2, "batched load waits for W1");
+         test_check(dma.fence_set == uses_wf1, "load keeps its self-wait for W1 users only");
+         loads++;
+      }
+      test_check(loads == 1, "one load");
+      ralloc_free(sh->nir);
+   }
+   assert(unsetenv("PVR_VOLCANIC_WF_MODE") == 0);
+   printf("PASS: volcanic_ld_batch_wf1\n");
 }
 
 static void

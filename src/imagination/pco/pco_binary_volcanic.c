@@ -2835,6 +2835,7 @@ struct vwf_access {
    struct vwf_range src[8];
    struct vwf_range dst[3];
    bool async_d0;
+   bool batch_ld;
 };
 
 struct vwf_tail {
@@ -3016,6 +3017,7 @@ struct vemit_ctx {
    bool single_slot_idf;
    struct pco_volcanic_dma ld_batch[7];
    unsigned ld_batch_count;
+   struct vwf_fence ld_batch_wf1; /* W1 accesses only the batched loads waited for. */
    unsigned ld_batch_tail;
    const pco_instr *paired_tile_add;
    uint16_t mul64_temp_scratch; /* UINT16_MAX until allocated; 8-temp scratch for IMADD64 */
@@ -3504,22 +3506,26 @@ static void vwf_mark(BITSET_WORD *bits, struct vwf_range range)
       BITSET_SET(bits, i);
 }
 
+static bool vwf_fence_hazard(const struct vwf_fence *fence, enum pco_volcanic_cc cc,
+                             const struct vwf_access *access)
+{
+   bool hazard = cc != PCO_VOLCANIC_CC_ALWAYS && BITSET_TEST(fence->writes, VWF_EMC);
+   if (cc == PCO_VOLCANIC_CC_NOT_P0 || cc == PCO_VOLCANIC_CC_P0)
+      hazard |= BITSET_TEST(fence->writes, VWF_PRED);
+   for (unsigned j = 0; !hazard && j < ARRAY_SIZE(access->src); j++)
+      hazard = vwf_hazard(fence, access->src[j], false);
+   for (unsigned j = 0; !hazard && j < ARRAY_SIZE(access->dst); j++)
+      hazard = vwf_hazard(fence, access->dst[j], true);
+   return hazard;
+}
+
 static uint8_t vemit_wf_hazards(const struct vemit_ctx *vc, enum pco_volcanic_cc cc,
                                  const struct vwf_access *access)
 {
    uint8_t wait = 0;
    for (unsigned i = 0; i < ARRAY_SIZE(vc->wf); i++) {
       const struct vwf_fence *fence = &vc->wf[i];
-      if (!fence->count)
-         continue;
-      bool hazard = cc != PCO_VOLCANIC_CC_ALWAYS && BITSET_TEST(fence->writes, VWF_EMC);
-      if (cc == PCO_VOLCANIC_CC_NOT_P0 || cc == PCO_VOLCANIC_CC_P0)
-         hazard |= BITSET_TEST(fence->writes, VWF_PRED);
-      for (unsigned j = 0; !hazard && j < ARRAY_SIZE(access->src); j++)
-         hazard = vwf_hazard(fence, access->src[j], false);
-      for (unsigned j = 0; !hazard && j < ARRAY_SIZE(access->dst); j++)
-         hazard = vwf_hazard(fence, access->dst[j], true);
-      if (hazard)
+      if (fence->count && vwf_fence_hazard(fence, cc, access))
          wait |= 1U << i;
    }
    return wait;
@@ -3659,6 +3665,17 @@ static bool vemit_wf_issue(struct vemit_ctx *vc, enum pco_volcanic_cc cc,
 {
    if (vemit_uvsw_d0_conflict(vc, access) && !vemit_drain_uvsw_d0(vc))
       return false;
+
+   /* A load's inline W1 wait holds back later packets only while the load
+    * also waits for itself, so end the batch before that wait is dropped.
+    * Another load can wait for W1 again instead.
+    */
+   if (vc->ld_batch_count && vwf_fence_hazard(&vc->ld_batch_wf1, cc, access)) {
+      if (access->batch_ld)
+         *wait |= 2U;
+      else if (!vemit_flush_ld_batch_d0(vc))
+         return false;
+   }
 
    if (desched || access->async_d0)
       vloop_lose_ints(vc);
@@ -5438,7 +5455,8 @@ static bool vemit_mov(struct vemit_ctx *vc, struct pco_volcanic_mov m)
  * take over. The emitted stream therefore always drains at its last load
  * before a hazard, even if independent address ALU follows that load.
  */
-static bool vemit_batch_load(struct vemit_ctx *vc, const struct pco_volcanic_dma *ld)
+static bool vemit_batch_load(struct vemit_ctx *vc, const struct pco_volcanic_dma *ld,
+                             const struct vwf_fence *wf1)
 {
    if (vc->ld_batch_count == ARRAY_SIZE(vc->ld_batch) || ld->burst_bytes.index == 12U) {
       if (!vemit_flush_ld_batch_d0(vc))
@@ -5469,6 +5487,12 @@ static bool vemit_batch_load(struct vemit_ctx *vc, const struct pco_volcanic_dma
       vc->shader->data.volcanic.dma_load_waits--;
       if (vc->ld_batch[vc->ld_batch_count - 1].burst_bytes.index == 12U)
          vc->shader->data.volcanic.batched_xyz_loads++;
+   }
+   if (!vc->ld_batch_count)
+      memset(&vc->ld_batch_wf1, 0, sizeof(vc->ld_batch_wf1));
+   if (ld->fence_wait & 2U) {
+      BITSET_OR(vc->ld_batch_wf1.writes, vc->ld_batch_wf1.writes, wf1->writes);
+      BITSET_OR(vc->ld_batch_wf1.reads, vc->ld_batch_wf1.reads, wf1->reads);
    }
    vc->ld_batch_tail = vemit_cur_dword(vc);
    vc->ld_batch[vc->ld_batch_count++] = *ld;
@@ -5842,6 +5866,7 @@ static bool vemit_dma_ex(struct vemit_ctx *vc, struct pco_volcanic_dma d,
                VWF_REG(d.addr_off), VWF_REG(d.stride_src), VWF_REG(d.burst_bytes),
                VWF_REG(d.elem_count), VWF_REG(d.aux_state) },
       .dst = { { d.dst, atomic ? 1 + (d.op == PCO_VOLCANIC_DMA_ATOM64) : burst * elems } },
+      .batch_ld = batch,
    };
    if (vc->wf_batch_limit && !store && vc->wf_stores) {
       if (vc->wf_tail_enabled)
@@ -5849,6 +5874,7 @@ static bool vemit_dma_ex(struct vemit_ctx *vc, struct pco_volcanic_dma d,
       else if (!vemit_wf_nop(vc, vc->wf_stores))
          return false;
    }
+   const struct vwf_fence wf1 = vc->wf[1];
    uint8_t prod_wf;
    if (!vemit_wf_issue(vc, d.cc, &access, is_wf, false, store, is_wf ? 0 : d.sf,
                         NULL, &d.fence_wait, &prod_wf))
@@ -5875,7 +5901,7 @@ static bool vemit_dma_ex(struct vemit_ctx *vc, struct pco_volcanic_dma d,
    }
    if (!batch)
       return vemit_append_words(vc, w, len);
-   if (!vemit_batch_load(vc, &d))
+   if (!vemit_batch_load(vc, &d, &wf1))
       return false;
    return vemit_append_packet(vc, w, len);
 }
