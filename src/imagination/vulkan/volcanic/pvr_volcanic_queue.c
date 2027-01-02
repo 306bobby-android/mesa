@@ -7796,6 +7796,7 @@ static VkResult pvr_volcanic_submit_indirect(struct pvr_queue *queue,
    if (deferred_rt)
       vk_free(&device->vk.alloc, deferred_rt);
    if (reuse_caches) {
+      recorded->cache_gen = work.cache_gen;
       recorded->caches = work.caches;
       work.caches = NULL;
    }

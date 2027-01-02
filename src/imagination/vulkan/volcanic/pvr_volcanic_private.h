@@ -2253,6 +2253,8 @@ struct pvr_volcanic_last_vbo_pds {
 };
 
 struct pvr_volcanic_cmd_draw_caches {
+   /* Generation of the last command buffer that used these. */
+   uint32_t last_gen;
    struct pvr_volcanic_vs_push_upload vs_push;
    struct pvr_volcanic_vs_push_upload fs_push;
    struct {
@@ -2911,6 +2913,7 @@ void pvr_volcanic_queue_wait_seq_timeout(struct pvr_device *device,
 VkResult pvr_volcanic_write_xfb_counters(struct pvr_volcanic_cmd_buffer *work,
                                          bool *modified_out);
 void pvr_volcanic_cmd_buffer_reset_state(struct pvr_volcanic_cmd_buffer *cmd_buffer);
+void pvr_volcanic_finish_draw_caches(struct pvr_device *device);
 
 VkResult pvr_volcanic_compute_ctx_create(
    struct pvr_device *device,

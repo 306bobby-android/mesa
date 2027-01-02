@@ -579,11 +579,77 @@ pvr_volcanic_cmd_ensure_caches(struct pvr_volcanic_cmd_buffer *cmd_buffer)
       return cmd_buffer->caches;
    if (!cmd_buffer->vk.pool)
       return NULL;
-   cmd_buffer->caches = vk_zalloc(&cmd_buffer->vk.pool->alloc,
-                                  sizeof(*cmd_buffer->caches),
-                                  8U,
-                                  VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
-   return cmd_buffer->caches;
+
+   struct pvr_device *device = cmd_buffer->device;
+   struct pvr_volcanic_cmd_draw_caches *caches = NULL;
+   simple_mtx_lock(&device->volcanic.draw_caches.mtx);
+   if (device->volcanic.draw_caches.count)
+      caches = device->volcanic.draw_caches.free[--device->volcanic.draw_caches.count];
+   simple_mtx_unlock(&device->volcanic.draw_caches.mtx);
+
+   if (caches) {
+      /* Entries of earlier command buffers must not match. */
+      cmd_buffer->cache_gen = MAX2(cmd_buffer->cache_gen, caches->last_gen + 1U);
+   } else {
+      caches = vk_zalloc(&device->vk.alloc,
+                         sizeof(*caches),
+                         8U,
+                         VK_SYSTEM_ALLOCATION_SCOPE_DEVICE);
+   }
+   cmd_buffer->caches = caches;
+   return caches;
+}
+
+static void
+pvr_volcanic_destroy_draw_caches(struct pvr_device *device,
+                                 struct pvr_volcanic_cmd_draw_caches *caches)
+{
+   const VkAllocationCallbacks *alloc = &device->vk.alloc;
+   for (uint32_t i = 0U; i < PVR_VOLCANIC_STAGE_SH_CACHE_SIZE; i++) {
+      vk_free(alloc, caches->fs_sh_cache[i].words);
+      vk_free(alloc, caches->vs_sh_cache[i].words);
+   }
+   for (uint32_t i = 0U; i < PVR_VOLCANIC_STAGE_TMPL_CACHE_SIZE; i++) {
+      vk_free(alloc, caches->fs_desc_tmpl[i].words);
+      vk_free(alloc, caches->vs_desc_tmpl[i].words);
+      vk_free(alloc, caches->fs_desc_tmpl[i].dyn_patches);
+      vk_free(alloc, caches->vs_desc_tmpl[i].dyn_patches);
+   }
+   for (uint32_t i = 0U; i < PVR_VOLCANIC_CS_SH_TMPL_CACHE_SIZE; i++)
+      vk_free(alloc, caches->cs_sh_tmpl[i].extra);
+   vk_free(alloc, caches);
+}
+
+static void
+pvr_volcanic_cmd_release_caches(struct pvr_volcanic_cmd_buffer *cmd_buffer)
+{
+   struct pvr_volcanic_cmd_draw_caches *caches = cmd_buffer->caches;
+   if (!caches)
+      return;
+
+   struct pvr_device *device = cmd_buffer->device;
+   cmd_buffer->caches = NULL;
+   if (cmd_buffer->cache_gen < UINT32_MAX / 2U) {
+      caches->last_gen = cmd_buffer->cache_gen;
+      simple_mtx_lock(&device->volcanic.draw_caches.mtx);
+      if (device->volcanic.draw_caches.count <
+          ARRAY_SIZE(device->volcanic.draw_caches.free)) {
+         device->volcanic.draw_caches.free[device->volcanic.draw_caches.count++] =
+            caches;
+         caches = NULL;
+      }
+      simple_mtx_unlock(&device->volcanic.draw_caches.mtx);
+   }
+   if (caches)
+      pvr_volcanic_destroy_draw_caches(device, caches);
+}
+
+void pvr_volcanic_finish_draw_caches(struct pvr_device *device)
+{
+   for (uint32_t i = 0U; i < device->volcanic.draw_caches.count; i++)
+      pvr_volcanic_destroy_draw_caches(device, device->volcanic.draw_caches.free[i]);
+   device->volcanic.draw_caches.count = 0U;
+   simple_mtx_destroy(&device->volcanic.draw_caches.mtx);
 }
 
 static void
@@ -1559,76 +1625,7 @@ static void pvr_volcanic_cmd_buffer_reset_state_ex(
    cmd_buffer->reset_dirty_flags = 0U;
    if (release_resources || cmd_buffer->cache_gen == 0U ||
        cmd_buffer->cache_gen == UINT32_MAX) {
-      struct pvr_volcanic_cmd_draw_caches *caches = cmd_buffer->caches;
-      if (caches) {
-         caches->vs_push.valid_gen = 0U;
-         caches->fs_push.valid_gen = 0U;
-         caches->last_fs_desc_tmpl = NULL;
-         caches->last_vs_desc_tmpl = NULL;
-         caches->last_cs_sh_tmpl = NULL;
-         memset(caches->bgnd_load_pds_cache, 0,
-                sizeof(caches->bgnd_load_pds_cache));
-         memset(caches->tex_state_cache, 0, sizeof(caches->tex_state_cache));
-         memset(&caches->combined_cache, 0, sizeof(caches->combined_cache));
-         for (uint32_t i = 0U; i < PVR_VOLCANIC_STAGE_SH_CACHE_SIZE; i++) {
-            caches->fs_sh_cache[i].valid_gen = 0U;
-            caches->vs_sh_cache[i].valid_gen = 0U;
-            caches->fs_sh_cache[i].tmpl_static_gen = 0ULL;
-            caches->vs_sh_cache[i].tmpl_static_gen = 0ULL;
-            if (release_resources) {
-               vk_free(&cmd_buffer->vk.pool->alloc, caches->fs_sh_cache[i].words);
-               vk_free(&cmd_buffer->vk.pool->alloc, caches->vs_sh_cache[i].words);
-               caches->fs_sh_cache[i].words = NULL;
-               caches->vs_sh_cache[i].words = NULL;
-               caches->fs_sh_cache[i].words_cap = 0U;
-               caches->vs_sh_cache[i].words_cap = 0U;
-            }
-         }
-         for (uint32_t i = 0U; i < PVR_VOLCANIC_STAGE_TMPL_CACHE_SIZE; i++) {
-            caches->fs_desc_tmpl[i].valid_gen = 0U;
-            caches->vs_desc_tmpl[i].valid_gen = 0U;
-            caches->fs_desc_tmpl[i].static_gen = 0ULL;
-            caches->vs_desc_tmpl[i].static_gen = 0ULL;
-            if (release_resources) {
-               vk_free(&cmd_buffer->vk.pool->alloc, caches->fs_desc_tmpl[i].words);
-               vk_free(&cmd_buffer->vk.pool->alloc, caches->vs_desc_tmpl[i].words);
-               vk_free(&cmd_buffer->vk.pool->alloc, caches->fs_desc_tmpl[i].dyn_patches);
-               vk_free(&cmd_buffer->vk.pool->alloc, caches->vs_desc_tmpl[i].dyn_patches);
-               caches->fs_desc_tmpl[i].words = NULL;
-               caches->vs_desc_tmpl[i].words = NULL;
-               caches->fs_desc_tmpl[i].words_cap = 0U;
-               caches->vs_desc_tmpl[i].words_cap = 0U;
-               caches->fs_desc_tmpl[i].dyn_patches = NULL;
-               caches->vs_desc_tmpl[i].dyn_patches = NULL;
-               caches->fs_desc_tmpl[i].dyn_patches_cap = 0U;
-               caches->vs_desc_tmpl[i].dyn_patches_cap = 0U;
-            }
-         }
-         for (uint32_t i = 0U; i < PVR_VOLCANIC_CS_SH_TMPL_CACHE_SIZE; i++) {
-            caches->cs_sh_tmpl[i].valid_gen = 0U;
-            if (release_resources) {
-               vk_free(&cmd_buffer->vk.pool->alloc, caches->cs_sh_tmpl[i].extra);
-               caches->cs_sh_tmpl[i].extra = NULL;
-               caches->cs_sh_tmpl[i].extra_cap = 0U;
-            }
-         }
-         for (uint32_t i = 0U; i < PVR_VOLCANIC_VBO_PDS_CACHE_SIZE; i++)
-            caches->vbo_pds_cache[i].valid_gen = 0U;
-         caches->last_vbo_pds.valid_gen = 0U;
-         for (uint32_t i = 0U; i < PVR_VOLCANIC_PS_ENTRY_CACHE_SIZE; i++)
-            caches->ps_entry_cache[i].valid_gen = 0U;
-         for (uint32_t i = 0U; i < PVR_VOLCANIC_DRAW_DATA_CACHE_SIZE; i++)
-            caches->indexed_draw_cache[i].valid_gen = 0U;
-         caches->last_non_indexed_draw_valid_gen = 0U;
-         for (uint32_t i = 0U; i < PVR_VOLCANIC_RECORDED_BO_CACHE_SIZE; i++)
-            caches->recorded_bo_cache[i].valid_gen = 0U;
-         for (uint32_t i = 0U; i < PVR_VOLCANIC_RECORDED_PIPE_CACHE_SIZE; i++)
-            caches->recorded_pipe_cache[i].valid_gen = 0U;
-         if (release_resources) {
-            vk_free(&cmd_buffer->vk.pool->alloc, caches);
-            cmd_buffer->caches = NULL;
-         }
-      }
+      pvr_volcanic_cmd_release_caches(cmd_buffer);
       cmd_buffer->cache_gen = 1U;
    } else {
       cmd_buffer->cache_gen++;
@@ -6612,7 +6609,7 @@ static VkResult pvr_volcanic_emit_compute_shared_load(
             (uint32_t)tmpl_key.push_consts_dw +
             (uint32_t)tmpl_key.dyn_offsets_count;
          if (!extra_dw ||
-             pvr_volcanic_ensure_cache_words(&cmd_buffer->vk.pool->alloc,
+             pvr_volcanic_ensure_cache_words(&cmd_buffer->device->vk.alloc,
                                              &dst->extra,
                                              &dst->extra_cap,
                                              extra_dw)) {
@@ -15314,7 +15311,7 @@ pvr_volcanic_build_stage_sh_pds_slow(
          }
       }
       tmpl = &tmpls[tmpl_slot];
-      if (!pvr_volcanic_ensure_cache_words(&cmd_buffer->vk.pool->alloc,
+      if (!pvr_volcanic_ensure_cache_words(&cmd_buffer->device->vk.alloc,
                                            &tmpl->words,
                                            &tmpl->words_cap,
                                            total_sh_dw)) {
@@ -15359,7 +15356,7 @@ pvr_volcanic_build_stage_sh_pds_slow(
             const uint32_t new_cap =
                pvr_volcanic_dyn_patches_new_cap(dyn_patch_count);
             struct pvr_volcanic_dyn_sh_patch *new_patches =
-               new_cap ? vk_alloc(&cmd_buffer->vk.pool->alloc,
+               new_cap ? vk_alloc(&device->vk.alloc,
                                   (size_t)new_cap * sizeof(dyn_patches[0]),
                                   _Alignof(struct pvr_volcanic_dyn_sh_patch),
                                   VK_SYSTEM_ALLOCATION_SCOPE_OBJECT)
@@ -15372,7 +15369,7 @@ pvr_volcanic_build_stage_sh_pds_slow(
                cmd_buffer->status = vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
                return false;
             }
-            vk_free(&cmd_buffer->vk.pool->alloc, tmpl->dyn_patches);
+            vk_free(&device->vk.alloc, tmpl->dyn_patches);
             tmpl->dyn_patches = new_patches;
             tmpl->dyn_patches_cap = new_cap;
          }
@@ -15503,7 +15500,7 @@ upload_image:
       }
    }
    struct pvr_volcanic_stage_sh_cache *stage_cache = &sh_caches[sh_slot];
-   if (!pvr_volcanic_ensure_cache_words(&cmd_buffer->vk.pool->alloc,
+   if (!pvr_volcanic_ensure_cache_words(&cmd_buffer->device->vk.alloc,
                                         &stage_cache->words,
                                         &stage_cache->words_cap,
                                         total_sh_dw)) {
@@ -15799,7 +15796,7 @@ static bool pvr_volcanic_build_stage_sh_pds(
                }
             }
             struct pvr_volcanic_stage_sh_cache *sc = &sh_caches[sh_slot];
-            if (pvr_volcanic_ensure_cache_words(&cmd_buffer->vk.pool->alloc,
+            if (pvr_volcanic_ensure_cache_words(&cmd_buffer->device->vk.alloc,
                                                 &sc->words,
                                                 &sc->words_cap,
                                                 total_sh_dw)) {

@@ -62049,6 +62049,19 @@ run_dyn_patches_and_push_storage_pow2_child(void)
    }, &cb) == VK_SUCCESS);
    struct pvr_volcanic_cmd_buffer *cmd = pvr_volcanic_cmd_buffer_from_handle(cb);
 
+   /* The draw caches belong to the device. Earlier allocations can be freed
+    * while it is tracked, so start with a margin.
+    */
+   struct pvr_device *drv = cmd->device;
+   struct dyn_patch_alloc_tracker dtr = { .live_allocs = 1U << 20 };
+   const VkAllocationCallbacks dev_alloc = drv->vk.alloc;
+   drv->vk.alloc = (VkAllocationCallbacks){
+      .pUserData = &dtr,
+      .pfnAllocation = dp_tr_alloc,
+      .pfnReallocation = dp_tr_realloc,
+      .pfnFree = dp_tr_free,
+   };
+
    uint32_t spv_buf[4096];
    uint32_t vs_sz = build_sh_cache_test_vs_spv(spv_buf, ARRAY_SIZE(spv_buf));
    VkShaderModule vs = VK_NULL_HANDLE;
@@ -62210,17 +62223,17 @@ run_dyn_patches_and_push_storage_pow2_child(void)
          p_vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pls[k],
                                    1U, 1U, &sets[k][1], n1, dyn_offs + 16U);
       }
-      tr.expected_patch_size =
+      dtr.expected_patch_size =
          (size_t)expect_caps[k] * sizeof(struct pvr_volcanic_dyn_sh_patch);
-      tr.saw_expected_patch_size = false;
+      dtr.saw_expected_patch_size = false;
       p_vkCmdDraw(cb, 3U, 1U, 0U, 0U);
       const struct pvr_volcanic_stage_desc_template *tk = cmd->caches->last_fs_desc_tmpl;
       assert(tk != NULL && tk->dyn_patch_count == counts[k]);
       assert(tk->dyn_patches != NULL && tk->dyn_patches_cap == expect_caps[k]);
-      assert(tr.saw_expected_patch_size);
+      assert(dtr.saw_expected_patch_size);
       tmpls_seen[k] = tk;
    }
-   tr.expected_patch_size = 0U;
+   dtr.expected_patch_size = 0U;
 
    p_vkCmdEndRendering(cb);
    assert(p_vkEndCommandBuffer(cb) == VK_SUCCESS);
@@ -62236,13 +62249,18 @@ run_dyn_patches_and_push_storage_pow2_child(void)
    assert(tmpls_seen[0]->dyn_patches == saved_t0_ptr &&
           tmpls_seen[0]->dyn_patches_cap == 8U);
 
-   /* Release reset frees all heap dyn_patches buffers cleanly. */
+   /* Release reset hands the caches to the next command buffer. */
+   const struct pvr_volcanic_cmd_draw_caches *released = cmd->caches;
+   const uint32_t released_gen = cmd->cache_gen;
    assert(p_vkBeginCommandBuffer(cb, &(VkCommandBufferBeginInfo){
       .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
    }) == VK_SUCCESS);
    assert(p_vkEndCommandBuffer(cb) == VK_SUCCESS);
    assert(p_vkResetCommandBuffer(cb, VK_COMMAND_BUFFER_RESET_RELEASE_RESOURCES_BIT) == VK_SUCCESS);
    assert(cmd->caches == NULL);
+   assert(drv->volcanic.draw_caches.count == 1U &&
+          drv->volcanic.draw_caches.free[0] == released &&
+          released->last_gen >= released_gen);
 
    /* 2. Test push_set->storage pow2 growth, zero-init, OOM safety, and teardown. */
    const uint32_t push_counts[] = { 1U, 2U, 3U, 4U, 5U, 8U, 9U };
@@ -62354,7 +62372,12 @@ run_dyn_patches_and_push_storage_pow2_child(void)
    p_vkDestroyCommandPool(device, pool, &tr_alloc);
    assert(tr.live_allocs == 0U);
 
-   /* OOM on dyn_patches grow must fail cleanly without leaking. */
+   /* OOM on dyn_patches grow must fail cleanly without leaking. Hide the
+    * released caches, which already have room for the patches.
+    */
+   assert(drv->volcanic.draw_caches.count == 1U);
+   drv->volcanic.draw_caches.count = 0U;
+   struct pvr_volcanic_cmd_draw_caches *hidden = drv->volcanic.draw_caches.free[0];
    VkCommandPool pool2 = VK_NULL_HANDLE;
    assert(p_vkCreateCommandPool(device, &(VkCommandPoolCreateInfo){
       .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
@@ -62387,14 +62410,17 @@ run_dyn_patches_and_push_storage_pow2_child(void)
    p_vkCmdBindPipeline(cb2, VK_PIPELINE_BIND_POINT_GRAPHICS, pipes[3]);
    p_vkCmdBindDescriptorSets(cb2, VK_PIPELINE_BIND_POINT_GRAPHICS, pls[3],
                              0U, 1U, &sets[3][0], counts[3], dyn_offs);
-   tr.fail_patch_alloc = true;
+   dtr.fail_patch_alloc = true;
    p_vkCmdDraw(cb2, 3U, 1U, 0U, 0U);
-   assert(!tr.fail_patch_alloc);
+   assert(!dtr.fail_patch_alloc);
    assert(cmd2->status == VK_ERROR_OUT_OF_HOST_MEMORY);
    p_vkCmdEndRendering(cb2);
    (void)p_vkEndCommandBuffer(cb2);
    p_vkDestroyCommandPool(device, pool2, &tr_alloc);
    assert(tr.live_allocs == 0U);
+   assert(drv->volcanic.draw_caches.count == 1U);
+   drv->volcanic.draw_caches.free[drv->volcanic.draw_caches.count++] = hidden;
+   drv->vk.alloc = dev_alloc;
 
    p_vkDestroyPipelineLayout(device, push_pl_big, NULL);
    p_vkDestroyDescriptorSetLayout(device, push_dsl_big, NULL);
@@ -66978,7 +67004,7 @@ run_sh_cache_static_skip_child(void)
    assert(p_vkEndCommandBuffer(cb) == VK_SUCCESS);
 
    /* 11. Non-releasing reset keeps sh_tmpl_static_gen_next monotonic;
-    * cache_gen == UINT32_MAX wrap clears all template/sh static gens. */
+    * cache_gen == UINT32_MAX wrap drops the caches. */
    const uint64_t next_before = cmd->caches->sh_tmpl_static_gen_next;
    assert(p_vkResetCommandBuffer(cb, 0U) == VK_SUCCESS);
    assert(cmd->caches->sh_tmpl_static_gen_next == next_before);
@@ -66988,9 +67014,8 @@ run_sh_cache_static_skip_child(void)
    assert(p_vkEndCommandBuffer(cb) == VK_SUCCESS);
    cmd->cache_gen = UINT32_MAX;
    assert(p_vkResetCommandBuffer(cb, 0U) == VK_SUCCESS);
-   assert(cmd->cache_gen == 1U);
-   assert(cmd->caches->sh_tmpl_static_gen_next == next_before);
-   assert(t2->static_gen == 0ULL && sc_d2->tmpl_static_gen == 0ULL);
+   assert(cmd->cache_gen == 1U && cmd->caches == NULL);
+   assert(cmd->device->volcanic.draw_caches.count == 0U);
 
    p_vkDestroyCommandPool(device, cp, NULL);
    p_vkDestroyPipeline(device, pipe, NULL);

@@ -224,6 +224,14 @@ struct pvr_device {
       struct pvr_volcanic_fbcdc_table *fbcdc_table;
       struct list_head bptc_aliases; /* Protected by rs_mtx. */
       struct pvr_pds_upload sh_dma_pds_code;
+      /* Draw caches of freed command buffers. They are too big to allocate
+       * and clear for each command buffer.
+       */
+      struct {
+         simple_mtx_t mtx;
+         struct pvr_volcanic_cmd_draw_caches *free[8];
+         uint32_t count;
+      } draw_caches;
       simple_mtx_t cs_sh_load_pds_mtx;
       uint32_t cs_sh_load_pds_ready;
       struct pvr_pds_upload cs_sh_load_pds[32];

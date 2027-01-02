@@ -1126,6 +1126,7 @@ VkResult PVR_PER_ARCH(create_device)(struct pvr_physical_device *pdevice,
    device->vk.check_status = pvr_volcanic_device_check_status;
    device->vk.get_timestamp = pvr_volcanic_device_get_timestamp;
    simple_mtx_init(&device->volcanic.cs_sh_load_pds_mtx, mtx_plain);
+   simple_mtx_init(&device->volcanic.draw_caches.mtx, mtx_plain);
    simple_mtx_init(&device->volcanic.gpu_xfer_mtx, mtx_plain);
    device->volcanic.cdm_bisect = pvr_volcanic_get_cdm_bisect_mode();
    device->volcanic.cdm_fence_mode = pvr_volcanic_get_cdm_fence_mode();
@@ -1700,6 +1701,7 @@ void PVR_PER_ARCH(destroy_device)(struct pvr_device *device,
 
    simple_mtx_destroy(&device->volcanic.gpu_xfer_mtx);
    simple_mtx_destroy(&device->volcanic.cs_sh_load_pds_mtx);
+   pvr_volcanic_finish_draw_caches(device);
 
    simple_mtx_destroy(&device->compute_shmem_pool_mtx);
    simple_mtx_destroy(&device->volcanic.shared_scratch_mtx);
