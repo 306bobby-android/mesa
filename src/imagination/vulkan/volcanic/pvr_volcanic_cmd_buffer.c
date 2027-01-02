@@ -5662,8 +5662,6 @@ static bool pvr_volcanic_ensure_cache_words(const VkAllocationCallbacks *alloc,
 
 struct pvr_volcanic_cs_sh_tmpl_key {
    const struct pvr_volcanic_pipeline *pipe;
-   const struct pvr_descriptor_set *sets[PVR_MAX_DESCRIPTOR_SETS];
-   uint32_t set_gens[PVR_MAX_DESCRIPTOR_SETS];
    const uint8_t *push_consts;
    const uint32_t *dyn_offsets;
    uint64_t gs_params_va;
@@ -5679,9 +5677,12 @@ struct pvr_volcanic_cs_sh_tmpl_key {
    uint32_t num_wgs[3];
    uint16_t push_consts_dw;
    uint16_t dyn_offsets_count;
-   uint8_t used_mask;
-   uint8_t dyn_offset_set_mask;
+   uint32_t used_mask;
+   uint32_t dyn_offset_set_mask;
    bool use_gfx_sets;
+   /* Only the sets in used_mask are initialized. */
+   const struct pvr_descriptor_set *sets[PVR_MAX_DESCRIPTOR_SETS];
+   uint32_t set_gens[PVR_MAX_DESCRIPTOR_SETS];
 };
 
 struct pvr_volcanic_cs_wi_rec {
@@ -6071,7 +6072,8 @@ static VkResult pvr_volcanic_emit_compute_shared_load(
       pipeline->compute.spill_info.start + 3U <= sh_dwords;
 
    uint32_t dyn_offsets_flat[PVR_MAX_DESCRIPTOR_SETS * PVR_MAX_DYNAMIC_BUFFERS];
-   struct pvr_volcanic_cs_sh_tmpl_key tmpl_key = { 0 };
+   struct pvr_volcanic_cs_sh_tmpl_key tmpl_key;
+   memset(&tmpl_key, 0, offsetof(struct pvr_volcanic_cs_sh_tmpl_key, sets));
    struct pvr_volcanic_cmd_draw_caches *caches =
       likely(cmd_buffer->cache_gen != 0U &&
              !PVR_IS_DEBUG_SET(DUMP_CONTROL_STREAM))
@@ -6093,7 +6095,7 @@ static VkResult pvr_volcanic_emit_compute_shared_load(
       const struct pvr_descriptor_set *push = use_gfx_sets
          ? cmd_buffer->push_set_gfx.set : cmd_buffer->push_set_compute.set;
       tmpl_key.pipe = pipeline;
-      tmpl_key.used_mask = (uint8_t)bound_sets;
+      tmpl_key.used_mask = bound_sets;
       tmpl_key.use_gfx_sets = use_gfx_sets;
       tmpl_key.sh_dwords = sh_dwords;
       tmpl_key.doutd_chunk_limit = doutd_chunk_limit;
@@ -6639,8 +6641,10 @@ static VkResult pvr_volcanic_emit_compute_shared_load(
             dst->pipe = pipeline;
             dst->sh_img = sh_img;
             dst->pds_data_ptr = pds_data_ptr;
-            memcpy(dst->sets, tmpl_key.sets, sizeof(dst->sets));
-            memcpy(dst->set_gens, tmpl_key.set_gens, sizeof(dst->set_gens));
+            u_foreach_bit (s, tmpl_key.used_mask) {
+               dst->sets[s] = tmpl_key.sets[s];
+               dst->set_gens[s] = tmpl_key.set_gens[s];
+            }
             dst->data_offset = data_offset;
             dst->sh_dwords = sh_dwords;
             dst->chunk_idx = chunk_idx;
@@ -14376,7 +14380,7 @@ pvr_volcanic_tmpl_stamp_dyn_gens(struct pvr_volcanic_stage_desc_template *tmpl,
       return;
    uint32_t mask = tmpl->dyn_set_mask;
    if (!mask)
-      mask = (1U << PVR_MAX_DESCRIPTOR_SETS) - 1U;
+      mask = BITFIELD_MASK(PVR_MAX_DESCRIPTOR_SETS);
    while (mask) {
       const uint32_t s = u_bit_scan(&mask);
       tmpl->dyn_gens[s] = draw->dyn_offset_gen[s];
@@ -14392,7 +14396,7 @@ pvr_volcanic_tmpl_dyn_gens_match(
       return true;
    uint32_t mask = tmpl->dyn_set_mask;
    if (!mask)
-      mask = (1U << PVR_MAX_DESCRIPTOR_SETS) - 1U;
+      mask = BITFIELD_MASK(PVR_MAX_DESCRIPTOR_SETS);
    while (mask) {
       const uint32_t s = u_bit_scan(&mask);
       if (tmpl->dyn_gens[s] != draw->dyn_offset_gen[s])
@@ -15383,17 +15387,17 @@ pvr_volcanic_build_stage_sh_pds_slow(
             memcpy(tmpl->dyn_patches, dyn_patches,
                    (size_t)dyn_patch_count * sizeof(dyn_patches[0]));
          }
-         uint8_t dyn_set_mask = 0U;
+         uint32_t dyn_set_mask = 0U;
          if (!tmpl->dyn_patches_sorted_valid ||
              dyn_patch_count > PVR_VOLCANIC_PC_ONLY_MAX_DYN_PATCHES) {
-            dyn_set_mask = (uint8_t)((1U << PVR_MAX_DESCRIPTOR_SETS) - 1U);
+            dyn_set_mask = BITFIELD_MASK(PVR_MAX_DESCRIPTOR_SETS);
          } else {
             for (uint32_t p = 0U; p < dyn_patch_count; p++) {
                const uint32_t s = tmpl->dyn_patches[p].set_idx;
                if (s < PVR_MAX_DESCRIPTOR_SETS) {
-                  dyn_set_mask |= (uint8_t)BITFIELD_BIT(s);
+                  dyn_set_mask |= BITFIELD_BIT(s);
                } else {
-                  dyn_set_mask = (uint8_t)((1U << PVR_MAX_DESCRIPTOR_SETS) - 1U);
+                  dyn_set_mask = BITFIELD_MASK(PVR_MAX_DESCRIPTOR_SETS);
                   break;
                }
             }

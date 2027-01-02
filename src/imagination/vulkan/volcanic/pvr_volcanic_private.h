@@ -2058,9 +2058,6 @@ struct pvr_volcanic_stage_desc_template {
    uint32_t data_dw;
    uint32_t total_dw;
    const struct pvr_volcanic_pipeline *pipe;
-   const struct pvr_descriptor_set *sets[PVR_MAX_DESCRIPTOR_SETS];
-   uint32_t set_gens[PVR_MAX_DESCRIPTOR_SETS];
-   uint32_t dyn_gens[PVR_MAX_DESCRIPTOR_SETS];
    uint32_t front_face_op;
    uint32_t fs_meta;
    VkViewport viewport;
@@ -2070,9 +2067,9 @@ struct pvr_volcanic_stage_desc_template {
    struct pvr_volcanic_dyn_sh_patch *dyn_patches;
    uint32_t *words;
    uint32_t words_cap;
-   uint8_t used_mask;
-   uint8_t check_gen_mask;
-   uint8_t dyn_set_mask;
+   uint32_t used_mask;
+   uint32_t check_gen_mask;
+   uint32_t dyn_set_mask;
    bool xfb_active : 1;
    bool dyn_patches_sorted_valid : 1;
    bool fast_mru_ok : 1;
@@ -2083,10 +2080,14 @@ struct pvr_volcanic_stage_desc_template {
    uint64_t sg_shmem_addr;
    uint32_t scratch_stride;
    uint32_t spill_stride;
+   /* Last, so that the sets nobody uses don't spread out the rest. */
+   const struct pvr_descriptor_set *sets[PVR_MAX_DESCRIPTOR_SETS];
+   uint32_t set_gens[PVR_MAX_DESCRIPTOR_SETS];
+   uint32_t dyn_gens[PVR_MAX_DESCRIPTOR_SETS];
 };
 
-static_assert(PVR_MAX_DESCRIPTOR_SETS <= 8U,
-              "uint8_t descriptor set masks require <= 8 sets");
+static_assert(PVR_MAX_DESCRIPTOR_SETS <= 32U,
+              "uint32_t descriptor set masks require <= 32 sets");
 
 struct pvr_volcanic_vbo_pds_cache {
    uint32_t valid_gen;
@@ -2191,8 +2192,6 @@ struct pvr_volcanic_cs_sh_tmpl {
    const struct pvr_volcanic_pipeline *pipe;
    uint32_t *sh_img;
    const uint32_t *pds_data_ptr;
-   const struct pvr_descriptor_set *sets[PVR_MAX_DESCRIPTOR_SETS];
-   uint32_t set_gens[PVR_MAX_DESCRIPTOR_SETS];
    uint32_t *extra;
    uint32_t valid_gen;
    uint32_t data_offset;
@@ -2206,10 +2205,12 @@ struct pvr_volcanic_cs_sh_tmpl {
    uint32_t extra_cap;
    uint16_t push_consts_dw;
    uint16_t dyn_offsets_count;
-   uint8_t used_mask;
-   uint8_t dyn_offset_set_mask;
+   uint32_t used_mask;
+   uint32_t dyn_offset_set_mask;
    uint8_t written_image_count;
    uint8_t flags;
+   const struct pvr_descriptor_set *sets[PVR_MAX_DESCRIPTOR_SETS];
+   uint32_t set_gens[PVR_MAX_DESCRIPTOR_SETS];
 };
 
 struct pvr_volcanic_ps_entry_cache_entry {

@@ -82,7 +82,7 @@ test_cache_find_all_magic(const uint8_t *blob, size_t blob_sz, uint32_t magic,
          uint32_t w0 = 0U, w1 = 0U;
          memcpy(&w0, blob + off, sizeof(w0));
          memcpy(&w1, blob + off + 4U, sizeof(w1));
-         if (w0 == magic && w1 == 61U) {
+         if (w0 == magic && w1 == 62U) {
             out_entries[n++] = (struct test_cache_entry){
                .data_size_off = data_sz_off,
                .data_off = off,
@@ -205,7 +205,7 @@ test_cache_build_truncated_entries(const uint8_t *blob, size_t blob_sz,
          uint32_t w0 = 0U, w1 = 0U;
          memcpy(&w0, blob + data_off, sizeof(w0));
          memcpy(&w1, blob + data_off + 4U, sizeof(w1));
-         if (w0 == magic && w1 == 61U) {
+         if (w0 == magic && w1 == 62U) {
             const uint32_t new_sz = data_sz > trunc_sz ? trunc_sz : data_sz / 2U;
             memcpy(buf + out_off, &type, sizeof(type));
             memcpy(buf + out_off + 4U, &key_sz, sizeof(key_sz));
@@ -30278,7 +30278,7 @@ bgnd_mrt_cache_worker(void *opaque)
 
 static int run_mrt_cache_rec_cuts_child(void)
 {
-   assert(sizeof(struct pvr_volcanic_stage_desc_template) <= 280U);
+   assert(offsetof(struct pvr_volcanic_stage_desc_template, sets) <= 168U);
 
    void *vk_lib = dlopen("libvulkan.so.1", RTLD_LAZY);
    assert(vk_lib != NULL);
@@ -62611,7 +62611,7 @@ run_dyn_patches_presort_and_merge_child(void)
    const char *bvnc = getenv("PVR_SHIM_DEVICE_BVNC");
    assert(bvnc != NULL);
    assert(setenv("MESA_SHADER_CACHE_DISABLE", "true", 1) == 0);
-   assert(sizeof(struct pvr_volcanic_stage_desc_template) == 280U);
+   assert(offsetof(struct pvr_volcanic_stage_desc_template, sets) <= 168U);
 
    void *vk_lib = dlopen("libvulkan.so.1", RTLD_LAZY);
    assert(vk_lib != NULL);
@@ -63984,8 +63984,7 @@ run_per_stage_push_and_dyn_set_gen_child(void)
    const char *bvnc = getenv("PVR_SHIM_DEVICE_BVNC");
    assert(bvnc != NULL);
    assert(setenv("MESA_SHADER_CACHE_DISABLE", "true", 1) == 0);
-   assert(sizeof(struct pvr_volcanic_stage_desc_template) == 280U);
-   assert(sizeof(struct pvr_volcanic_stage_desc_template) <= 280U);
+   assert(offsetof(struct pvr_volcanic_stage_desc_template, sets) <= 168U);
 
    void *vk_lib = dlopen("libvulkan.so.1", RTLD_LAZY);
    assert(vk_lib != NULL);
@@ -66529,7 +66528,7 @@ run_sh_cache_static_skip_child(void)
    assert(bvnc != NULL);
    assert(setenv("MESA_SHADER_CACHE_DISABLE", "true", 1) == 0);
    assert(sizeof(struct pvr_volcanic_stage_sh_cache) == 64U);
-   assert(sizeof(struct pvr_volcanic_stage_desc_template) == 280U);
+   assert(offsetof(struct pvr_volcanic_stage_desc_template, sets) <= 168U);
 
    void *vk_lib = dlopen("libvulkan.so.1", RTLD_LAZY);
    assert(vk_lib != NULL);
@@ -69291,7 +69290,7 @@ run_cs_sh_tmpl_cache_child(void)
    const char *bvnc = getenv("PVR_SHIM_DEVICE_BVNC");
    assert(bvnc != NULL);
    assert(setenv("PVR_VOLCANIC_BVNC", bvnc, 1) == 0);
-   assert(sizeof(struct pvr_volcanic_cs_sh_tmpl) == 360U);
+   assert(offsetof(struct pvr_volcanic_cs_sh_tmpl, sets) <= 272U);
 
    void *vk_lib = dlopen("libvulkan.so.1", RTLD_LAZY);
    assert(vk_lib != NULL);
