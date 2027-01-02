@@ -26,6 +26,7 @@
 #include "pvr_types.h"
 #include "pvr_winsys.h"
 #include "pvr_volcanic_csb.h"
+#include "pvr_query.h"
 #include "util/list.h"
 #include "util/simple_mtx.h"
 #include "util/u_dynarray.h"
@@ -1195,6 +1196,10 @@ enum pvr_volcanic_query_op_kind {
    PVR_VOLCANIC_QUERY_OP_END_OCCLUSION,
    PVR_VOLCANIC_QUERY_OP_BEGIN_XFB,
    PVR_VOLCANIC_QUERY_OP_END_XFB,
+   /* Add the counters that an occlusion query shared with statistics queries. */
+   PVR_VOLCANIC_QUERY_OP_ADD_OCCLUSION,
+   /* Add a dispatch with an indirect size or a condition to the statistics. */
+   PVR_VOLCANIC_QUERY_OP_COUNT_DISPATCH,
    PVR_VOLCANIC_QUERY_OP_RESET_POOL,
    PVR_VOLCANIC_QUERY_OP_COPY_RESULTS,
 };
@@ -1206,8 +1211,15 @@ struct pvr_volcanic_query_op {
    uint32_t first_query;
    uint32_t query_count;
    uint32_t query_stream;
-   /* Primitives already counted while recording. */
+   /* Primitives already counted while recording. For a dispatch, its
+    * invocations, or those of one workgroup if the size is indirect.
+    */
    uint64_t prims;
+   const struct pvr_query_stats_end *stats;
+   const struct pvr_query_stats_source *sources;
+   struct pvr_buffer *indirect;
+   VkDeviceSize indirect_offset;
+   const struct pvr_volcanic_cond *cond;
    VkBuffer dst_buffer;
    VkDeviceSize dst_offset;
    VkDeviceSize stride;
@@ -1217,7 +1229,8 @@ struct pvr_volcanic_query_op {
 
 /* A primitives generated query can be active together with a query of stream 0. */
 #define PVR_VOLCANIC_PGQ_SLOT PVR_VOLCANIC_XFB_MAX_STREAMS
-#define PVR_VOLCANIC_XFB_QUERY_SLOTS (PVR_VOLCANIC_XFB_MAX_STREAMS + 1U)
+#define PVR_VOLCANIC_STATS_SLOT (PVR_VOLCANIC_XFB_MAX_STREAMS + 1U)
+#define PVR_VOLCANIC_XFB_QUERY_SLOTS (PVR_VOLCANIC_XFB_MAX_STREAMS + 2U)
 
 struct pvr_volcanic_xfb_query_slot {
    struct pvr_query_pool *pool;
@@ -1228,6 +1241,7 @@ struct pvr_volcanic_xfb_query_slot {
 
 struct pvr_volcanic_xfb_query_state {
    struct pvr_volcanic_xfb_query_slot streams[PVR_VOLCANIC_XFB_QUERY_SLOTS];
+   struct pvr_query_stats stats;
    uint32_t active_mask;
 };
 
@@ -1856,6 +1870,8 @@ struct pvr_volcanic_vi_links {
 struct pvr_volcanic_draw_state {
    struct pvr_query_pool *occlusion_pool;
    uint32_t occlusion_query;
+   /* Only count draws with a fragment shader. */
+   bool vis_needs_fs;
    const struct pvr_volcanic_pipeline *gfx_pipeline;
    /* What gfx_pipeline was linked from, with dynamic vertex input. */
    const struct pvr_volcanic_pipeline *vi_base;
@@ -2433,6 +2449,16 @@ struct pvr_volcanic_cmd_buffer {
    /* Draws counted while recording, for the active primitives generated query. */
    uint64_t pgq_prims;
    uint32_t pgq_views;
+   uint32_t stats_views;
+   const struct pvr_query_stats_source *stats_sources;
+   /* The occlusion query of the application, while draw.occlusion_pool may be
+    * the hidden pool of a statistics query.
+    */
+   struct pvr_query_pool *occlusion_pool;
+   uint32_t occlusion_query;
+   const struct pvr_query_stats_source *occlusion_sources;
+   /* Holds what the recorded query ops point to. */
+   void *stats_ctx;
    struct util_dynarray xfb_counter_writes;
    struct util_dynarray xfb_query_writes;
 

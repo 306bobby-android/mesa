@@ -39,6 +39,55 @@ struct pvr_volcanic_ts {
    struct pvr_volcanic_ts *prev;
 };
 
+/* Values a pipeline statistics query can return, in the order of their bits. */
+enum pvr_query_stat {
+   PVR_STAT_IA_VERTICES,
+   PVR_STAT_IA_PRIMITIVES,
+   PVR_STAT_VS_INVOCATIONS,
+   PVR_STAT_GS_INVOCATIONS,
+   PVR_STAT_GS_PRIMITIVES,
+   PVR_STAT_CLIPPING_INVOCATIONS,
+   PVR_STAT_CLIPPING_PRIMITIVES,
+   PVR_STAT_FS_INVOCATIONS,
+   PVR_STAT_TCS_PATCHES,
+   PVR_STAT_TES_INVOCATIONS,
+   PVR_STAT_CS_INVOCATIONS,
+   PVR_STAT_COUNT,
+};
+
+#define PVR_QUERY_MAX_VALUES PVR_STAT_COUNT
+
+struct pvr_query_stats {
+   uint64_t values[PVR_STAT_COUNT];
+   /* Lowest number of samples that share an invocation, zero without draws. */
+   uint32_t fragment_samples;
+};
+
+/* A draw only adds to one counter. These are the ones a statistics query has in
+ * its hidden pool, so that it can overlap with an occlusion query.
+ */
+enum pvr_query_fragment_slot {
+   /* Draws that also count for an occlusion query that began earlier. */
+   PVR_FRAGMENT_SLOT_SHARED,
+   PVR_FRAGMENT_SLOT_ALONE,
+   /* The rest of an occlusion query that outlives the statistics query. */
+   PVR_FRAGMENT_SLOT_AFTER,
+   /* A power of two, as the hardware addresses the counters in blocks. */
+   PVR_FRAGMENT_SLOT_COUNT = 4,
+};
+
+/* Another counter that belongs to a query. */
+struct pvr_query_stats_source {
+   const struct pvr_query_stats_source *next;
+   const struct pvr_query_pool *pool;
+   uint32_t query;
+};
+
+struct pvr_query_stats_end {
+   struct pvr_query_stats recorded;
+   const struct pvr_query_stats_source *sources;
+};
+
 struct pvr_query_pool {
    struct vk_object_base base;
 
@@ -56,6 +105,10 @@ struct pvr_query_pool {
 
    struct pvr_suballoc_bo *result_buffer;
    struct pvr_suballoc_bo *availability_buffer;
+
+   VkQueryPipelineStatisticFlags statistics;
+   /* Hidden occlusion pool, to count the fragments of a statistics pool. */
+   struct pvr_query_pool *fragment_pool;
 
    mtx_t volcanic_ts_mtx;
    bool volcanic_ts_mtx_init;
@@ -107,7 +160,7 @@ VkResult pvr_query_get_results(struct pvr_device *device,
                                struct pvr_query_pool *pool,
                                uint32_t query_idx,
                                bool wait,
-                               uint64_t values_out[2],
+                               uint64_t values_out[PVR_QUERY_MAX_VALUES],
                                uint32_t *value_count_out,
                                bool *available_out);
 
@@ -122,6 +175,17 @@ void pvr_query_pool_write_xfb_result(struct pvr_query_pool *pool,
                                      uint32_t query_idx,
                                      uint64_t prims_written,
                                      uint64_t prims_needed);
+
+void pvr_query_pool_add_occlusion(struct pvr_device *device,
+                                  struct pvr_query_pool *pool,
+                                  uint32_t query_idx,
+                                  const struct pvr_query_stats_source *sources);
+
+void pvr_query_pool_write_stats(struct pvr_device *device,
+                                struct pvr_query_pool *pool,
+                                uint32_t query_idx,
+                                const struct pvr_query_stats *submitted,
+                                const struct pvr_query_stats_end *end);
 
 bool pvr_query_pool_defer_volcanic_ts(struct pvr_device *device,
                                       struct pvr_query_pool *pool,

@@ -7882,7 +7882,7 @@ static VkResult pvr_volcanic_copy_query_results_to_buffer(
    uint8_t *out = (uint8_t *)view.data;
    for (uint32_t i = 0U; i < op->query_count; i++) {
       const uint32_t query_idx = op->first_query + i;
-      uint64_t values[2] = { 0ULL, 0ULL };
+      uint64_t values[PVR_QUERY_MAX_VALUES] = { 0ULL };
       uint32_t got_count = 0U;
       bool available = false;
       result = pvr_query_get_results(
@@ -7909,6 +7909,44 @@ static VkResult pvr_volcanic_copy_query_results_to_buffer(
    VkResult unmap_res =
       pvr_volcanic_bo_cpu_view_unmap(device, queue, &view, accepted_out);
    return result != VK_SUCCESS ? result : unmap_res;
+}
+
+static VkResult pvr_volcanic_count_dispatch(struct pvr_device *device,
+                                            struct pvr_queue *queue,
+                                            const struct pvr_volcanic_query_op *op,
+                                            bool *accepted_out,
+                                            uint64_t *count)
+{
+   VkResult result = pvr_volcanic_wait_prior_gpu_for_query(device, queue);
+   if (result != VK_SUCCESS)
+      return result;
+
+   if (op->cond) {
+      bool pass = true;
+      result = pvr_volcanic_read_cond(device, queue, op->cond, accepted_out, &pass);
+      if (result != VK_SUCCESS || !pass)
+         return result;
+   }
+
+   if (!op->indirect) {
+      *count += op->prims;
+      return VK_SUCCESS;
+   }
+
+   const struct pvr_winsys_vma *vma = op->indirect->vma;
+   if (!vma || !vma->bo)
+      return VK_ERROR_MEMORY_MAP_FAILED;
+   struct pvr_volcanic_bo_cpu_view view = { 0 };
+   result = pvr_volcanic_bo_cpu_view_map(
+      device, queue, vma->bo, op->indirect->dev_addr.addr + op->indirect_offset,
+      vma->bo_offset + op->indirect_offset, sizeof(VkDispatchIndirectCommand),
+      false, false, &view);
+   if (result != VK_SUCCESS)
+      return result;
+   VkDispatchIndirectCommand size;
+   memcpy(&size, view.data, sizeof(size));
+   *count += op->prims * size.x * size.y * size.z;
+   return pvr_volcanic_bo_cpu_view_unmap(device, queue, &view, accepted_out);
 }
 
 /* Write a timestamp once all prior work on the queue has completed.
@@ -8034,6 +8072,8 @@ static VkResult pvr_volcanic_execute_query_ops(
                .pool = pool,
                .query = op->first_query,
             };
+            if (op->query_stream == PVR_VOLCANIC_STATS_SLOT)
+               memset(&xfb_query->stats, 0, sizeof(xfb_query->stats));
             xfb_query->active_mask |= BITFIELD_BIT(op->query_stream);
          }
          break;
@@ -8047,15 +8087,39 @@ static VkResult pvr_volcanic_execute_query_ops(
                return result;
             const struct pvr_volcanic_xfb_query_slot *slot =
                &xfb_query->streams[op->query_stream];
-            pvr_query_pool_write_xfb_result(slot->pool,
-                                            slot->query,
-                                            slot->prims_written + op->prims,
-                                            slot->prims_needed);
+            if (op->stats) {
+               pvr_query_pool_write_stats(device, slot->pool, slot->query,
+                                          &xfb_query->stats, op->stats);
+            } else {
+               pvr_query_pool_write_xfb_result(slot->pool,
+                                               slot->query,
+                                               slot->prims_written + op->prims,
+                                               slot->prims_needed);
+            }
             xfb_query->active_mask &= ~BITFIELD_BIT(op->query_stream);
             xfb_query->streams[op->query_stream].pool = NULL;
             if (accepted_out)
                *accepted_out = true;
          }
+         break;
+      }
+      case PVR_VOLCANIC_QUERY_OP_ADD_OCCLUSION: {
+         VK_FROM_HANDLE(pvr_query_pool, pool, op->query_pool);
+         VkResult result = pvr_volcanic_wait_prior_gpu_for_query(device, queue);
+         if (result != VK_SUCCESS)
+            return result;
+         pvr_query_pool_add_occlusion(device, pool, op->first_query, op->sources);
+         break;
+      }
+      case PVR_VOLCANIC_QUERY_OP_COUNT_DISPATCH: {
+         if (!xfb_query ||
+             !(xfb_query->active_mask & BITFIELD_BIT(PVR_VOLCANIC_STATS_SLOT)))
+            break;
+         VkResult result = pvr_volcanic_count_dispatch(
+            device, queue, op, accepted_out,
+            &xfb_query->stats.values[PVR_STAT_CS_INVOCATIONS]);
+         if (result != VK_SUCCESS)
+            return result;
          break;
       }
       case PVR_VOLCANIC_QUERY_OP_END_OCCLUSION: {

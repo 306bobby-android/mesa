@@ -345,7 +345,7 @@ static void pvr_physical_device_get_supported_features(
       .textureCompressionASTC_LDR = is_volcanic,
       .textureCompressionBC = is_volcanic,
       .occlusionQueryPrecise = true,
-      .pipelineStatisticsQuery = false,
+      .pipelineStatisticsQuery = is_volcanic,
       .vertexPipelineStoresAndAtomics = is_volcanic,
       .fragmentStoresAndAtomics = true,
       .shaderTessellationAndGeometryPointSize = is_volcanic,
@@ -375,7 +375,7 @@ static void pvr_physical_device_get_supported_features(
       .sparseResidency16Samples = false,
       .sparseResidencyAliased = false,
       .variableMultisampleRate = false,
-      .inheritedQueries = false,
+      .inheritedQueries = is_volcanic,
 
       /* Vulkan 1.1 */
       .storageBuffer16BitAccess = is_volcanic,
