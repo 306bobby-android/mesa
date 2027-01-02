@@ -19,6 +19,7 @@ It works, but it costs speed. Only apps that use it pay.
   - the draw is wireframe, or lines or points to begin with
 - After geometry or tessellation shaders, very thin triangles in extreme perspective can also get slightly wrong inputs, and sharp corners can cover too much if the app uses cull distances or more than 4 clip distances.
 - **Sparse residency codes:** each texture read that asks for one takes two. Reads that filter across the edge of a missing block count as missing. So do custom border colors whose red and green differ.
+- **Unbound sparse memory** doesn't read as zero. It returns whatever was last written to an unbound part, even by another app. A write to a read-only page hangs the GPU job, so it has to be writable for now.
 - **Viewport index from vertex shaders:** the draw is repeated for each viewport. A triangle whose corners pick different viewports disappears, and overlapping viewports are not drawn in order.
 
 ## Broken or limited
@@ -33,6 +34,7 @@ It works, but it costs speed. Only apps that use it pay.
 
 ## Not there
 - **Min/max texture filtering:** not in hardware as far as we can tell, we are looking into emulating it.
+- **D3D12 feature level 12_0 and up:** vkd3d-proton needs min/max filtering and unbound sparse memory that reads as zero for it. Until then it is 11_1.
 - **Mesh shaders, ray tracing, depth bounds tests and 64-bit floats.**
 
 Full list of features and tests: [VULKAN_1_4.md](VULKAN_1_4.md).
