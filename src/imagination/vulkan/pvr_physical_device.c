@@ -1350,7 +1350,7 @@ static bool pvr_physical_device_get_properties(
       .storageTexelBufferOffsetAlignmentBytes = PVR_TEXEL_BUFFER_OFFSET_ALIGNMENT,
       .storageTexelBufferOffsetSingleTexelAlignment = true,
       .uniformTexelBufferOffsetAlignmentBytes = PVR_TEXEL_BUFFER_OFFSET_ALIGNMENT,
-      .uniformTexelBufferOffsetSingleTexelAlignment = false,
+      .uniformTexelBufferOffsetSingleTexelAlignment = is_volcanic,
 
       /* Vulkan 1.3 / VK_KHR_maintenance4 */
       /* Sparse buffers reserve one more block. */

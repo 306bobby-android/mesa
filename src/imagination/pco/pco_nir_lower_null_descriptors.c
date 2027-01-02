@@ -228,6 +228,9 @@ volcanic_invalid_access(nir_builder *b,
       dim = tex->sampler_dim;
       is_array = tex->is_array;
       buffer = dim == GLSL_SAMPLER_DIM_BUF;
+      /* The TPU checks the bounds and null views have a dummy buffer. */
+      if (buffer)
+         return g;
       if (tex->op == nir_texop_txf || tex->op == nir_texop_txf_ms) {
          coord = nir_get_tex_src(tex, nir_tex_src_coord);
          nir_def *offset = nir_get_tex_src(tex, nir_tex_src_offset);

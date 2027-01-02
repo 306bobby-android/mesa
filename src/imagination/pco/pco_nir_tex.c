@@ -755,23 +755,35 @@ static bool lower_tex(nir_builder *b, nir_tex_instr *tex, void *cb_data)
                         tex->is_array;
    bool is_2d_view_of_3d = false;
 
-   /* Special case, override buffers to be 2D. */
-   if ((tex->op == nir_texop_txf || tex->op == nir_texop_txf_ms) &&
+   const bool buffer_lookup = dev_info->ident.arch == PVR_DEVICE_ARCH_VOLCANIC &&
+                              tex->op == nir_texop_txf &&
+                              tex->sampler_dim == GLSL_SAMPLER_DIM_BUF;
+   if (buffer_lookup) {
+      /* Small buffers are lookups, which use the whole index as the column and
+       * ignore the row. Large ones are 2D. The TPU returns zero past the end
+       * of both, negative indices have to stay there.
+       */
+      nir_def *index =
+         nir_uadd_sat(b, tex_srcs[nir_tex_src_coord],
+                      nir_channel(b, tex_meta, PCO_VOLCANIC_BUFFER_META_FIRST_TEXEL));
+      tex_srcs[nir_tex_src_coord] = nir_vec2(
+         b,
+         nir_iand(b, index,
+                  nir_channel(b, tex_meta, PCO_VOLCANIC_BUFFER_META_COLUMN_MASK)),
+         nir_udiv_imm(b, index, PVR_BUFFER_VIEW_WIDTH));
+      tex->sampler_dim = GLSL_SAMPLER_DIM_2D;
+      params.sampler_dim = tex->sampler_dim;
+      tex_srcs[nir_tex_src_lod] = nir_imm_int(b, 0);
+      BITSET_CLEAR(tex_src_set, nir_tex_src_lod);
+      params.lod_replace = tex_srcs[nir_tex_src_lod];
+   } else if ((tex->op == nir_texop_txf || tex->op == nir_texop_txf_ms) &&
        tex->sampler_dim == GLSL_SAMPLER_DIM_BUF) {
       assert(!tex_src_is_float(tex, nir_tex_src_coord));
 
+      /* Special case, override buffers to be 2D. */
       tex->sampler_dim = GLSL_SAMPLER_DIM_2D;
       params.sampler_dim = tex->sampler_dim;
       nir_def *index = tex_srcs[nir_tex_src_coord];
-      if (dev_info->ident.arch == PVR_DEVICE_ARCH_VOLCANIC &&
-          !data->common.robust_buffer_access) {
-         /* Only unguarded accesses need clamping away from row padding. */
-         nir_def *elements = nir_channel(b, tex_meta, PCO_IMAGE_META_BUFFER_ELEMS);
-         nir_def *last = nir_bcsel(b, nir_ieq_imm(b, elements, 0),
-                                   nir_imm_int(b, 0),
-                                   nir_iadd_imm(b, elements, -1));
-         index = nir_umin(b, index, last);
-      }
       tex_srcs[nir_tex_src_coord] =
          nir_vec2(b, nir_umod_imm(b, index, PVR_BUFFER_VIEW_WIDTH),
                   nir_udiv_imm(b, index, PVR_BUFFER_VIEW_WIDTH));
@@ -849,6 +861,8 @@ static bool lower_tex(nir_builder *b, nir_tex_instr *tex, void *cb_data)
     */
    if (lod_set)
       hw_int_support = false;
+   if (buffer_lookup)
+      hw_int_support = lod_set = true;
 
    nir_def *float_coords;
    nir_def *int_coords;

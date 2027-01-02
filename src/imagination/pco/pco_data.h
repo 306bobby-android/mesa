@@ -264,6 +264,12 @@ enum pco_image_meta {
     * and WORD0..2 in shared registers.
     */
    PCO_VOLCANIC_IMAGE_META_BORDER_BANK = PCO_IMAGE_META_Z_SLICE,
+
+   /* Uniform texel buffers: texels between the texture address and the view,
+    * and the bits of the index that select the column.
+    */
+   PCO_VOLCANIC_BUFFER_META_FIRST_TEXEL = PCO_IMAGE_META_Z_SLICE,
+   PCO_VOLCANIC_BUFFER_META_COLUMN_MASK = PCO_IMAGE_META_PCK_INFO,
 };
 
 /* Separate Volcanic samplers have normal and gather runs of heap slots. */

@@ -817,21 +817,30 @@ static void pvr_volcanic_write_buffer_view(
 {
    const bool is_mutable = binding->type == VK_DESCRIPTOR_TYPE_MUTABLE_EXT;
    VK_FROM_HANDLE(pvr_buffer_view, bview, view);
+   const bool uniform = desc_type == VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
+   struct pvr_image_descriptor state = { 0 };
+   if (uniform)
+      pvr_volcanic_uniform_texel_state(bview ? &bview->image_state : NULL, &state);
+   else if (bview)
+      state = bview->image_state;
+
    uint8_t *dst = pvr_volcanic_desc_dst(set, binding, elem);
    if (dst && binding->stride >= sizeof(bview->image_state)) {
       if (is_mutable)
          memset(dst, 0, binding->stride);
-      if (bview)
-         memcpy(dst, &bview->image_state, sizeof(bview->image_state));
-      else if (!is_mutable)
-         memset(dst, 0, sizeof(bview->image_state));
+      memcpy(dst, &state, sizeof(state));
    }
 
    uint8_t *tex_dst = pvr_volcanic_tex_state_dst(set, binding, elem);
    if (tex_dst && binding->tex_state_stride >= sizeof(bview->image_state)) {
       if (is_mutable)
          memset(tex_dst, 0, binding->tex_state_stride);
-      if (bview) {
+      if (uniform) {
+         uint64_t words[4];
+         pvr_volcanic_uniform_texel_words(device, &state, words);
+         STATIC_ASSERT(sizeof(words) == sizeof(bview->image_state));
+         memcpy(tex_dst, words, sizeof(words));
+      } else if (bview) {
          memcpy(tex_dst, bview->image_state.words, sizeof(bview->image_state.words));
          memset(tex_dst + sizeof(bview->image_state.words),
                 0,
@@ -1084,8 +1093,16 @@ static void pvr_volcanic_write_buffer_descriptor(struct pvr_device *device,
          pvr_volcanic_pack_buffer_view(PVR_DEV_ADDR(buffer->address),
                                        buffer->format, elements, &state);
       }
+      if (info->type == VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER) {
+         const struct pvr_image_descriptor view = state;
+         uint64_t words[4];
+         pvr_volcanic_uniform_texel_state(&view, &state);
+         pvr_volcanic_uniform_texel_words(device, &state, words);
+         memcpy(tex, words, sizeof(words));
+      } else {
+         memcpy(tex, state.words, sizeof(state.words));
+      }
       memcpy(desc, &state, sizeof(state));
-      memcpy(tex, state.words, sizeof(state.words));
       break;
    }
 

@@ -511,6 +511,80 @@ void pvr_volcanic_pack_buffer_view(pvr_dev_addr_t addr,
       pco_setup_pck_info(vk_format_to_pipe_format(format));
 }
 
+void pvr_volcanic_uniform_texel_state(const struct pvr_image_descriptor *view,
+                                      struct pvr_image_descriptor *state)
+{
+   memset(state, 0, sizeof(*state));
+   state->meta[PCO_VOLCANIC_BUFFER_META_COLUMN_MASK] = ~0U;
+   const uint32_t elements = view ? view->meta[PCO_IMAGE_META_BUFFER_ELEMS] : 0U;
+   if (!elements)
+      return;
+
+   const uint32_t texel_size =
+      (view->meta[PCO_IMAGE_META_PCK_INFO] >> PVR_PCK_INFO_BYTES_OFFSET) &
+      BITFIELD_MASK(PVR_PCK_INFO_BYTES_LENGTH);
+   uint64_t addr = view->words[1] & BITFIELD64_MASK(46);
+   /* The TPU reads RGB8 and RGB16 only from 4-byte aligned addresses. Start
+    * at an earlier texel that has one and let the shader skip the difference.
+    */
+   const bool needs_align = texel_size == 3U || texel_size == 6U;
+   uint32_t first = 0U;
+   while (needs_align && ((addr - first * texel_size) & 3U))
+      first++;
+
+   state->meta[PCO_IMAGE_META_BUFFER_ELEMS] = elements;
+   if (elements + first <= PVR_VOLCANIC_BUFFER_LOOKUP_MAX_TEXELS) {
+      /* No width, height or stride. */
+      state->words[0] = (view->words[0] & BITFIELD64_RANGE(3, 24)) |
+                        VOLCANIC_TEXSTATE_TEXTYPE_BUFFER_LOOKUP;
+   } else {
+      /* Pad the front so that the last row ends with the buffer and the TPU
+       * can check the bounds. With unaligned RGB8 and RGB16 it can only end up
+       * to three texels later.
+       */
+      first = ALIGN_POT(elements, PVR_BUFFER_VIEW_WIDTH) - elements;
+      while (needs_align && ((addr - (uint64_t)first * texel_size) & 3U))
+         first = first ? first - 1U : PVR_BUFFER_VIEW_WIDTH - 1U;
+      const uint32_t rows =
+         DIV_ROUND_UP(elements + first, PVR_BUFFER_VIEW_WIDTH);
+      state->words[0] = (view->words[0] & ~BITFIELD64_RANGE(42, 15)) |
+                        (uint64_t)(rows - 1U) << 42;
+      state->words[1] = view->words[1] & ~BITFIELD64_MASK(46);
+      state->meta[PCO_VOLCANIC_BUFFER_META_COLUMN_MASK] =
+         PVR_BUFFER_VIEW_WIDTH - 1U;
+   }
+   state->words[1] |= addr - (uint64_t)first * texel_size;
+   state->meta[PCO_VOLCANIC_BUFFER_META_FIRST_TEXEL] = first;
+}
+
+void pvr_volcanic_uniform_texel_words(const struct pvr_device *device,
+                                      const struct pvr_image_descriptor *state,
+                                      uint64_t words[4])
+{
+   memset(words, 0, 4U * sizeof(*words));
+   if (!state->words[0] && !state->words[1]) {
+      /* One element which reads as zero. */
+      if (device && device->null_state.zero_bo) {
+         pvr_csb_pack (&words[0], TEXSTATE_IMAGE_WORD0, word) {
+            word.texformat = VOLCANIC_TEXSTATE_FORMAT_U8U8U8U8;
+            word.swiz0 = word.swiz1 = word.swiz2 = word.swiz3 =
+               VOLCANIC_TEXSTATE_SWIZ_SRC_ZERO;
+            word.textype = VOLCANIC_TEXSTATE_TEXTYPE_BUFFER_LOOKUP;
+         }
+         words[1] = device->null_state.zero_bo->vma->dev_addr.addr;
+      }
+      return;
+   }
+
+   words[0] = state->words[0];
+   words[1] = state->words[1];
+   /* The index of the last element is in WORD2[58:31]. */
+   if (state->meta[PCO_VOLCANIC_BUFFER_META_COLUMN_MASK] == ~0U) {
+      words[2] = (uint64_t)(state->meta[PCO_IMAGE_META_BUFFER_ELEMS] +
+                            state->meta[PCO_VOLCANIC_BUFFER_META_FIRST_TEXEL] - 1U) << 31;
+   }
+}
+
 VkResult PVR_PER_ARCH(CreateBufferView)(
    VkDevice _device,
    const VkBufferViewCreateInfo *pCreateInfo,

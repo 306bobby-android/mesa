@@ -1809,8 +1809,16 @@ static void check_descriptor_templates(PFN_vkGetDeviceProcAddr p_vkGetDeviceProc
       assert(!memcmp(shared + 1, view->image_state.words, sizeof(view->image_state.words)));
       assert(shared[5] == (i ? 16500 : 64));
       assert(shared[7] == view->image_state.meta[PCO_IMAGE_META_PCK_INFO]);
-      assert(!memcmp(storage + driver_set->layout->bindings[i].offset,
-                     &view->image_state, sizeof(view->image_state)));
+      struct pvr_image_descriptor stored;
+      memcpy(&stored, storage + driver_set->layout->bindings[i].offset, sizeof(stored));
+      if (i) {
+         assert(!memcmp(&stored, &view->image_state, sizeof(stored)));
+      } else {
+         struct VOLCANIC_TEXSTATE_IMAGE_WORD0 sw0 = pvr_csb_unpack(&stored.words[0], TEXSTATE_IMAGE_WORD0);
+         assert(sw0.textype == VOLCANIC_TEXSTATE_TEXTYPE_BUFFER_LOOKUP);
+         assert(stored.meta[PCO_IMAGE_META_BUFFER_ELEMS] == 64);
+         assert(stored.meta[PCO_VOLCANIC_BUFFER_META_COLUMN_MASK] == ~0U);
+      }
    }
    /* A spec-valid zero-element view over a 3-byte buffer (VK_WHOLE_SIZE) must
     * pack a non-zero 1x1 STRIDE descriptor so upload_texel_buffer still stages
@@ -1854,6 +1862,75 @@ static void check_descriptor_templates(PFN_vkGetDeviceProcAddr p_vkGetDeviceProc
    p_vkDestroyBufferView(device, empty_view_handle, NULL);
    p_vkDestroyBuffer(device, tiny_buf, NULL);
    p_vkFreeMemory(device, tiny_mem, NULL);
+
+   /* The TPU needs 4-byte aligned RGB8 and RGB16, so the view starts at an
+    * earlier texel that the shader skips.
+    */
+   const VkBufferView uniform_view = data.views[0];
+   tiny_ci.size = 256;
+   assert(p_vkCreateBuffer(device, &tiny_ci, NULL, &tiny_buf) == VK_SUCCESS);
+   p_vkGetBufferMemoryRequirements(device, tiny_buf, &tiny_req);
+   tiny_alloc.allocationSize = tiny_req.size;
+   assert(p_vkAllocateMemory(device, &tiny_alloc, NULL, &tiny_mem) == VK_SUCCESS);
+   assert(p_vkBindBufferMemory(device, tiny_buf, tiny_mem, 0) == VK_SUCCESS);
+   for (unsigned off = 64; off < 76; off++) {
+      for (unsigned size = 3; size <= 6; size += 3) {
+         if (size == 6 && (off & 1))
+            continue;
+         const unsigned skip = size == 3 ? (off * 3) & 3 : (off & 2) / 2;
+         const unsigned base = off - skip * size;
+         assert((base & 3) == 0);
+         VkBufferView views[2];
+         for (unsigned i = 0; i < 2; i++) {
+            assert(p_vkCreateBufferView(device, &(VkBufferViewCreateInfo){
+               .sType = VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO,
+               .buffer = tiny_buf,
+               .format = size == 3 ? VK_FORMAT_R8G8B8_UINT : VK_FORMAT_R16G16B16_UINT,
+               .offset = i ? base : off,
+               .range = (i ? 20 + skip : 20) * size,
+            }, NULL, &views[i]) == VK_SUCCESS);
+         }
+         struct pvr_image_descriptor st[2];
+         for (unsigned i = 0; i < 2; i++)
+         {
+            data.views[0] = views[i];
+            p_vkUpdateDescriptorSetWithTemplate(device, set, templ, &data);
+            memcpy(&st[i], storage + driver_set->layout->bindings[0].offset, sizeof(st[i]));
+         }
+         assert(st[0].meta[PCO_VOLCANIC_BUFFER_META_FIRST_TEXEL] == skip);
+         assert(st[1].meta[PCO_VOLCANIC_BUFFER_META_FIRST_TEXEL] == 0);
+         assert(st[0].meta[PCO_IMAGE_META_BUFFER_ELEMS] == 20);
+         assert(!memcmp(st[0].words, st[1].words, sizeof(st[0].words)));
+         for (unsigned i = 0; i < 2; i++)
+            p_vkDestroyBufferView(device, views[i], NULL);
+      }
+   }
+   p_vkDestroyBuffer(device, tiny_buf, NULL);
+   p_vkFreeMemory(device, tiny_mem, NULL);
+
+   /* A null view is as cheap to fetch from as a small one. */
+   struct pvr_image_descriptor uniform_state;
+   data.views[0] = VK_NULL_HANDLE;
+   p_vkUpdateDescriptorSetWithTemplate(device, set, templ, &data);
+   memcpy(&uniform_state, storage + driver_set->layout->bindings[0].offset, sizeof(uniform_state));
+   assert(!uniform_state.words[0] && !uniform_state.words[1]);
+   assert(uniform_state.meta[PCO_VOLCANIC_BUFFER_META_COLUMN_MASK] == ~0U);
+
+   /* Too large for a lookup: the last of the 8192 wide rows is full. */
+   VkBufferView large_view;
+   assert(p_vkCreateBufferView(device, &(VkBufferViewCreateInfo){
+      .sType = VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO, .buffer = buffer,
+      .format = VK_FORMAT_R8_UINT, .range = 65537,
+   }, NULL, &large_view) == VK_SUCCESS);
+   data.views[0] = large_view;
+   p_vkUpdateDescriptorSetWithTemplate(device, set, templ, &data);
+   memcpy(&uniform_state, storage + driver_set->layout->bindings[0].offset, sizeof(uniform_state));
+   struct VOLCANIC_TEXSTATE_IMAGE_WORD0 lw0 = pvr_csb_unpack(&uniform_state.words[0], TEXSTATE_IMAGE_WORD0);
+   assert(lw0.textype == VOLCANIC_TEXSTATE_TEXTYPE_STRIDE && lw0.width == 8191 && lw0.height == 8);
+   assert(uniform_state.meta[PCO_VOLCANIC_BUFFER_META_FIRST_TEXEL] == 8191);
+   assert(uniform_state.meta[PCO_VOLCANIC_BUFFER_META_COLUMN_MASK] == 8191);
+   p_vkDestroyBufferView(device, large_view, NULL);
+   data.views[0] = uniform_view;
 
    const uint8_t expected[] = { 0x55, 0x55, 0x55, 0x55, 1, 3, 5, 7, 0x55, 0x55, 0x55, 0x55 };
    assert(!memcmp(storage + driver_set->layout->bindings[2].offset, expected, sizeof(expected)));

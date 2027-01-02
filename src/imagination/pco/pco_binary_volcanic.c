@@ -18028,9 +18028,10 @@ imadd64_unfolded:
 
       /* BRN74247 ([V-PROBE:smp_texelfetch_dyn_lod] [V-HW:hw_smp_int_lod]):
        * integer texelFetch with dynamic REPLACE LOD requires num_mip_levels
-       * bounds guard; float nncoords is BRN74247-free.
+       * bounds guard; float nncoords is BRN74247-free. Texel buffers use
+       * a constant level 0.
        */
-      if (lodm == 1U && int_coords) {
+      if (lodm == 1U && int_coords && !pco_ref_is_imm(instr->src[4])) {
          mesa_loge("pco-volcanic: BRN74247: int_coords REPLACE SMP requires guard");
          return false;
       }

@@ -5354,12 +5354,11 @@ pvr_volcanic_write_static_sampler(struct pvr_volcanic_cmd_buffer *cmd_buffer,
       return false;
    }
 
-   /* The center of a coarse fragment can be outside of the attachment, which
-    * has to read as zero.
+   /* Fetches past the end of a texel buffer read as zero. So do input
+    * attachments, where the center of a coarse fragment can be outside.
     */
    const enum VOLCANIC_TEXSTATE_ADDRMODE addrmode =
-      input_attachment ? VOLCANIC_TEXSTATE_ADDRMODE_CLAMP_TO_BORDER
-                       : VOLCANIC_TEXSTATE_ADDRMODE_CLAMP_TO_EDGE;
+      VOLCANIC_TEXSTATE_ADDRMODE_CLAMP_TO_BORDER;
    uint64_t words[2];
    pvr_csb_pack (&words[0], TEXSTATE_SAMPLER_WORD0, sampler) {
       sampler.addrmode_u = addrmode;
@@ -5387,10 +5386,13 @@ pvr_volcanic_write_static_sampler(struct pvr_volcanic_cmd_buffer *cmd_buffer,
 
 static bool upload_texel_buffer(struct pvr_volcanic_cmd_buffer *cmd,
                                 const struct pvr_image_descriptor *desc,
+                                bool storage,
                                 uint32_t *shared)
 {
    /* A single-level STRIDE image has zero WORD2 and WORD3. */
-   const uint64_t words[4] = { desc->words[0], desc->words[1] };
+   uint64_t words[4] = { desc->words[0], desc->words[1] };
+   if (!storage)
+      pvr_volcanic_uniform_texel_words(cmd->device, desc, words);
    uint32_t index = 0;
    if ((words[0] || words[1]) &&
        !pvr_volcanic_upload_tex_state_cached(cmd, words, sizeof(words), 0U, &index))
@@ -5469,6 +5471,7 @@ static bool pvr_volcanic_upload_static_desc(
       if (words_fit && dst_dw + 8U <= total_sh_dw &&
           !upload_texel_buffer(cmd_buffer,
                                (const struct pvr_image_descriptor *)src,
+                               binding->type == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER,
                                sh_buf + dst_dw))
          return false;
       break;

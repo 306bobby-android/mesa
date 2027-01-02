@@ -3041,6 +3041,20 @@ void pvr_volcanic_pack_buffer_view(pvr_dev_addr_t addr,
                                    uint32_t elements,
                                    struct pvr_image_descriptor *state);
 
+/* Lookups only take 16-bit indices, larger uniform texel buffers are 2D. */
+#define PVR_VOLCANIC_BUFFER_LOOKUP_MAX_TEXELS 65536U
+
+/* Turns the state of a buffer view, which is the one of a storage texel
+ * buffer, into the shader's copy of a uniform texel buffer. NULL is a null view.
+ */
+void pvr_volcanic_uniform_texel_state(const struct pvr_image_descriptor *view,
+                                      struct pvr_image_descriptor *state);
+
+/* TPU words for the above. */
+void pvr_volcanic_uniform_texel_words(const struct pvr_device *device,
+                                      const struct pvr_image_descriptor *state,
+                                      uint64_t words[4]);
+
 void pvr_volcanic_write_embedded_samplers(struct pvr_device *device,
                                           const struct pvr_descriptor_set_layout *layout,
                                           uint8_t *data);

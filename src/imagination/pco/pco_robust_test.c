@@ -222,10 +222,10 @@ static void test_volcanic_texel_and_null_guards(pco_ctx *ctx, bool buffer)
    pco_lower_nir(ctx, b.shader, &data);
 
    /* Non-buffer txf reads the dummy zero-page TPU descriptor and needs no null
-    * guard; storage imageLoad and imageStore share one null check. Buffer
-    * descriptors still guard txf, imageLoad, and imageStore.
+    * guard; storage imageLoad and imageStore share one null check. The TPU
+    * checks buffer txf too, imageLoad and imageStore still have guards.
     */
-   assert(count_ifs(b.shader) == (buffer ? 3 : 1));
+   assert(count_ifs(b.shader) == (buffer ? 2 : 1));
    if (buffer) {
       /* nir_opt_algebraic folds !uge(coord, count) into ult(coord, count). */
       assert(shader_has_op(b.shader, nir_op_ult) ||
@@ -995,10 +995,12 @@ static void test_volcanic_robust_txf_branchless(pco_ctx *ctx,
    pco_lower_nir(ctx, b.shader, &data);
 
    assert(count_ifs(b.shader) == expected_ifs);
-   assert(shader_has_op(b.shader, nir_op_ult) ||
-          shader_has_op(b.shader, nir_op_uge));
-   if (!buffer)
+   /* The TPU returns zero for null views and past the end of buffers. */
+   if (!buffer) {
+      assert(shader_has_op(b.shader, nir_op_ult) ||
+             shader_has_op(b.shader, nir_op_uge));
       assert(shader_has_op(b.shader, nir_op_bcsel));
+   }
 
    pco_postprocess_nir(ctx, b.shader, &data);
    data.cs.workgroup_size[0] = 64;
@@ -1187,7 +1189,7 @@ void test_volcanic_robust_ubo(pco_ctx *ctx)
    test_volcanic_robust_txf_branchless(ctx, nir_texop_txf, GLSL_SAMPLER_DIM_2D, false, 0);
    test_volcanic_robust_txf_branchless(ctx, nir_texop_txf, GLSL_SAMPLER_DIM_2D, true, 0);
    test_volcanic_robust_txf_branchless(ctx, nir_texop_txf_ms, GLSL_SAMPLER_DIM_MS, true, 0);
-   test_volcanic_robust_txf_branchless(ctx, nir_texop_txf, GLSL_SAMPLER_DIM_BUF, true, 1);
+   test_volcanic_robust_txf_branchless(ctx, nir_texop_txf, GLSL_SAMPLER_DIM_BUF, true, 0);
    test_volcanic_robust_image_access2(ctx, GLSL_SAMPLER_DIM_1D, false);
    test_volcanic_robust_image_access2(ctx, GLSL_SAMPLER_DIM_2D, false);
    test_volcanic_robust_image_access2(ctx, GLSL_SAMPLER_DIM_2D, true);
