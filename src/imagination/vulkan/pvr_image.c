@@ -317,6 +317,10 @@ static void pvr_image_setup_plane_layout(struct pvr_image *image,
    const uint32_t height_alignment = volcanic_blocks ? 1U : extent_alignment;
    const uint32_t width_alignment =
       volcanic_linear_ds ? 8U : height_alignment;
+   /* Each level starts on a dword. Only an 8-bit 1x1 level after a 2x1 or 1x2
+    * one wouldn't.
+    */
+   const uint32_t level_alignment = volcanic ? 4U : 1U;
    const uint32_t chain_levels =
       util_logbase2(MAX3(extent.width, extent.height, extent.depth)) + 1U;
 
@@ -335,9 +339,9 @@ static void pvr_image_setup_plane_layout(struct pvr_image *image,
       mip_level->size = image->vk.samples * mip_level->pitch *
                         mip_level->height_pitch *
                         align(extent.depth, extent_alignment);
-      mip_level->offset = plane->layer_size;
+      mip_level->offset = align64(plane->layer_size, level_alignment);
 
-      plane->layer_size += mip_level->size;
+      plane->layer_size = mip_level->offset + mip_level->size;
 
       extent.height = u_minify(extent.height, 1);
       extent.width = u_minify(extent.width, 1);
@@ -364,6 +368,7 @@ static void pvr_image_setup_plane_layout(struct pvr_image *image,
          const uint32_t height_pitch = align(extent.height, height_alignment);
          const uint32_t pitch = cpp * align(extent.width, width_alignment);
 
+         plane->layer_size = align64(plane->layer_size, level_alignment);
          plane->layer_size += image->vk.samples * pitch * height_pitch *
                               align(extent.depth, extent_alignment);
 
@@ -371,10 +376,6 @@ static void pvr_image_setup_plane_layout(struct pvr_image *image,
          extent.width = u_minify(extent.width, 1);
          extent.depth = u_minify(extent.depth, 1);
       }
-
-      /* An 8-bit 128x1 chain is 255 bytes, but has a stride of 512. */
-      if (volcanic && !volcanic_blocks)
-         plane->layer_size += 2U;
    }
 
    /* TODO: It might be useful to store the alignment in the image so it can be
