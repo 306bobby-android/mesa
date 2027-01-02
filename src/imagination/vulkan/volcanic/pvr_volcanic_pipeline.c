@@ -71,7 +71,7 @@
 #define PVR_VOLCANIC_CLAMP_CACHE_MAGIC         0x5056434cU /* "PVCL" */
 /* One for each shader stage, which is added to it. */
 #define PVR_VOLCANIC_GPL_NIR_CACHE_MAGIC       0x50564e00U
-#define PVR_VOLCANIC_CACHE_VERSION             62U
+#define PVR_VOLCANIC_CACHE_VERSION             64U
 
 /* Caches for VK_KHR_pipeline_binary that only live for one pipeline. Every
  * entry is a pipeline binary.
@@ -3046,6 +3046,8 @@ pvr_volcanic_hash_compute_pipeline(struct pvr_device *device,
    const bool cs_robust =
       pvr_volcanic_pipeline_robust_buffer_access(device, info->pNext, info->stage.pNext);
    uint32_t cs_flags = pvr_volcanic_compute_cache_flags(cs_robust);
+   if (pipeline->pipeline_flags & VK_PIPELINE_CREATE_2_DISPATCH_BASE_BIT_KHR)
+      cs_flags |= 1U << 12;
    _mesa_blake3_update(&ctx, &magic, sizeof(magic));
    _mesa_blake3_update(&ctx, &version, sizeof(version));
    _mesa_blake3_update(&ctx, &bvnc, sizeof(bvnc));
@@ -4079,7 +4081,9 @@ static void pvr_volcanic_setup_compute_data(const struct pvr_device_info *dev_in
 
    const bool has_wgid =
       data->common.sys_vals[SYSTEM_VALUE_WORKGROUP_ID].count > 0U;
-   const bool uses_num_wgs =
+   const bool uses_base_wg =
+      BITSET_TEST(nir->info.system_values_read, SYSTEM_VALUE_BASE_WORKGROUP_ID);
+   const bool uses_num_wgs = uses_base_wg ||
       BITSET_TEST(nir->info.system_values_read, SYSTEM_VALUE_NUM_WORKGROUPS);
    const bool uses_push_consts = data->common.push_consts.used > 0U;
 
@@ -4147,6 +4151,12 @@ static void pvr_volcanic_setup_compute_data(const struct pvr_device_info *dev_in
          data->common.shareds;
       data->common.sys_vals[SYSTEM_VALUE_NUM_WORKGROUPS].count = 3U;
       data->common.shareds += 4U;
+      if (uses_base_wg) {
+         data->common.sys_vals[SYSTEM_VALUE_BASE_WORKGROUP_ID].start =
+            data->common.shareds;
+         data->common.sys_vals[SYSTEM_VALUE_BASE_WORKGROUP_ID].count = 3U;
+         data->common.shareds += 4U;
+      }
    }
 
    if (uses_push_consts) {
@@ -8114,6 +8124,7 @@ static VkResult pvr_volcanic_compile_stage_nir(
       .common = {
          .robust_buffer_access = robust_buffer_access,
       },
+      .cs.dispatch_base = flags & VK_PIPELINE_CREATE_2_DISPATCH_BASE_BIT_KHR,
    };
    nir_shader *nir = NULL;
    pco_shader *shader = NULL;
@@ -9195,6 +9206,9 @@ VkResult PVR_PER_ARCH(CreateComputePipelines)(
          pipeline->compute.push_consts_range = cs_data->common.push_consts.range;
          pipeline->compute.num_workgroups_range =
             cs_data->common.sys_vals[SYSTEM_VALUE_NUM_WORKGROUPS];
+         /* The base workgroup follows, each in its own vec4. */
+         if (cs_data->common.sys_vals[SYSTEM_VALUE_BASE_WORKGROUP_ID].count)
+            pipeline->compute.num_workgroups_range.count = 7U;
          pipeline->compute.const_pool_count =
             MIN2(cs_data->common.const_pool_count, PCO_VOLCANIC_MAX_CONST_POOL);
          pipeline->compute.const_pool_sh_start =

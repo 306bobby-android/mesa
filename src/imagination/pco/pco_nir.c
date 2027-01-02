@@ -2216,6 +2216,7 @@ void pco_preprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
                   &(nir_lower_compute_system_values_options){
                      .shuffle_local_ids_for_quad_derivatives = true,
                      .lower_local_invocation_index = true,
+                     .has_base_workgroup_id = data->cs.dispatch_base,
                   });
       }
       NIR_PASS(_,
@@ -2223,6 +2224,7 @@ void pco_preprocess_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
                nir_lower_compute_system_values,
                &(nir_lower_compute_system_values_options){
                   .lower_cs_local_id_to_index = true,
+                  .has_base_workgroup_id = data->cs.dispatch_base,
                });
    }
 
@@ -6623,6 +6625,7 @@ static bool volcanic_is_readonly_load_sink_barrier(nir_instr *instr)
       case nir_intrinsic_load_local_invocation_index:
       case nir_intrinsic_load_workgroup_id:
       case nir_intrinsic_load_num_workgroups:
+      case nir_intrinsic_load_base_workgroup_id:
       case nir_intrinsic_load_workgroup_size:
       case nir_intrinsic_load_global_invocation_id:
       case nir_intrinsic_load_reg:
@@ -8663,6 +8666,7 @@ static bool volcanic_epilogue_def(nir_instr *instr)
    case nir_intrinsic_load_shared_base_ptr:
    case nir_intrinsic_load_workgroup_id:
    case nir_intrinsic_load_num_workgroups:
+   case nir_intrinsic_load_base_workgroup_id:
    case nir_intrinsic_load_local_invocation_index:
       return true;
    default:
@@ -10240,6 +10244,7 @@ static bool pco_blk_instr_blocks_load_hoist(const nir_instr *instr)
       case nir_intrinsic_load_local_invocation_index:
       case nir_intrinsic_load_workgroup_id:
       case nir_intrinsic_load_num_workgroups:
+      case nir_intrinsic_load_base_workgroup_id:
       case nir_intrinsic_load_subgroup_invocation:
       case nir_intrinsic_load_instance_id:
       case nir_intrinsic_load_vertex_id:

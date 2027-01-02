@@ -64,6 +64,7 @@ static bool avoid_intr(const nir_intrinsic_instr *intr, UNUSED const void *data)
    switch (intr->intrinsic) {
    /* These just copy from coeff regs anyway, no point copying to shareds. */
    case nir_intrinsic_load_num_workgroups:
+   case nir_intrinsic_load_base_workgroup_id:
    case nir_intrinsic_load_workgroup_id:
       return true;
 

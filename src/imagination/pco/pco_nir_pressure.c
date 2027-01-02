@@ -3334,6 +3334,7 @@ mono_classify_instr(nir_instr *instr)
       case nir_intrinsic_load_local_invocation_index:
       case nir_intrinsic_load_global_invocation_id:
       case nir_intrinsic_load_num_workgroups:
+      case nir_intrinsic_load_base_workgroup_id:
       case nir_intrinsic_load_subgroup_invocation:
       case nir_intrinsic_load_subgroup_size:
       case nir_intrinsic_get_ubo_size:

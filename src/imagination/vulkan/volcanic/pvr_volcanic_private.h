@@ -2584,6 +2584,8 @@ struct pvr_volcanic_cmd_buffer {
     */
    struct util_dynarray fbcdc_shadows;
    uint32_t dirty_fbcdc_shadows;
+   /* Set only while vkCmdDispatchBase records its dispatch. */
+   uint32_t dispatch_base[3];
    bool syncing_fbcdc_shadows;
    bool in_internal_xfer;
    bool has_fbcdc_shadow_copies;

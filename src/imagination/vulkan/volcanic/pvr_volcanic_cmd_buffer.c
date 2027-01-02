@@ -5974,6 +5974,8 @@ static VkResult pvr_volcanic_emit_compute_shared_load(
       pipeline->compute.push_consts_range.count > 0U;
    const bool need_num_wgs =
       pipeline->compute.num_workgroups_range.count > 0U;
+   const bool need_base_wg =
+      pipeline->compute.num_workgroups_range.count > 3U;
    const uint32_t global_shmem_bytes =
       pipeline->compute.global_shmem
          ? (pipeline->compute.global_shmem_size ? pipeline->compute.global_shmem_size
@@ -6080,7 +6082,11 @@ static VkResult pvr_volcanic_emit_compute_shared_load(
              !PVR_IS_DEBUG_SET(DUMP_CONTROL_STREAM))
          ? pvr_volcanic_cmd_ensure_caches(cmd_buffer)
          : NULL;
-   bool cache_key_ok = caches != NULL;
+   /* The key has no base workgroup. */
+   const bool zero_base = !need_base_wg ||
+      !(cmd_buffer->dispatch_base[0] | cmd_buffer->dispatch_base[1] |
+        cmd_buffer->dispatch_base[2]);
+   bool cache_key_ok = caches != NULL && zero_base;
    uint32_t tmpl_bucket = 0U;
 
    pvr_dev_addr_t sh_addr = PVR_DEV_ADDR(0);
@@ -6276,6 +6282,11 @@ static VkResult pvr_volcanic_emit_compute_shared_load(
          sh_img[nwg_range.start + 0U] = groupCountX;
          sh_img[nwg_range.start + 1U] = groupCountY;
          sh_img[nwg_range.start + 2U] = groupCountZ;
+      }
+      if (need_base_wg && nwg_range.start + 7U <= sh_dwords) {
+         pvr_volcanic_clear_shared_gap(sh_img, &initialized, nwg_range.start + 4U, 3U);
+         memcpy(&sh_img[nwg_range.start + 4U], cmd_buffer->dispatch_base,
+                sizeof(cmd_buffer->dispatch_base));
       }
    }
 
@@ -7112,9 +7123,6 @@ void PVR_PER_ARCH(CmdDispatchBase)(VkCommandBuffer commandBuffer,
    uint32_t *dwords;
 
    pvr_volcanic_flush_deferred_render(cmd_buffer);
-   (void)baseGroupX;
-   (void)baseGroupY;
-   (void)baseGroupZ;
 
    if (groupCountX == 0U || groupCountY == 0U || groupCountZ == 0U)
       return;
@@ -7190,10 +7198,14 @@ void PVR_PER_ARCH(CmdDispatchBase)(VkCommandBuffer commandBuffer,
       return;
    }
 
+   cmd_buffer->dispatch_base[0] = baseGroupX;
+   cmd_buffer->dispatch_base[1] = baseGroupY;
+   cmd_buffer->dispatch_base[2] = baseGroupZ;
    pvr_volcanic_emit_compute_dispatch(cmd_buffer, sub_cmd,
                                       cmd_buffer->compute_pipeline,
                                       groupCountX, groupCountY, groupCountZ,
                                       false, 0ULL);
+   memset(cmd_buffer->dispatch_base, 0, sizeof(cmd_buffer->dispatch_base));
    if (cond)
       end_cond_dispatch(cmd_buffer, sub_cmd);
 }

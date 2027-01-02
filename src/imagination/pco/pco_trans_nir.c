@@ -2895,6 +2895,9 @@ sys_val_to_reg_class(const pco_ctx *ctx,
       case SYSTEM_VALUE_WORKGROUP_ID:
          return PCO_REG_CLASS_COEFF;
 
+      case SYSTEM_VALUE_BASE_WORKGROUP_ID:
+         return PCO_REG_CLASS_SHARED;
+
       case SYSTEM_VALUE_NUM_WORKGROUPS:
          if (ctx && ctx->dev_info->ident.arch == PVR_DEVICE_ARCH_VOLCANIC)
             return PCO_REG_CLASS_SHARED;
@@ -4289,6 +4292,7 @@ static pco_instr *trans_intr(trans_ctx *tctx, nir_intrinsic_instr *intr)
    case nir_intrinsic_load_local_invocation_index:
    case nir_intrinsic_load_workgroup_id:
    case nir_intrinsic_load_num_workgroups:
+   case nir_intrinsic_load_base_workgroup_id:
 
    /* Fragment sysvals. */
    case nir_intrinsic_load_front_face_op_pco:

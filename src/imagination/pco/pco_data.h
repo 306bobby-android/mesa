@@ -232,6 +232,7 @@ typedef struct _pco_cs_data {
    bool local_ap_atomics;
    bool multislot_slot_cs;
    bool guarded_tickets;
+   bool dispatch_base; /** Base workgroup can be non-zero. */
    uint32_t global_shmem_size;
 
    unsigned usc_base_shareds;

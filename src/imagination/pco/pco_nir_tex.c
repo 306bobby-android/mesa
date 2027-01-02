@@ -1533,6 +1533,7 @@ volcanic_instr_blocks_store_group(const nir_instr *instr,
       case nir_intrinsic_load_global_invocation_id:
       case nir_intrinsic_load_workgroup_id:
       case nir_intrinsic_load_num_workgroups:
+      case nir_intrinsic_load_base_workgroup_id:
       case nir_intrinsic_load_subgroup_invocation:
       case nir_intrinsic_load_subgroup_id:
       case nir_intrinsic_load_num_subgroups:
