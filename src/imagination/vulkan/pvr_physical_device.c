@@ -974,21 +974,21 @@ static bool pvr_physical_device_get_properties(
       /* Requires tessellationShader */
       .maxTessellationGenerationLevel = is_volcanic ? 64U : 0U,
       .maxTessellationPatchSize = is_volcanic ? 32U : 0U,
-      .maxTessellationControlPerVertexInputComponents = is_volcanic ? 64U : 0U,
-      .maxTessellationControlPerVertexOutputComponents = is_volcanic ? 64U : 0U,
+      .maxTessellationControlPerVertexInputComponents = is_volcanic ? 128U : 0U,
+      .maxTessellationControlPerVertexOutputComponents = is_volcanic ? 128U : 0U,
       .maxTessellationControlPerPatchOutputComponents = is_volcanic ? 120U : 0U,
-      .maxTessellationControlTotalOutputComponents = is_volcanic ? 2048U : 0U,
-      .maxTessellationEvaluationInputComponents = is_volcanic ? 64U : 0U,
-      .maxTessellationEvaluationOutputComponents = is_volcanic ? 64U : 0U,
+      .maxTessellationControlTotalOutputComponents = is_volcanic ? 4096U : 0U,
+      .maxTessellationEvaluationInputComponents = is_volcanic ? 128U : 0U,
+      .maxTessellationEvaluationOutputComponents = is_volcanic ? 128U : 0U,
 
       /* Geometry Shader Limits */
       /* Requires geometryShader */
       .maxGeometryShaderInvocations =
          dev_info->ident.arch == PVR_DEVICE_ARCH_VOLCANIC ? 32U : 0U,
       .maxGeometryInputComponents =
-         dev_info->ident.arch == PVR_DEVICE_ARCH_VOLCANIC ? 64U : 0U,
+         dev_info->ident.arch == PVR_DEVICE_ARCH_VOLCANIC ? 128U : 0U,
       .maxGeometryOutputComponents =
-         dev_info->ident.arch == PVR_DEVICE_ARCH_VOLCANIC ? 64U : 0U,
+         dev_info->ident.arch == PVR_DEVICE_ARCH_VOLCANIC ? 128U : 0U,
       .maxGeometryOutputVertices =
          dev_info->ident.arch == PVR_DEVICE_ARCH_VOLCANIC ? 256U : 0U,
       .maxGeometryTotalOutputComponents =
