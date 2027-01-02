@@ -778,11 +778,14 @@ pvr_InvalidateMappedMemoryRanges(VkDevice _device,
                                         false);
 }
 
-void pvr_GetDeviceMemoryCommitment(VkDevice device,
+void pvr_GetDeviceMemoryCommitment(UNUSED VkDevice device,
                                    VkDeviceMemory memory,
                                    VkDeviceSize *pCommittedMemoryInBytes)
 {
-   *pCommittedMemoryInBytes = 0;
+   VK_FROM_HANDLE(pvr_device_memory, mem, memory);
+
+   /* Partial renders need the pages, so they are allocated up front. */
+   *pCommittedMemoryInBytes = mem->vk.size;
 }
 
 VkResult pvr_bind_memory(struct pvr_device *device,
@@ -1508,6 +1511,14 @@ void pvr_GetImageMemoryRequirements2(VkDevice _device,
       pvr_memory_type_bits(pdevice,
                            image->vk.create_flags &
                               VK_IMAGE_CREATE_PROTECTED_BIT);
+   if (image->vk.usage & VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT &&
+       !(image->vk.create_flags & VK_IMAGE_CREATE_PROTECTED_BIT)) {
+      for (uint32_t i = 0U; i < pdevice->memory.memoryTypeCount; i++) {
+         if (pdevice->memory.memoryTypes[i].propertyFlags &
+             VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT)
+            memory_types |= BITFIELD_BIT(i);
+      }
+   }
    if ((image->vk.usage | image->vk.stencil_usage) &
        VK_IMAGE_USAGE_HOST_TRANSFER_BIT) {
       for (uint32_t i = 0U; i < pdevice->memory.memoryTypeCount; i++) {

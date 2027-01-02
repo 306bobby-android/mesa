@@ -1740,6 +1740,15 @@ VkResult pvr_physical_device_init(struct pvr_physical_device *pdevice,
       VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
    pdevice->memory.memoryTypes[2].heapIndex = 0;
 
+   if (ws->is_volcanic) {
+      pdevice->memory.memoryTypes[pdevice->memory.memoryTypeCount++] =
+         (VkMemoryType){
+            .propertyFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT |
+                             VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT,
+            .heapIndex = 0,
+         };
+   }
+
    if (ws->features.protected_memory) {
       /* Same size as with the stock driver, the heap doesn't tell. */
       const uint32_t heap = pdevice->memory.memoryHeapCount++;

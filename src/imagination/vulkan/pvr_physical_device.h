@@ -115,7 +115,9 @@ void pvr_physical_device_destroy(struct vk_physical_device *vk_pdevice);
 void pvr_physical_device_free_pipeline_cache(
    struct pvr_physical_device *const pdevice);
 
-/* Protected resources can only use protected memory, others can't use it. */
+/* Protected resources can only use protected memory, others can't use it.
+ * Lazily allocated memory is just for transient attachments.
+ */
 static inline uint32_t
 pvr_memory_type_bits(const struct pvr_physical_device *pdevice,
                      bool is_protected)
@@ -123,8 +125,11 @@ pvr_memory_type_bits(const struct pvr_physical_device *pdevice,
    uint32_t bits = 0U;
 
    for (uint32_t i = 0U; i < pdevice->memory.memoryTypeCount; i++) {
-      if (!!(pdevice->memory.memoryTypes[i].propertyFlags &
-             VK_MEMORY_PROPERTY_PROTECTED_BIT) == is_protected)
+      const VkMemoryPropertyFlags flags =
+         pdevice->memory.memoryTypes[i].propertyFlags;
+
+      if (!!(flags & VK_MEMORY_PROPERTY_PROTECTED_BIT) == is_protected &&
+          !(flags & VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT))
          bits |= BITFIELD_BIT(i);
    }
 

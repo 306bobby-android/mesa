@@ -11208,7 +11208,7 @@ static int run_shim_test_cache(enum fence_mode mode,
 
       VkPhysicalDeviceMemoryProperties mp = { 0 };
       p_vkGetPhysicalDeviceMemoryProperties(pdev, &mp);
-      assert(mp.memoryTypeCount == 3U);
+      assert(mp.memoryTypeCount == 4U);
       assert(mp.memoryTypes[0].propertyFlags == VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
       assert(mp.memoryTypes[1].propertyFlags ==
              (VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT |
@@ -11218,6 +11218,10 @@ static int run_shim_test_cache(enum fence_mode mode,
              (VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT |
               VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
               VK_MEMORY_PROPERTY_HOST_CACHED_BIT));
+      assert(mp.memoryTypes[3].propertyFlags ==
+             (VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT |
+              VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT));
+      assert(!(buf_req.memoryTypeBits & BITFIELD_BIT(3)));
 
       VkDeviceMemory dl_mem = VK_NULL_HANDLE;
       const VkMemoryAllocateInfo dl_ai = {
