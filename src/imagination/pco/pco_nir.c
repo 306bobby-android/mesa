@@ -1473,7 +1473,16 @@ static bool volcanic_cse_dynamic_shift_masks(nir_shader *nir)
    return progress;
 }
 
-static bool volcanic_unroll_indirect_func_temp_loops(nir_shader *nir)
+/* Raising max_unroll_iterations would also raise the allowed code size. Allow
+ * more iterations within the same size, 16 times LOOP_UNROLL_LIMIT.
+ */
+static bool volcanic_loop_is_long_and_small(const nir_loop *loop)
+{
+   return loop->info->max_trip_count <= 64U &&
+          loop->info->instr_cost * loop->info->max_trip_count <= 16U * 26U;
+}
+
+static bool volcanic_unroll_bounded_loops(nir_shader *nir)
 {
    bool marked = false;
    nir_foreach_function_impl (impl, nir) {
@@ -1486,11 +1495,12 @@ static bool volcanic_unroll_indirect_func_temp_loops(nir_shader *nir)
          if (loop->control == nir_loop_control_none &&
              loop->info && !loop->info->complex_loop &&
              loop->info->exact_trip_count_known &&
-             loop->info->max_trip_count <= 32U &&
-             loop->info->instr_cost <= 64U &&
              !volcanic_cf_list_has_loop(&loop->body) &&
              !volcanic_cf_list_has_barrier(&loop->body) &&
-             volcanic_loop_has_indirect_func_temp(loop)) {
+             (volcanic_loop_is_long_and_small(loop) ||
+              (loop->info->max_trip_count <= 32U &&
+               loop->info->instr_cost <= 64U &&
+               volcanic_loop_has_indirect_func_temp(loop)))) {
             loop->control = nir_loop_control_unroll;
             marked = true;
          }
@@ -2152,7 +2162,7 @@ void pco_nir_opt(pco_ctx *ctx, nir_shader *nir, pco_data *data, bool algebraic)
          if (ctx->dev_info &&
              ctx->dev_info->ident.arch == PVR_DEVICE_ARCH_VOLCANIC) {
             pco_diag_set_substep(31U);
-            NIR_PASS(progress, nir, volcanic_unroll_indirect_func_temp_loops);
+            NIR_PASS(progress, nir, volcanic_unroll_bounded_loops);
          }
       } else {
          pco_diag_set_substep(32U);
