@@ -34,6 +34,9 @@ so other PowerVR devices may or may not work.
 `VULKAN_1_4.md <VULKAN_1_4.md>`_ lists the Vulkan features and extensions we have next to the
 stock driver, and which conformance tests we ran.
 
+`KNOWN-ISSUES.md <KNOWN-ISSUES.md>`_ lists what we know is broken or weird, mostly because of the
+hardware.
+
 You will need:
 
 - The Android SDK, with build-tools 35 or newer
