@@ -7613,6 +7613,22 @@ static void test_volcanic_atomic_wait(pco_ctx *ctx)
    }
 }
 
+/* FFRC can't read coefficients or write pixel outputs itself. */
+static void test_volcanic_fract_special_regs(pco_ctx *ctx)
+{
+   pco_builder b = volcanic_schedule_test_builder(ctx, "volcanic_fract_special_regs");
+   pco_shader *sh = b.func->parent_shader;
+   sh->stage = sh->nir->info.stage = MESA_SHADER_FRAGMENT;
+   pco_ffrc(&b, pco_ref_hwreg(0, PCO_REG_CLASS_TEMP), pco_ref_hwreg(0, PCO_REG_CLASS_COEFF));
+   pco_ffrc(&b, pco_ref_hwreg(0, PCO_REG_CLASS_PIXOUT), pco_ref_hwreg(0, PCO_REG_CLASS_TEMP));
+   pco_nop(&b, .end = true);
+   pco_end(sh);
+   pco_encode_ir(ctx, sh);
+   test_check(pco_shader_encode_status(sh) == PCO_ENCODE_STATUS_OK,
+              "fract of a coefficient and into a pixel output");
+   ralloc_free(sh->nir);
+}
+
 static void test_volcanic_graphics_floor(pco_ctx *ctx, mesa_shader_stage stage)
 {
    nir_builder nir = nir_builder_init_simple_shader(stage, pco_ctx_nir_options(ctx),
@@ -7628,6 +7644,7 @@ static void test_volcanic_graphics_floor(pco_ctx *ctx, mesa_shader_stage stage)
    pco_ref src = pco_ref_hwreg(0, PCO_REG_CLASS_TEMP);
    pco_ref dst = pco_ref_hwreg(1, PCO_REG_CLASS_TEMP);
    pco_fflr(&b, dst, src);
+   pco_ffrc(&b, dst, pco_ref_neg(src));
    pco_fceil(&b, dst, src);
    pco_nop(&b, .end = true);
    assert(pco_encode_volcanic_shader(ctx, shader));
@@ -7639,6 +7656,11 @@ static void test_volcanic_graphics_floor(pco_ctx *ctx, mesa_shader_stage stage)
    EXPECT_PACKET(&stream, fop, floor);
    assert(floor.op == PCO_VOLCANIC_FOP_FMOV && floor.src2_flr &&
           floor.src2.bank == PCO_VOLCANIC_BANK_TEMP && floor.src2.index == 0);
+   struct pco_volcanic_fop fract;
+   EXPECT_PACKET(&stream, fop, fract);
+   assert(fract.op == PCO_VOLCANIC_FOP_FFRC && fract.src0_neg &&
+          fract.src0.bank == PCO_VOLCANIC_BANK_TEMP && fract.src0.index == 0 &&
+          fract.dst0.bank == PCO_VOLCANIC_BANK_TEMP && fract.dst0.index == 1);
    struct pco_volcanic_bit sign;
    EXPECT_PACKET(&stream, bit, sign);
    assert(sign.lut == 0x6666U && sign.src0.bank == PCO_VOLCANIC_BANK_TEMP &&
@@ -22897,6 +22919,7 @@ int main(void)
    test_volcanic_vec_no_extend_long_lived_src(volcanic_ctx);
    test_volcanic_ld_batch_end_guard(volcanic_ctx);
    test_volcanic_ld_batch_wf1(volcanic_ctx);
+   test_volcanic_fract_special_regs(volcanic_ctx);
    test_volcanic_post_ra_mbyp(volcanic_ctx);
    test_volcanic_smp_slot_cache(volcanic_ctx);
    test_volcanic_temp_copy_elision(volcanic_ctx);

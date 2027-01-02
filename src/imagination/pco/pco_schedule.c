@@ -906,6 +906,7 @@ static bool in_sample_window(const pco_instr *instr, bool allow_vreg_stage)
    case PCO_OP_FNEG:
    case PCO_OP_FABS:
    case PCO_OP_FFLR:
+   case PCO_OP_FFRC:
    case PCO_OP_FCEIL:
    case PCO_OP_FSIGN:
    case PCO_OP_ISIGN:
@@ -1070,7 +1071,8 @@ static bool is_volcanic_ssa_fop(const pco_instr *instr, const pco_block *block)
    if (!instr || instr->parent_block != block)
       return false;
    if (instr->op != PCO_OP_FADD && instr->op != PCO_OP_FMUL &&
-       instr->op != PCO_OP_FMAD && instr->op != PCO_OP_FFLR)
+       instr->op != PCO_OP_FMAD && instr->op != PCO_OP_FFLR &&
+       instr->op != PCO_OP_FFRC)
       return false;
    if (instr->num_dests != 1 || !pco_ref_is_ssa(instr->dest[0]) ||
        pco_ref_get_bits(instr->dest[0]) != 32 ||
@@ -1490,6 +1492,7 @@ static bool volcanic_instr_preserves_p0(const pco_instr *instr)
    case PCO_OP_FLOGCN:
    case PCO_OP_FEXP:
    case PCO_OP_FFLR:
+   case PCO_OP_FFRC:
    case PCO_OP_FCEIL:
    case PCO_OP_FDSX:
    case PCO_OP_FDSXF:

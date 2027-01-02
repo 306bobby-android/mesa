@@ -1095,6 +1095,7 @@ static bool volcanic_op_allows_direct_vreg_dest(enum pco_op op)
    case PCO_OP_FMUL:
    case PCO_OP_FMAD:
    case PCO_OP_FFLR:
+   case PCO_OP_FFRC:
    case PCO_OP_FADD_HALF:
    case PCO_OP_IADD32:
    case PCO_OP_IMUL32:

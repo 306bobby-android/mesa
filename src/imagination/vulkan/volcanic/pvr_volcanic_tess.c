@@ -795,6 +795,11 @@ pvr_tess_scalar_interval_ctx(nir_scalar s, unsigned depth,
          }
          break;
       }
+      case nir_op_ffract:
+         base.lo = 0.0;
+         base.hi = 1.0;
+         have_base = true;
+         break;
       case nir_op_fadd:
       case nir_op_fsub: {
          struct pvr_tess_interval a, b;

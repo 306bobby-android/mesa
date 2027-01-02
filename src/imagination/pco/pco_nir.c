@@ -142,6 +142,7 @@ void pco_setup_nir_options(
       out_nir_options->lower_mul_high = false;
       out_nir_options->lower_mul_high16 = true;
       out_nir_options->lower_fceil = true;
+      out_nir_options->lower_ffract = false;
       out_nir_options->lower_fminmax_signed_zero = false; /* pco_nir_lower_alu */
       out_nir_options->lower_fsqrt = false;
       out_nir_options->lower_fsign = true;
@@ -10472,6 +10473,7 @@ cs_is_gap_remat_alu(nir_op op)
 {
    switch (op) {
    case nir_op_ffloor:
+   case nir_op_ffract:
    case nir_op_fceil:
    case nir_op_ftrunc:
    case nir_op_fneg:

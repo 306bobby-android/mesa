@@ -6399,6 +6399,7 @@ static bool pvr_vs_eval_scalar(const nir_def *def,
          break;
       }
       case nir_op_ffloor:
+      case nir_op_ffract:
       case nir_op_fceil:
       case nir_op_ftrunc:
       case nir_op_fround_even: {
@@ -6407,6 +6408,7 @@ static bool pvr_vs_eval_scalar(const nir_def *def,
             return false;
          switch (alu->op) {
          case nir_op_ffloor:      out = floorf(a); break;
+         case nir_op_ffract:      out = a - floorf(a); break;
          case nir_op_fceil:       out = ceilf(a); break;
          case nir_op_ftrunc:      out = truncf(a); break;
          case nir_op_fround_even: out = rintf(a); break;

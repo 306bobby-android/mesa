@@ -1611,6 +1611,7 @@ lt_is_unary_remat_op(nir_op op)
    switch (op) {
    case nir_op_inot:
    case nir_op_ffloor:
+   case nir_op_ffract:
    case nir_op_fceil:
    case nir_op_ftrunc:
    case nir_op_fneg:
