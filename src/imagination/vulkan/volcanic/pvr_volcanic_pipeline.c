@@ -3100,9 +3100,10 @@ pvr_volcanic_binding_sh_dwords(const struct pvr_descriptor_set_layout_binding *l
 /* Descriptors of a draw go to shared registers, except those of the sets that
  * take the total above this. It leaves room for four sets of the size that a
  * dispatch puts there, with half of the registers for everything else.
- * Dynamic buffers and later UBO copies are outside this count.
+ * The first 24 dynamic buffers and later UBO copies are outside this count.
  */
 #define PVR_VOLCANIC_MAX_DESC_SHAREDS 256U
+#define PVR_VOLCANIC_UNCOUNTED_DYNAMIC_BUFFERS 24U
 /* Same idea for dispatches, with dynamic buffers and the addresses of sets in
  * memory. Push constants, spill and scratch slots, the constant pool and UBO
  * preload spans are allocated around them and stay inside the 512
@@ -3566,13 +3567,23 @@ static void pvr_volcanic_place_descriptor_sets(pco_data *data,
    pvr_volcanic_scan_desc_uses(nir, layout, mem_ctx, uses);
 
    /* The limit has room for the addresses of four sets. */
-   unsigned total = 0U, total_bindings = 0U, sets_read = 0U;
+   unsigned total = 0U, total_bindings = 0U, sets_read = 0U, dynamic = 0U;
    for (unsigned s = 0; s < layout->set_count; s++) {
-      if (layout->set_layouts[s] &&
-          pvr_volcanic_desc_set_is_read(
-             vk_to_pvr_descriptor_set_layout(layout->set_layouts[s]), uses[s]) &&
-          ++sets_read > 4U)
+      if (!layout->set_layouts[s])
+         continue;
+
+      const struct pvr_descriptor_set_layout *set_layout =
+         vk_to_pvr_descriptor_set_layout(layout->set_layouts[s]);
+      if (!pvr_volcanic_desc_set_is_read(set_layout, uses[s]))
+         continue;
+
+      if (++sets_read > 4U)
          total += PVR_VOLCANIC_DESC_SET_ADDR_SHAREDS;
+      dynamic += set_layout->dynamic_buffer_count;
+   }
+   if (dynamic > PVR_VOLCANIC_UNCOUNTED_DYNAMIC_BUFFERS) {
+      total += (dynamic - PVR_VOLCANIC_UNCOUNTED_DYNAMIC_BUFFERS) *
+               sizeof(struct pvr_buffer_descriptor) / sizeof(uint32_t);
    }
 
    for (unsigned s = 0; s < layout->set_count; s++) {

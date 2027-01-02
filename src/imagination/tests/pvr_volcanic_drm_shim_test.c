@@ -11280,8 +11280,8 @@ static int run_shim_test_cache(enum fence_mode mode,
       p_vkGetPhysicalDeviceProperties(pdev, &pd_props);
       assert(pd_props.limits.maxMemoryAllocationCount == UINT32_MAX);
       assert(pd_props.limits.maxPushConstantsSize == 256U);
-      assert(pd_props.limits.maxDescriptorSetUniformBuffersDynamic == 16U);
-      assert(pd_props.limits.maxDescriptorSetStorageBuffersDynamic == 8U);
+      assert(pd_props.limits.maxDescriptorSetUniformBuffersDynamic == 32U);
+      assert(pd_props.limits.maxDescriptorSetStorageBuffersDynamic == 16U);
 
       VkPhysicalDeviceMemoryProperties mp = { 0 };
       p_vkGetPhysicalDeviceMemoryProperties(pdev, &mp);

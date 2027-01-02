@@ -6077,7 +6077,8 @@ static VkResult pvr_volcanic_emit_compute_shared_load(
       pipeline->compute.spill_size > 0U &&
       pipeline->compute.spill_info.start + 3U <= sh_dwords;
 
-   uint32_t dyn_offsets_flat[PVR_MAX_DESCRIPTOR_SETS * PVR_MAX_DYNAMIC_BUFFERS];
+   /* The limit counts all sets of a pipeline layout. */
+   uint32_t dyn_offsets_flat[PVR_MAX_DYNAMIC_BUFFERS];
    struct pvr_volcanic_cs_sh_tmpl_key tmpl_key;
    memset(&tmpl_key, 0, offsetof(struct pvr_volcanic_cs_sh_tmpl_key, sets));
    struct pvr_volcanic_cmd_draw_caches *caches =
@@ -6151,7 +6152,7 @@ static VkResult pvr_volcanic_emit_compute_shared_load(
                }
             }
          }
-         if (need_n > PVR_MAX_DYNAMIC_BUFFERS) {
+         if (need_n > PVR_MAX_DYNAMIC_BUFFERS - dyn_count) {
             cache_key_ok = false;
             need_n = 0U;
          }
@@ -15109,7 +15110,7 @@ pvr_volcanic_build_stage_sh_pds_slow(
       sh_buf[view.start] = view_index;
    uint32_t dyn_patch_count = 0U;
    struct pvr_volcanic_dyn_sh_patch
-      dyn_patches[PVR_MAX_DESCRIPTOR_SETS * PVR_MAX_DYNAMIC_BUFFERS];
+      dyn_patches[PVR_MAX_DYNAMIC_BUFFERS];
    if (!fragment && pipe->graphics.has_xfb && cmd_buffer->xfb.active) {
       unsigned start = pipe->graphics.vs_xfb_range.start;
       assert(start + PVR_VOLCANIC_XFB_SH_COUNT <= total_sh_dw);
