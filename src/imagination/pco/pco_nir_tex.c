@@ -1081,6 +1081,104 @@ static bool lower_tex(nir_builder *b, nir_tex_instr *tex, void *cb_data)
    return true;
 }
 
+static nir_tex_instr *clone_tex(nir_builder *b, const nir_tex_instr *tex)
+{
+   nir_tex_instr *clone = nir_instr_as_tex(nir_instr_clone(b->shader, &tex->instr));
+   nir_builder_instr_insert(b, &clone->instr);
+   return clone;
+}
+
+static void drop_tex_src(nir_tex_instr *tex, nir_tex_src_type type)
+{
+   const int idx = nir_tex_instr_src_index(tex, type);
+   if (idx >= 0)
+      nir_tex_instr_remove_src(tex, idx);
+}
+
+static nir_def *tex_unclamped_lod(nir_builder *b, const nir_tex_instr *tex)
+{
+   const unsigned components = tex->coord_components - tex->is_array;
+   nir_def *coord = nir_trim_vector(b, get_src_def((nir_tex_instr *)tex, nir_tex_src_coord),
+                                    components);
+   nir_tex_instr *query = clone_tex(b, tex);
+   drop_tex_src(query, nir_tex_src_bias);
+   drop_tex_src(query, nir_tex_src_offset);
+   drop_tex_src(query, nir_tex_src_comparator);
+   nir_src_rewrite(&query->src[nir_tex_instr_src_index(query, nir_tex_src_coord)].src,
+                   coord);
+   query->op = nir_texop_lod;
+   query->coord_components = components;
+   query->is_shadow = false;
+   query->is_new_style_shadow = false;
+   query->is_sparse = false;
+   query->dest_type = nir_type_float32;
+   query->def.num_components = 2;
+   query->def.bit_size = 32;
+   return nir_channel(b, &query->def, 1);
+}
+
+/* The sampler state has to be uniform, so its own clamp can't be used. */
+static bool lower_min_lod(nir_builder *b, nir_tex_instr *tex, void *cb_data)
+{
+   b->cursor = nir_before_instr(&tex->instr);
+   nir_def *min_lod = nir_steal_tex_src(tex, nir_tex_src_min_lod);
+   if (!min_lod)
+      return false;
+
+   /* The TPU adds the sampler's bias to an explicit LOD as well. */
+   nir_def *smp_elem = get_src_def(tex, nir_tex_src_backend2);
+   unsigned desc_set, binding;
+   pco_unpack_desc(tex->sampler_index, &desc_set, &binding);
+   nir_def *state = nir_load_smp_state_pco(
+      b, ROGUE_NUM_TEXSTATE_DWORDS, smp_elem ? smp_elem : nir_imm_int(b, 0),
+      nir_imm_int(b, 0), .desc_set = desc_set, .binding = binding,
+      .flags = (tex->backend_flags & PCO_TEX_BACKEND_FLAG_BARE_SAMPLER
+                   ? PCO_SMP_STATE_FLAG_BARE_SAMPLER : 0U) |
+               (tex->backend_flags & PCO_TEX_BACKEND_FLAG_COMBINED
+                   ? PCO_SMP_STATE_FLAG_COMBINED : 0U));
+   nir_def *bias =
+      usclib_volcanic_smp_state_lod_bias(b, nir_channels(b, state, 0x3));
+   ((pco_data *)cb_data)->common.uses.usclib = true;
+   nir_def *lod = nir_fsub(b, min_lod, bias);
+
+   if (tex->op == nir_texop_txd) {
+      /* nir_lower_tex calculates the LOD and applies this clamp. */
+      nir_tex_instr_add_src(tex, nir_tex_src_min_lod, lod);
+      return true;
+   }
+
+   assert(tex->op == nir_texop_tex || tex->op == nir_texop_txb);
+   nir_def *tex_bias = get_src_def(tex, nir_tex_src_bias);
+
+   if (!nir_shader_supports_implicit_lod(b->shader)) {
+      if (tex_bias)
+         lod = nir_fmax(b, lod, tex_bias);
+      drop_tex_src(tex, nir_tex_src_bias);
+      tex->op = nir_texop_txl;
+      nir_tex_instr_add_src(tex, nir_tex_src_lod, lod);
+      return true;
+   }
+
+   nir_def *unclamped = tex_unclamped_lod(b, tex);
+   if (tex_bias)
+      unclamped = nir_fadd(b, unclamped, tex_bias);
+
+   nir_tex_instr *implicit = clone_tex(b, tex);
+   nir_push_if(b, nir_inot(b, nir_fge(b, unclamped, min_lod)));
+   nir_tex_instr *clamped = clone_tex(b, tex);
+   drop_tex_src(clamped, nir_tex_src_bias);
+   clamped->op = nir_texop_txl;
+   nir_tex_instr_add_src(clamped, nir_tex_src_lod, lod);
+   nir_pop_if(b, NULL);
+   nir_def_replace(&tex->def, nir_if_phi(b, &clamped->def, &implicit->def));
+   return true;
+}
+
+bool pco_nir_lower_min_lod(nir_shader *shader, pco_data *data)
+{
+   return nir_shader_tex_pass(shader, lower_min_lod, nir_metadata_none, data);
+}
+
 static bool is_constant_buffer_fetch(nir_instr *instr)
 {
    if (instr->type != nir_instr_type_tex)

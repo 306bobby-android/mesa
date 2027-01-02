@@ -5051,12 +5051,15 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
 
    NIR_PASS(_, nir, pco_nir_lower_images, data, ctx);
    NIR_PASS(_, nir, pco_nir_lower_atomics, data, max_instances, is_volcanic);
+   if (is_volcanic)
+      NIR_PASS(_, nir, pco_nir_lower_min_lod, data);
    NIR_PASS(_,
             nir,
             nir_lower_tex,
             &(nir_lower_tex_options){
                .lower_txd_cube_map = !is_volcanic ||
                                      (cdm_csf != 4U && cdm_csf != 5U),
+               .lower_txd_clamp = true,
                .lower_tg4_offsets = true,
             });
    if (is_volcanic && !internal)

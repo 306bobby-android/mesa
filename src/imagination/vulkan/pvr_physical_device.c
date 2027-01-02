@@ -364,7 +364,7 @@ static void pvr_physical_device_get_supported_features(
       .shaderInt64 = is_volcanic,
       .shaderInt16 = is_volcanic,
       .shaderResourceResidency = false,
-      .shaderResourceMinLod = false,
+      .shaderResourceMinLod = is_volcanic,
       .sparseBinding = false,
       .sparseResidencyBuffer = false,
       .sparseResidencyImage2D = false,

@@ -352,6 +352,18 @@ usclib_volcanic_tex_state_size(uint2 tex_word0,
    return size_comps;
 }
 
+float
+usclib_volcanic_smp_state_lod_bias(uint2 smp_word0)
+{
+   uint32_t word0[] = { smp_word0.x, smp_word0.y };
+   struct VOLCANIC_TEXSTATE_SAMPLER_WORD0 sampler_struct0;
+
+   VOLCANIC_TEXSTATE_SAMPLER_WORD0_unpack(word0, &sampler_struct0);
+
+   return (float)((int)sampler_struct0.dadjust - VOLCANIC_TEXSTATE_DADJUST_ZERO_UINT) /
+          (float)(1 << VOLCANIC_TEXSTATE_DADJUST_FRACTIONAL_BITS);
+}
+
 bool
 usclib_volcanic_smp_state_mipfilter(uint2 smp_word0)
 {

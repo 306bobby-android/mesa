@@ -1958,6 +1958,7 @@ bool pco_nir_lower_subgroups(nir_shader *shader,
                              unsigned subgroup_size,
                              unsigned hw_subgroup_size,
                              bool is_volcanic);
+bool pco_nir_lower_min_lod(nir_shader *shader, pco_data *data);
 bool pco_nir_lower_tex(nir_shader *shader, pco_data *data, pco_ctx *ctx);
 bool pco_nir_version_buffer_fetches(nir_shader *shader, const pco_data *data);
 bool pco_nir_half_samples(nir_shader *shader);
