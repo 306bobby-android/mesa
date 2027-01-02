@@ -3005,8 +3005,9 @@ err_free:
    while (i--) {
       VK_FROM_HANDLE(pvr_volcanic_cmd_buffer, cmd_buffer, pCommandBuffers[i]);
       pvr_volcanic_cmd_buffer_destroy(&cmd_buffer->vk);
-      pCommandBuffers[i] = VK_NULL_HANDLE;
    }
+   memset(pCommandBuffers, 0,
+          pAllocateInfo->commandBufferCount * sizeof(*pCommandBuffers));
 
    return result;
 }
