@@ -1366,7 +1366,7 @@ static bool pvr_physical_device_get_properties(
       .nonStrictWideLinesUseParallelogram = true,
 
       /* Vulkan 1.4 / VK_KHR_maintenance6 */
-      .blockTexelViewCompatibleMultipleLayers = false,
+      .blockTexelViewCompatibleMultipleLayers = is_volcanic,
       .maxCombinedImageSamplerDescriptorCount = 3U,
       .fragmentShadingRateClampCombinerInputs = false,
 

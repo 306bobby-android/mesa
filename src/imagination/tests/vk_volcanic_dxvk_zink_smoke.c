@@ -6687,8 +6687,8 @@ main(int argc, char **argv)
    CHECK_TRUE(props14.maxPushDescriptors == 32U, "vk14.maxPushDescriptors==32");
    CHECK_TRUE(props14.maxCombinedImageSamplerDescriptorCount == 3U,
               "maxCombinedImageSamplerDescriptorCount==3");
-   CHECK_TRUE(props14.blockTexelViewCompatibleMultipleLayers == VK_FALSE,
-              "honest blockTexelViewCompatibleMultipleLayers==false");
+   CHECK_TRUE(props14.blockTexelViewCompatibleMultipleLayers == VK_TRUE,
+              "blockTexelViewCompatibleMultipleLayers");
    CHECK_TRUE(props14.fragmentShadingRateClampCombinerInputs == VK_FALSE,
               "honest fragmentShadingRateClampCombinerInputs==false");
    CHECK_TRUE(props14.dynamicRenderingLocalReadDepthStencilAttachments == VK_TRUE,

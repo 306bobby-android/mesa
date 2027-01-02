@@ -752,7 +752,15 @@ pvr_get_image_format_properties(struct pvr_physical_device *pdevice,
       goto err_unsupported_format;
    }
 
-   if (info->flags & VK_IMAGE_CREATE_BLOCK_TEXEL_VIEW_COMPATIBLE_BIT) {
+   /* BC6H and BC7 are sampled from a decoded copy, which writes through an
+    * uncompressed view would not update. Levels of 3D images are padded to
+    * four texels, or four blocks in an uncompressed view.
+    */
+   if ((info->flags & VK_IMAGE_CREATE_BLOCK_TEXEL_VIEW_COMPATIBLE_BIT) &&
+       (pdevice->dev_info.ident.arch != PVR_DEVICE_ARCH_VOLCANIC ||
+        pvr_vk_format_is_bptc(info->format) ||
+        info->type == VK_IMAGE_TYPE_3D ||
+        info->tiling != VK_IMAGE_TILING_OPTIMAL)) {
       result = vk_error(pdevice, VK_ERROR_FORMAT_NOT_SUPPORTED);
       goto err_unsupported_format;
    }

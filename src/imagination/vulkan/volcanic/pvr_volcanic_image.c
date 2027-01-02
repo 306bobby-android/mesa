@@ -222,6 +222,21 @@ static void pvr_volcanic_pack_tex_words(
       pvr_volcanic_pack_tex_image_words(info, words);
 }
 
+/* Base size in blocks for an uncompressed view of a compressed image. The
+ * hardware pads each level of both chains to the same power of two, but it
+ * rounds their logical sizes differently. Pick the size which is right for
+ * the one level that such a view has.
+ */
+static uint32_t
+block_view_base_size(uint32_t texels, uint32_t block, uint32_t level)
+{
+   const uint32_t base = DIV_ROUND_UP(MAX2(texels, 1U), block);
+   const uint32_t blocks = DIV_ROUND_UP(u_minify(texels, level), block);
+
+   return CLAMP(base, blocks > 1U ? blocks << level : 1U,
+                (blocks << level) + (1U << level) - 1U);
+}
+
 VkResult PVR_PER_ARCH(CreateImageView)(VkDevice _device,
                                        const VkImageViewCreateInfo *pCreateInfo,
                                        const VkAllocationCallbacks *pAllocator,
@@ -329,6 +344,17 @@ VkResult PVR_PER_ARCH(CreateImageView)(VkDevice _device,
       .has_swizzle = true,
       .texaddr = PVR_DEV_ADDR_OFFSET(base_addr, layer * plane->layer_size),
    };
+   if (vk_format_is_compressed(image->vk.format) &&
+       !vk_format_is_compressed(iview->vk.format)) {
+      tex_info.width =
+         block_view_base_size(image->vk.extent.width,
+                              vk_format_get_blockwidth(image->vk.format),
+                              iview->vk.base_mip_level);
+      tex_info.height =
+         block_view_base_size(image->vk.extent.height,
+                              vk_format_get_blockheight(image->vk.format),
+                              iview->vk.base_mip_level);
+   }
    const VkComponentMapping *swizzle_mapping = &iview->vk.swizzle;
    VkComponentMapping ycbcr_mapping;
    if (ycbcr_iview) {
