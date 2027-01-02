@@ -998,7 +998,7 @@ void pvr_GetDescriptorSetLayoutSupport(
                              : PVR_MAX_DESCRIPTORS_PER_SET);
 
    if (descriptor_count > max_descriptors ||
-       ((!is_volcanic || is_push) && (inline_ub_count > 4U || inline_ub_bytes > 4U * 256U)))
+       ((!is_volcanic || is_push) && (inline_ub_count > (is_volcanic ? 256U : 4U) || inline_ub_bytes > 4U * 256U)))
       supported = false;
 
    /* The other bindings take their share of the limit. */

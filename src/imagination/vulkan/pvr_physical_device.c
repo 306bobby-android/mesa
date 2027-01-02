@@ -930,7 +930,7 @@ static bool pvr_physical_device_get_properties(
       .maxImageArrayLayers = rogue_get_render_size_max_z(dev_info),
       .maxTexelBufferElements =
          is_volcanic ? (128U * 1024U * 1024U) : (64U * 1024U),
-      .maxUniformBufferRange = is_volcanic ? (64U * 1024U) : (16U * 1024U),
+      .maxUniformBufferRange = is_volcanic ? (128U * 1024U * 1024U) : (16U * 1024U),
       .maxStorageBufferRange =
          dev_info->ident.arch == PVR_DEVICE_ARCH_VOLCANIC
             ? (uint32_t)MIN2(max_memory_alloc_size, 0x80000000ULL)
@@ -1006,9 +1006,9 @@ static bool pvr_physical_device_get_properties(
          dev_info->ident.arch == PVR_DEVICE_ARCH_VOLCANIC ? (32U * 1024U)
                                                           : (16U * 1024U),
       .maxComputeWorkGroupCount = {
-         [0] = (64U * 1024U) - 1,
-         [1] = (64U * 1024U) - 1,
-         [2] = (64U * 1024U) - 1,
+         [0] = is_volcanic ? 64U * 1024U : (64U * 1024U) - 1,
+         [1] = is_volcanic ? 64U * 1024U : (64U * 1024U) - 1,
+         [2] = is_volcanic ? 64U * 1024U : (64U * 1024U) - 1,
       },
       .maxComputeWorkGroupInvocations = max_compute_wg_invocations,
       .maxComputeWorkGroupSize = {
@@ -1212,10 +1212,10 @@ static bool pvr_physical_device_get_properties(
 
       /* Vulkan 1.3 / VK_EXT_inline_uniform_block */
       .maxInlineUniformBlockSize = PVR_MAX_INLINE_UNIFORM_BLOCK_SIZE,
-      .maxPerStageDescriptorInlineUniformBlocks = 4U,
-      .maxPerStageDescriptorUpdateAfterBindInlineUniformBlocks = 4U,
-      .maxDescriptorSetInlineUniformBlocks = 4U,
-      .maxDescriptorSetUpdateAfterBindInlineUniformBlocks = 4U,
+      .maxPerStageDescriptorInlineUniformBlocks = is_volcanic ? 128U : 4U,
+      .maxPerStageDescriptorUpdateAfterBindInlineUniformBlocks = is_volcanic ? 128U : 4U,
+      .maxDescriptorSetInlineUniformBlocks = is_volcanic ? 256U : 4U,
+      .maxDescriptorSetUpdateAfterBindInlineUniformBlocks = is_volcanic ? 256U : 4U,
       .maxInlineUniformTotalSize = 4U * 256U,
 
       /* VK_EXT_blend_operation_advanced */
