@@ -35,17 +35,13 @@
  * when all is said and done.
  */
 
-/* FRAG_RESULT_MAX+1 instead of just FRAG_RESULT_MAX because of how this pass
- * handles dual source blending */
-#define MAX_SLOTS MAX2(VARYING_SLOT_TESS_MAX, FRAG_RESULT_MAX + 1)
+/* The second sources for blending come after all other fragment outputs. */
+#define MAX_SLOTS MAX2(VARYING_SLOT_TESS_MAX, 2 * FRAG_RESULT_MAX)
 
 static unsigned
 get_slot(const nir_variable *var)
 {
-   /* This handling of dual-source blending might not be correct when more than
-    * one render target is supported, but it seems no driver supports more than
-    * one. */
-   return var->data.location + var->data.index;
+   return var->data.location + var->data.index * FRAG_RESULT_MAX;
 }
 
 static const struct glsl_type *
