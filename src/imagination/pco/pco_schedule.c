@@ -3027,6 +3027,91 @@ static bool fold_volcanic_vreg_acc_wrappers(pco_shader *shader)
    return progress;
 }
 
+static bool is_pixout(pco_ref ref)
+{
+   return pco_ref_is_reg(ref) && pco_ref_get_reg_class(ref) == PCO_REG_CLASS_PIXOUT;
+}
+
+static bool is_pixout_write(const pco_instr *instr)
+{
+   return (instr->op == PCO_OP_MOV || instr->op == PCO_OP_PIXOUT_BLEND) &&
+          is_pixout(instr->dest[0]) && !pco_ref_is_idx_reg(instr->dest[0]) &&
+          pco_instr_has_default_exec(instr);
+}
+
+static bool refs_overlap(pco_ref a, pco_ref b)
+{
+   if (pco_ref_is_vreg(a) && pco_ref_is_vreg(b))
+      return vregs_overlap(a, b);
+   if (pco_ref_is_idx_reg(a) || pco_ref_is_idx_reg(b))
+      return true;
+   return pco_ref_is_reg(a) && pco_ref_is_reg(b) &&
+          pco_ref_get_reg_class(a) == pco_ref_get_reg_class(b) &&
+          a.val < b.val + pco_ref_get_chans(b) && b.val < a.val + pco_ref_get_chans(a);
+}
+
+/* Put the output writes of a block in a row. With pixel merging, a wait in
+ * between lets a task for the same 2x2 block in, and pixels lose their output.
+ */
+static bool schedule_volcanic_pixout_writes(pco_func *func)
+{
+   bool progress = false;
+
+   pco_foreach_block_in_func (block, func) {
+      unsigned count = 0;
+      pco_foreach_instr_in_block (instr, block)
+         count += is_pixout_write(instr);
+      if (count < 2)
+         continue;
+
+      pco_instr *first = NULL;
+      pco_foreach_instr_in_block_safe_rev (instr, block) {
+         if (instr->op == PCO_OP_ALPHAF || instr->op == PCO_OP_DEPTHF ||
+             instr->op == PCO_OP_MSKF)
+            break;
+         if (!is_pixout_write(instr))
+            continue;
+
+         bool can_move = true;
+         if (first) {
+            for (pco_instr *cur = pco_next_instr(instr); cur != first && can_move;
+                 cur = pco_next_instr(cur)) {
+               pco_foreach_instr_dest (pdest, cur) {
+                  pco_foreach_instr_src (psrc, instr)
+                     can_move &= is_pixout(*psrc) || !refs_overlap(*pdest, *psrc);
+                  can_move &= !refs_overlap(*pdest, instr->dest[0]);
+               }
+               pco_foreach_instr_src (psrc, cur)
+                  can_move &= !refs_overlap(*psrc, instr->dest[0]);
+            }
+         }
+         if (!can_move)
+            continue;
+
+         /* Only temps can be written without waiting for a copy first. */
+         if (instr->op == PCO_OP_MOV && !pco_ref_is_ssa(instr->src[0]) &&
+             !pco_ref_is_vreg(instr->src[0])) {
+            pco_builder b = pco_builder_create(func, pco_cursor_before_instr(instr));
+            pco_ref value = pco_ref_new_ssa_clone(func, instr->src[0]);
+            pco_mov(&b, value, instr->src[0],
+                    .olchk = pco_instr_get_olchk(instr),
+                    .rpt = pco_instr_get_rpt(instr));
+            instr->src[0] = value;
+            progress = true;
+         }
+
+         if (first && pco_next_instr(instr) != first) {
+            list_del(&instr->link);
+            list_addtail(&instr->link, &first->link);
+            progress = true;
+         }
+         first = instr;
+      }
+   }
+
+   return progress;
+}
+
 bool pco_schedule(pco_shader *shader)
 {
    bool progress = false;
@@ -3089,6 +3174,11 @@ bool pco_schedule(pco_shader *shader)
          progress |= schedule_volcanic_packed_products(shader);
       if (!shader->data.volcanic.compact_packed_mma)
          progress |= schedule_volcanic_packed_folds(shader);
+   }
+   if (shader->stage == MESA_SHADER_FRAGMENT &&
+       shader->ctx->dev_info->ident.arch == PVR_DEVICE_ARCH_VOLCANIC) {
+      pco_foreach_func_in_shader (func, shader)
+         progress |= schedule_volcanic_pixout_writes(func);
    }
    pco_builder b;
    unsigned width = shader->data.volcanic.dma_batch_width ?: 5;

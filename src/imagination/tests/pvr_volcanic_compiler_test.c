@@ -10425,6 +10425,63 @@ static void test_volcanic_fragment_global_writes(pco_ctx *ctx)
    ralloc_free(b.shader);
 }
 
+/* With pixel merging, a wait between output writes loses other pixels' output. */
+static void test_volcanic_output_writes_in_a_row(pco_ctx *ctx)
+{
+   for (unsigned computed = 0; computed < 2; computed++) {
+      void *mem_ctx = ralloc_context(NULL);
+      nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_FRAGMENT,
+                                                     pco_ctx_nir_options(ctx),
+                                                     "output_writes_in_a_row");
+      b.shader->info.internal = false;
+      nir_variable *in = nir_variable_create(b.shader, nir_var_shader_in,
+                                             glsl_uvec4_type(), "in");
+      in->data.location = VARYING_SLOT_VAR0;
+      in->data.interpolation = INTERP_MODE_FLAT;
+      nir_variable *out = nir_variable_create(b.shader, nir_var_shader_out,
+                                              glsl_uvec4_type(), "out");
+      out->data.location = FRAG_RESULT_DATA0;
+
+      nir_def *value = nir_load_var(&b, in);
+      if (computed)
+         value = nir_b2i32(&b, nir_feq_imm(&b, nir_u2f32(&b, value), 3.0f));
+      nir_store_var(&b, out, value, 0xf);
+
+      pco_data data = { 0 };
+      data.fs.z_replicate = ~0u;
+      data.fs.rasterization_samples = 1;
+      data.fs.output_formats[FRAG_RESULT_DATA0] = PIPE_FORMAT_R32G32B32A32_UINT;
+      pco_preprocess_nir(ctx, b.shader, &data);
+      pco_lower_nir(ctx, b.shader, &data);
+      pco_postprocess_nir(ctx, b.shader, &data);
+      data.fs.outputs[FRAG_RESULT_DATA0] = (pco_range){ .start = 0, .count = 4 };
+      data.fs.varyings[VARYING_SLOT_VAR0] = (pco_range){ .start = 0, .count = 12 };
+      data.common.coeffs = 12;
+
+      pco_shader *shader = pco_trans_nir(ctx, b.shader, &data, mem_ctx);
+      assert(shader);
+      pco_process_ir(ctx, shader);
+      pco_encode_ir(ctx, shader);
+      assert(pco_shader_encode_status(shader) == PCO_ENCODE_STATUS_OK);
+
+      const uint32_t *words = pco_shader_binary_data(shader);
+      const unsigned dw = pco_shader_binary_size(shader) / 4;
+      unsigned writes = 0;
+      for (unsigned pos = 0, len; pos < dw; pos += len) {
+         len = pco_volcanic_packet_len(words + pos, dw - pos);
+         assert(len);
+         if (pco_volcanic_classify_w0(words[pos]) == PCO_VOLCANIC_FAM_PSB_WR)
+            writes++;
+         else
+            test_check(writes == 0 || writes == 4, "output writes are in a row");
+      }
+      test_check(writes == 4, "all four words written");
+
+      ralloc_free(b.shader);
+      ralloc_free(mem_ctx);
+   }
+}
+
 static void test_volcanic_color_only_discard(pco_ctx *volcanic_ctx)
 {
    void *mem_ctx = ralloc_context(NULL);
@@ -22776,6 +22833,7 @@ int main(void)
    test_volcanic_sample_positions(volcanic_ctx);
    test_volcanic_msaa_no_isp_feedback(volcanic_ctx);
    test_volcanic_fragment_global_writes(volcanic_ctx);
+   test_volcanic_output_writes_in_a_row(volcanic_ctx);
    test_volcanic_color_only_discard(volcanic_ctx);
    test_volcanic_gpl_alpha(volcanic_ctx);
    test_volcanic_int_minmax_and_tiled_bounds(volcanic_ctx);
