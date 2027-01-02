@@ -166,6 +166,11 @@ lower_insert_extract = [
 
 lower_algebraic_late.extend(lower_insert_extract)
 
+lower_algebraic_late.extend([
+   (('bcsel@32', ('ult', ('iadd', a, b), a), -1, ('iadd', a, b)), ('uadd_sat', a, b)),
+   (('bcsel@32', ('uge', ('iadd', a, b), a), ('iadd', a, b), -1), ('uadd_sat', a, b)),
+])
+
 # Recombine a block-relative index with its lane offset after imad formation.
 # Integer arithmetic wraps at 32 bits, including when the subtraction borrows.
 lower_algebraic_late.append((

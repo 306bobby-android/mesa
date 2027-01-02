@@ -14838,27 +14838,24 @@ static bool vemit_pco_instr(struct vemit_ctx *vc, pco_instr *instr)
             return false;
          break;
       }
+      if (!instr->src[0].neg) {
+         if (!vemit_int_add_mod(vc, cc, PCO_VOLCANIC_INT_FMT_U32, d0,
+                                s0, false, false, s1, false, false, true))
+            return false;
+         break;
+      }
       struct pco_volcanic_reg t[8];
       if (!vemit_get_mul64_temps(vc, t) ||
           !vemit_copy_u32_to_temp(vc, cc, t[0], s0, false, false) ||
           !vemit_copy_u32_to_temp(vc, cc, t[1], s1, false, false) ||
           !vemit_copy_u32_to_temp(vc, cc, t[3], s2, false, false))
          return false;
-      if (instr->src[0].neg) {
-         if (!vemit_int_add(vc, cc, PCO_VOLCANIC_INT_FMT_S32, t[2],
-                            t[1], false, false, t[0], true, false) ||
-             !vemit_compare_to_p0(vc, cc, PCO_TST_TYPE_MAIN_U32,
-                                  PCO_TST_OP_MAIN_LESS, t[1], false, false,
-                                  t[0], false, false))
-            return false;
-      } else {
-         if (!vemit_int_add(vc, cc, PCO_VOLCANIC_INT_FMT_U32, t[2],
-                            t[0], false, false, t[1], false, false) ||
-             !vemit_compare_to_p0(vc, cc, PCO_TST_TYPE_MAIN_U32,
-                                  PCO_TST_OP_MAIN_LESS, t[2], false, false,
-                                  t[0], false, false))
-            return false;
-      }
+      if (!vemit_int_add(vc, cc, PCO_VOLCANIC_INT_FMT_S32, t[2],
+                         t[1], false, false, t[0], true, false) ||
+          !vemit_compare_to_p0(vc, cc, PCO_TST_TYPE_MAIN_U32,
+                               PCO_TST_OP_MAIN_LESS, t[1], false, false,
+                               t[0], false, false))
+         return false;
       if (!vemit_cps(vc, cc, d0, t[3], t[2]))
          return false;
       break;
