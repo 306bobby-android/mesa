@@ -246,6 +246,7 @@ static void pvr_physical_device_get_supported_extensions(
       .EXT_device_address_binding_report = is_volcanic,
       .EXT_device_memory_report = true,
       .EXT_display_control = PVR_USE_WSI_PLATFORM_DISPLAY,
+      .EXT_dynamic_rendering_unused_attachments = is_volcanic,
       .EXT_extended_dynamic_state = true,
       .EXT_extended_dynamic_state2 = true,
       .EXT_extended_dynamic_state3 = true,
@@ -454,6 +455,9 @@ static void pvr_physical_device_get_supported_features(
 
       /* VK_EXT_depth_clamp_zero_one */
       .depthClampZeroOne = true,
+
+      /* VK_EXT_dynamic_rendering_unused_attachments */
+      .dynamicRenderingUnusedAttachments = is_volcanic,
 
       /* VK_KHR_index_type_uint8 */
       .indexTypeUint8 = true,

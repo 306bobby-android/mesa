@@ -352,6 +352,8 @@ struct pvr_volcanic_pipeline {
          bool fs_needs_samples; /* Compiled for one sample, but depends on the count. */
          bool fs_tile_image; /* Has to know the attachments it reads. */
          uint8_t depth_bits; /* Of a UNORM format, zero otherwise. */
+         /* Aspects without a format, the draws must leave them alone. */
+         VkImageAspectFlags unused_ds_aspects;
          VkPrimitiveTopology topology;
          bool provoking_last;
          VkPolygonMode polygon_mode;
@@ -667,15 +669,17 @@ struct pvr_volcanic_pipeline {
          size_t lto_fs_nir_size;
          bool lto_fs_robust;
 
-         /* Lazy clamped-FS variant for dynamic DEPTH_CLAMP_ENABLE pipelines. */
-         struct pvr_volcanic_clamp_state *clamp_state;
+         /* Made on demand for depth clamping and unused attachments. */
+         struct pvr_volcanic_fs_variants *fs_variants;
       } graphics;
    };
 };
 
-struct pvr_volcanic_pipeline *
-pvr_volcanic_get_clamp_pipeline(struct pvr_device *device,
-                                const struct pvr_volcanic_pipeline *pipe);
+const struct pvr_volcanic_pipeline *
+pvr_volcanic_get_fs_variant(struct pvr_device *device,
+                            const struct pvr_volcanic_pipeline *pipe,
+                            bool depth_clamp,
+                            const VkFormat *formats);
 
 /* The first four viewport words reconstruct FragCoord.xy. Clamped shaders
  * also consume the ordered depth bounds.

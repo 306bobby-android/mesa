@@ -16361,15 +16361,18 @@ static void pvr_volcanic_emit_dce_draw_common(
    const bool depth_clip_enable =
       depth_clip_mode == VK_MESA_DEPTH_CLIP_ENABLE_TRUE ||
       (depth_clip_mode == VK_MESA_DEPTH_CLIP_ENABLE_NOT_CLAMP && !depth_clamp_enable);
-   const bool enable_depth = has_depth && !rasterizer_discard;
-   const bool enable_stencil = has_stencil && !rasterizer_discard;
+   const VkImageAspectFlags unused_ds =
+      pipe && device->vk.enabled_features.dynamicRenderingUnusedAttachments
+         ? pipe->graphics.unused_ds_aspects : 0U;
+   const bool enable_depth = has_depth && !rasterizer_discard &&
+                             !(unused_ds & VK_IMAGE_ASPECT_DEPTH_BIT);
+   const bool enable_stencil = has_stencil && !rasterizer_discard &&
+                               !(unused_ds & VK_IMAGE_ASPECT_STENCIL_BIT);
 
-   if (depth_clamp_enable && !depth_clip_enable && enable_depth &&
-       pipe && pipe->graphics.clamp_state) {
-      struct pvr_volcanic_pipeline *clamp_pipe =
-         pvr_volcanic_get_clamp_pipeline(device, pipe);
-      if (clamp_pipe)
-         pipe = clamp_pipe;
+   if (pipe) {
+      pipe = pvr_volcanic_get_fs_variant(
+         device, pipe, depth_clamp_enable && !depth_clip_enable && enable_depth,
+         sub_cmd->color_formats);
    }
 
    /* 1. Upload 16-byte indirect Pixel Shader Descriptor Table entry into

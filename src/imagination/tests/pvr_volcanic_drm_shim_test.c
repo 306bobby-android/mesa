@@ -50457,9 +50457,9 @@ run_dyn_depth_clamp_hsr_child(void)
    struct pvr_volcanic_pipeline *ddc = pvr_volcanic_pipeline_from_handle(dc_pipe);
    assert(!dop->graphics.fs_uses_depth_feedback && !dop->graphics.fs_uses_discard);
    assert(dop->graphics.fs_fragcoord_vp_count == 0U);
-   assert(dop->graphics.clamp_state != NULL);
+   assert(dop->graphics.fs_variants != NULL);
    assert(ddc->graphics.fs_uses_discard && !ddc->graphics.fs_uses_depth_feedback);
-   assert(ddc->graphics.clamp_state != NULL);
+   assert(ddc->graphics.fs_variants != NULL);
 
    VkCommandPool pool = VK_NULL_HANDLE;
    assert(p_vkCreateCommandPool(device, &(VkCommandPoolCreateInfo){
