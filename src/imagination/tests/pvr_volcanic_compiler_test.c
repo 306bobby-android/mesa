@@ -18754,13 +18754,6 @@ static void test_volcanic_psb_wr_validator(pco_ctx *ctx)
                     wr.end_flag == (i + 1U == wc),
                     "bgnd_clear_usc wr_mode=1 reads distinct temp reg");
          pos += len;
-         if (i + 1U < wc) {
-            test_check(pos + 2U <= ndw &&
-                       usc[pos] == 0x0000029cU &&
-                       usc[pos + 1U] == 0x80040000U,
-                       "bgnd_clear_usc drains D0 before next PSB_WR");
-            pos += 2U;
-         }
       }
 
       struct pco_volcanic_ctrl end = { 0 };
@@ -23683,8 +23676,8 @@ int main(void)
       }
       test_check(wr_idx == ARRAY_SIZE(exp_pout), "bgnd_clear_mrt_usc write count");
 
-      /* Duplicate zero words reuse r0 (only 1 W0-wait on emit 0) and drain D0
-       * between consecutive PSB_WR instructions.
+      /* Duplicate zero words reuse r0 (only 1 W0-wait on emit 0), and nothing
+       * waits between consecutive PSB_WR instructions.
        */
       const struct pco_volcanic_bgnd_clear_rt z_rts[4] = {
          { .pout_offset = 0U, .word_count = 1U, .packed_words = { 0U } },
@@ -23717,8 +23710,8 @@ int main(void)
             psb_cnt++;
          }
       }
-      test_check(psb_cnt == 5U && nop_cnt == 4U,
-                 "bgnd_clear_mrt_usc drains D0 between consecutive PSB_WRs");
+      test_check(psb_cnt == 5U && nop_cnt == 0U,
+                 "bgnd_clear_mrt_usc writes without waits in between");
    }
 
    /* Verify Volcanic txs lowers against tex_meta (IMAGE_WORD2) and encodes cleanly. */

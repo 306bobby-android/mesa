@@ -576,12 +576,12 @@ static void test_reg_62_fbcdc_and_bgnd_clear_usc(void)
          struct pco_volcanic_psb_wr wr = { 0 };
          test_check(pco_volcanic_decode_psb_wr(usc + pos, len, &wr, NULL), "decode psb_wr");
          test_check(wr.fence_wait == (psb_cnt == 0U ? 1U : 0U),
-                    "first PSB_WR waits W0, subsequent rely on D0 drain");
+                    "only the first PSB_WR waits W0");
          psb_cnt++;
       }
    }
    test_check(limm_cnt == 2U, "duplicate non-zero clear words deduplicated to 2 LIMMs");
-   test_check(psb_cnt == 9U && nop_cnt == 8U, "9 PSB_WRs separated by 8 D0 drains");
+   test_check(psb_cnt == 9U && nop_cnt == 0U, "9 PSB_WRs without waits in between");
 }
 
 static void test_reg_63_transitive_slot_ctrl_fence(pco_ctx *ctx)

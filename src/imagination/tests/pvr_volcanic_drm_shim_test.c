@@ -2497,13 +2497,6 @@ static void check_load_jobs(PFN_vkGetDeviceProcAddr p_vkGetDeviceProcAddr, VkDev
          assert(wr.wr_mode == 1 && wr.pout == o && wr.src0.bank == PCO_VOLCANIC_BANK_TEMP &&
                 wr.src0.index == o && wr.end_flag == (o + 1 == outputs));
          pos += len;
-         if (o + 1 < outputs) {
-            /* Drain Desched-Fence D0 (CTRL.NOP) between consecutive PSB.WRs. */
-            assert(pos + 2 <= job->bgnd_usc_dwords);
-            assert(job->bgnd_usc_words[pos] == 0x0000029cU &&
-                   job->bgnd_usc_words[pos + 1] == 0x80040000U);
-            pos += 2;
-         }
       }
       assert(pos + 1 == job->bgnd_usc_dwords);
       p_vkCmdEndRenderPass(cmd);

@@ -2528,7 +2528,8 @@ uint32_t pco_volcanic_build_bgnd_clear_mrt_usc(
          const bool is_last = (emitted + 1U == total_words);
          /* INT.ADD writes r_reg under Wait-Fence W0 (sf=0); wait for W0 on the
           * first PSB.WR so r0..r(U-1) are ready even for 1-word FS clears.
-          * Remaining POUTWRITEs share the already-drained regs without stalling.
+          * Don't wait between the writes: with pixel merging, a task for the
+          * same 2x2 block gets in and pixels lose their output.
           */
          len = pco_volcanic_encode_psb_wr(&(struct pco_volcanic_psb_wr){
             .cc = PCO_VOLCANIC_CC_ALWAYS,
@@ -2548,14 +2549,6 @@ uint32_t pco_volcanic_build_bgnd_clear_mrt_usc(
             return 0U;
          memcpy(&out[n], w, len * sizeof(uint32_t));
          n += len;
-
-         if (!is_last) {
-            /* Drain Desched-Fence D0 before the next PSB.WR sets D0 again. */
-            if (2U > out_cap - n)
-               return 0U;
-            out[n++] = 0x0000029cU;
-            out[n++] = 0x80040000U;
-         }
          emitted++;
       }
    }
