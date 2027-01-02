@@ -1109,6 +1109,64 @@ glsl_texture_type(enum glsl_sampler_dim dim, bool array, enum glsl_base_type typ
          return &glsl_type_builtin_error;
       }
       break;
+   case GLSL_TYPE_INT64:
+      switch (dim) {
+      case GLSL_SAMPLER_DIM_1D:
+         return (array ? &glsl_type_builtin_i64texture1DArray : &glsl_type_builtin_i64texture1D);
+      case GLSL_SAMPLER_DIM_2D:
+         return (array ? &glsl_type_builtin_i64texture2DArray : &glsl_type_builtin_i64texture2D);
+      case GLSL_SAMPLER_DIM_3D:
+         if (array)
+            return &glsl_type_builtin_error;
+         return &glsl_type_builtin_i64texture3D;
+      case GLSL_SAMPLER_DIM_CUBE:
+         return (array ? &glsl_type_builtin_i64textureCubeArray : &glsl_type_builtin_i64textureCube);
+      case GLSL_SAMPLER_DIM_RECT:
+         if (array)
+            return &glsl_type_builtin_error;
+         return &glsl_type_builtin_i64texture2DRect;
+      case GLSL_SAMPLER_DIM_BUF:
+         if (array)
+            return &glsl_type_builtin_error;
+         return &glsl_type_builtin_i64textureBuffer;
+      case GLSL_SAMPLER_DIM_MS:
+         return (array ? &glsl_type_builtin_i64texture2DMSArray : &glsl_type_builtin_i64texture2DMS);
+      case GLSL_SAMPLER_DIM_SUBPASS:
+      case GLSL_SAMPLER_DIM_SUBPASS_MS:
+      case GLSL_SAMPLER_DIM_EXTERNAL:
+      case GLSL_SAMPLER_DIM_EXTERNAL_2D_Y2Y:
+         return &glsl_type_builtin_error;
+      }
+      break;
+   case GLSL_TYPE_UINT64:
+      switch (dim) {
+      case GLSL_SAMPLER_DIM_1D:
+         return (array ? &glsl_type_builtin_u64texture1DArray : &glsl_type_builtin_u64texture1D);
+      case GLSL_SAMPLER_DIM_2D:
+         return (array ? &glsl_type_builtin_u64texture2DArray : &glsl_type_builtin_u64texture2D);
+      case GLSL_SAMPLER_DIM_3D:
+         if (array)
+            return &glsl_type_builtin_error;
+         return &glsl_type_builtin_u64texture3D;
+      case GLSL_SAMPLER_DIM_CUBE:
+         return (array ? &glsl_type_builtin_u64textureCubeArray : &glsl_type_builtin_u64textureCube);
+      case GLSL_SAMPLER_DIM_RECT:
+         if (array)
+            return &glsl_type_builtin_error;
+         return &glsl_type_builtin_u64texture2DRect;
+      case GLSL_SAMPLER_DIM_BUF:
+         if (array)
+            return &glsl_type_builtin_error;
+         return &glsl_type_builtin_u64textureBuffer;
+      case GLSL_SAMPLER_DIM_MS:
+         return (array ? &glsl_type_builtin_u64texture2DMSArray : &glsl_type_builtin_u64texture2DMS);
+      case GLSL_SAMPLER_DIM_SUBPASS:
+      case GLSL_SAMPLER_DIM_SUBPASS_MS:
+      case GLSL_SAMPLER_DIM_EXTERNAL:
+      case GLSL_SAMPLER_DIM_EXTERNAL_2D_Y2Y:
+         return &glsl_type_builtin_error;
+      }
+      break;
    case GLSL_TYPE_VOID:
       switch (dim) {
       case GLSL_SAMPLER_DIM_1D:

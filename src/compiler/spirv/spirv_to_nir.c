@@ -3586,14 +3586,14 @@ vtn_handle_texture(struct vtn_builder *b, SpvOp opcode,
     * support 16b dest should be using nir_opt_16bit_tex_image to fold the
     * conversion back into the tex instruction.
     */
-   if (dest_bitsize != 32) {
+   if (dest_bitsize < 32) {
       instr->dest_type = nir_alu_type_get_base_type(dest_type) | 32;
    } else {
       instr->dest_type = dest_type;
    }
 
    nir_def_init(&instr->instr, &instr->def,
-                nir_tex_instr_dest_size(instr), 32);
+                nir_tex_instr_dest_size(instr), MAX2(dest_bitsize, 32));
 
    vtn_assert(glsl_get_vector_elements(ret_type->type) ==
               nir_tex_instr_result_size(instr));
@@ -3631,17 +3631,21 @@ vtn_handle_texture(struct vtn_builder *b, SpvOp opcode,
    nir_builder_instr_insert(&b->nb, &instr->instr);
 
    nir_def *def = &instr->def;
-   if (dest_bitsize != 32) {
+   nir_def *residency = NULL;
+   if (is_sparse) {
+      unsigned result_size = glsl_get_vector_elements(ret_type->type);
+      residency = nir_u2uN(&b->nb, nir_channel(&b->nb, def, result_size), 32);
+      def = nir_trim_vector(&b->nb, def, result_size);
+   }
+   if (dest_bitsize < 32) {
       def = nir_type_convert(&b->nb, def, instr->dest_type, dest_type,
                              nir_rounding_mode_undef);
    }
 
    if (is_sparse) {
       struct vtn_ssa_value *dest = vtn_create_ssa_value(b, struct_type->type);
-      unsigned result_size = glsl_get_vector_elements(ret_type->type);
-      dest->elems[0]->def = nir_channel(&b->nb, def, result_size);
-      dest->elems[1]->def = nir_trim_vector(&b->nb, def,
-                                              result_size);
+      dest->elems[0]->def = residency;
+      dest->elems[1]->def = def;
       vtn_push_ssa_value(b, w[2], dest);
    } else {
       vtn_push_nir_ssa(b, w[2], def);
