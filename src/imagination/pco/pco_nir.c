@@ -5162,6 +5162,9 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
          NIR_PASS(_, nir, nir_opt_dce);
       }
       NIR_PASS(_, nir, nir_lower_is_helper_invocation);
+      if (!internal && nir->info.fs.early_fragment_tests &&
+          data->fs.depth_clamp.count)
+         NIR_PASS(_, nir, pco_nir_early_depth_clamp, &data->fs);
       NIR_PASS(_, nir, pco_nir_lower_fs_intrinsics,
                use_input_coverage || data->fs.uses.sample_mask_feedback);
    } else if (nir->info.stage == MESA_SHADER_VERTEX) {

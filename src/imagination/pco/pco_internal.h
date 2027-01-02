@@ -1966,6 +1966,7 @@ bool pco_nir_lower_vk(nir_shader *shader, pco_data *data);
 bool pco_nir_lower_variable_pointers(nir_shader *shader);
 bool pco_nir_opt_preamble(nir_shader *shader, pco_data *data);
 bool pco_nir_pfo(nir_shader *shader, pco_fs_data *fs);
+bool pco_nir_early_depth_clamp(nir_shader *shader, pco_fs_data *fs);
 bool pco_nir_point_size(nir_shader *shader);
 bool pco_nir_point_size_xfb(nir_shader *shader);
 bool pco_nir_prop_access(nir_shader *shader);

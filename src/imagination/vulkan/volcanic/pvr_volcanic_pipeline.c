@@ -836,7 +836,6 @@ pvr_volcanic_can_lazy_depth_clamp(const struct pvr_volcanic_pipeline *pipeline,
    if (!fs ||
        !BITSET_TEST(pipeline->graphics.dynamic_states,
                     MESA_VK_DYNAMIC_RS_DEPTH_CLAMP_ENABLE) ||
-       fs->info.fs.early_fragment_tests ||
        (vs && (vs->info.outputs_written & VARYING_BIT_VIEWPORT)))
       return false;
 
@@ -4470,11 +4469,10 @@ static void lower_fragment_ex(struct pvr_volcanic_pipeline *pipeline,
 {
    /* With Z clipping off, the ISP interpolates clamped vertex depths.
     * Use unclamped Z and depth feedback instead. Share the viewport upload
-    * with FragCoord.xy. Leave early tests and shader-selected viewports
-    * to the clipper: they can't use a single late depth range.
+    * with FragCoord.xy. Leave shader-selected viewports to the clipper:
+    * they can't use a single depth range.
     */
    if ((force_depth_clamp || pvr_volcanic_needs_depth_clamp(pipeline)) &&
-       !fs->info.fs.early_fragment_tests &&
        !(vs && (vs->info.outputs_written & VARYING_BIT_VIEWPORT))) {
       const unsigned start = MAX2(data->common.preamble.count, data->common.shareds);
       const unsigned count = PVR_VOLCANIC_FS_VIEWPORT_XYZ_DWORDS;

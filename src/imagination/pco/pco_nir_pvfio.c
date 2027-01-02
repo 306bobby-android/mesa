@@ -621,32 +621,60 @@ static bool shader_can_discard(const nir_shader *shader)
    return false;
 }
 
+static nir_def *load_frag_z(nir_builder *b)
+{
+   nir_variable *var_pos = nir_get_variable_with_location(b->shader,
+                                                          nir_var_shader_in,
+                                                          VARYING_SLOT_POS,
+                                                          glsl_vec4_type());
+   var_pos->data.interpolation = INTERP_MODE_NOPERSPECTIVE;
+
+   return nir_load_input(b,
+                         1,
+                         32,
+                         nir_imm_int(b, 0),
+                         .component = 2,
+                         .dest_type = nir_type_float32,
+                         .io_semantics = (nir_io_semantics){
+                            .location = VARYING_SLOT_POS,
+                            .num_slots = 1,
+                         });
+}
+
+static nir_def *clamp_frag_z(nir_builder *b, nir_def *z, pco_range clamp)
+{
+   nir_def *lo = nir_load_preamble(b, 1, 32, .base = clamp.start);
+   nir_def *hi = nir_load_preamble(b, 1, 32, .base = clamp.start + 1);
+   return nir_fclamp(b, z, lo, hi);
+}
+
+/* The tests need the clamped depth, so early ones run at the start of the
+ * shader. Call after nir_lower_is_helper_invocation: the coverage has to be
+ * read after the feedback for fragments that fail to count as helpers.
+ */
+bool pco_nir_early_depth_clamp(nir_shader *shader, pco_fs_data *fs)
+{
+   assert(shader->info.fs.early_fragment_tests && fs->depth_clamp.count);
+
+   nir_builder b =
+      nir_builder_at(nir_before_impl(nir_shader_get_entrypoint(shader)));
+   nir_def *undef = nir_undef(&b, 1, 32);
+   nir_def *z = clamp_frag_z(&b, load_frag_z(&b), fs->depth_clamp);
+
+   nir_isp_feedback_pco(&b, undef, z, undef);
+   fs->uses.depth_feedback = true;
+
+   return nir_progress(true, b.impl, nir_metadata_control_flow);
+}
+
 static bool lower_isp_fb(nir_builder *b, struct pfo_state *state)
 {
    nir_shader *shader = b->shader;
    const pco_range clamp = state->fs->depth_clamp;
    if ((shader->info.writes_memory || state->fs->z_replicate != ~0u || clamp.count) &&
        !state->depth_feedback_src) {
-      nir_variable *var_pos = nir_get_variable_with_location(shader,
-                                                             nir_var_shader_in,
-                                                             VARYING_SLOT_POS,
-                                                             glsl_vec4_type());
-      var_pos->data.interpolation = INTERP_MODE_NOPERSPECTIVE;
-
-      b->cursor = nir_before_block(
-         nir_start_block(nir_shader_get_entrypoint(shader)));
-
-      state->depth_feedback_src =
-         nir_load_input(b,
-                        1,
-                        32,
-                        nir_imm_int(b, 0),
-                        .component = 2,
-                        .dest_type = nir_type_float32,
-                        .io_semantics = (nir_io_semantics){
-                           .location = VARYING_SLOT_POS,
-                           .num_slots = 1,
-                        });
+      b->cursor = nir_before_impl(nir_shader_get_entrypoint(shader));
+      state->depth_feedback_src = load_frag_z(b);
    }
 
    /* Insert isp feedback instruction before the first store,
@@ -670,9 +698,8 @@ static bool lower_isp_fb(nir_builder *b, struct pfo_state *state)
       discard_cond = NULL;
    } else if (clamp.count) {
       /* Clamp the interpolated plane, not the vertices defining it. */
-      nir_def *lo = nir_load_preamble(b, 1, 32, .base = clamp.start);
-      nir_def *hi = nir_load_preamble(b, 1, 32, .base = clamp.start + 1);
-      state->depth_feedback_src = nir_fclamp(b, state->depth_feedback_src, lo, hi);
+      state->depth_feedback_src =
+         clamp_frag_z(b, state->depth_feedback_src, clamp);
    } else if (state->depth_feedback_src) {
       /* Clamp depth to [0..1] */
       state->depth_feedback_src = nir_fsat(b, state->depth_feedback_src);
