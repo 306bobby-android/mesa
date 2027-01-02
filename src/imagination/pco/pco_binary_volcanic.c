@@ -5139,8 +5139,10 @@ static bool vemit_int(struct vemit_ctx *vc, struct pco_volcanic_int i)
    bool prod = vemit_reg_needs_wf(i.dst0) || i.pred_out_en ||
                (i.dst1.bank == PCO_VOLCANIC_BANK_BIT_PRED_DST && !i.dest_pair) ||
                vemit_reg_needs_wf(i.dst1);
+   /* With a predicate in dst1, the upper half still goes after dst0. */
    const bool hi_in_pair = i.dst_fmt >= PCO_VOLCANIC_INT_FMT_U64 &&
-                           i.dst1.bank == PCO_VOLCANIC_BANK_NONE;
+                           (i.dst1.bank == PCO_VOLCANIC_BANK_NONE ||
+                            i.dst1.bank == PCO_VOLCANIC_BANK_BIT_PRED_DST);
    const struct vwf_access access = {
       .src = { { i.src0, 1 + (i.src0_fmt >= PCO_VOLCANIC_INT_FMT_U64) },
                { i.src1, 1 + (i.src1_fmt >= PCO_VOLCANIC_INT_FMT_U64) },
