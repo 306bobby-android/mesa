@@ -28,37 +28,70 @@
  * these texels. 3D images start with cubes of 4x4x4, of which compressed blocks
  * already cover a slice.
  */
+static VkExtent3D pvr_sparse_page_extent(uint32_t texel_size,
+                                         bool is_3d,
+                                         bool compressed)
+{
+   const uint32_t bits = util_logbase2(PVR_SPARSE_BLOCK_SIZE / texel_size);
+
+   if (!is_3d) {
+      return (VkExtent3D){
+         .width = 1U << DIV_ROUND_UP(bits, 2U),
+         .height = 1U << bits / 2U,
+         .depth = 1U,
+      };
+   }
+
+   const uint32_t slice = compressed ? 0U : 2U;
+   const uint32_t cubes = bits - 2U - 2U * slice;
+   return (VkExtent3D){
+      .width = 1U << (slice + DIV_ROUND_UP(cubes, 3U)),
+      .height = 1U << (slice + (cubes + 1U) / 3U),
+      .depth = 1U << (2U + cubes / 3U),
+   };
+}
+
+/* The standard shapes of 64 KB blocks, in texels or compressed blocks. All of
+ * them consist of whole pages.
+ */
+static bool pvr_sparse_block_elements(VkFormat format,
+                                      VkImageType type,
+                                      uint32_t samples,
+                                      VkExtent3D *extent_out)
+{
+   static const VkExtent3D shapes_2d[][5] = {
+      { { 256, 256, 1 }, { 256, 128, 1 }, { 128, 128, 1 }, { 128, 64, 1 }, { 64, 64, 1 } },
+      { { 128, 256, 1 }, { 128, 128, 1 }, { 64, 128, 1 }, { 64, 64, 1 }, { 32, 64, 1 } },
+      { { 128, 128, 1 }, { 128, 64, 1 }, { 64, 64, 1 }, { 64, 32, 1 }, { 32, 32, 1 } },
+      { { 64, 128, 1 }, { 64, 64, 1 }, { 32, 64, 1 }, { 32, 32, 1 }, { 16, 32, 1 } },
+   };
+   static const VkExtent3D shapes_3d[] = {
+      { 64, 32, 32 }, { 32, 32, 32 }, { 32, 32, 16 }, { 32, 16, 16 }, { 16, 16, 16 },
+   };
+   const uint32_t size = vk_format_get_blocksize(format);
+
+   if (!util_is_power_of_two_nonzero(size) || size > 16U ||
+       !util_is_power_of_two_nonzero(samples) || samples > 8U)
+      return false;
+
+   if (type == VK_IMAGE_TYPE_2D)
+      *extent_out = shapes_2d[util_logbase2(samples)][util_logbase2(size)];
+   else if (type == VK_IMAGE_TYPE_3D && samples == 1U)
+      *extent_out = shapes_3d[util_logbase2(size)];
+   else
+      return false;
+   return true;
+}
+
 static bool pvr_sparse_block_extent(VkFormat format,
                                     VkImageType type,
                                     uint32_t samples,
                                     VkExtent3D *extent_out)
 {
-   const uint32_t texel_size = vk_format_get_blocksize(format) * samples;
-   VkExtent3D log2 = { 0 };
-
-   if (!util_is_power_of_two_nonzero(texel_size))
+   if (!pvr_sparse_block_elements(format, type, samples, extent_out))
       return false;
-
-   const uint32_t bits = util_logbase2(PVR_SPARSE_BLOCK_SIZE / texel_size);
-
-   if (type == VK_IMAGE_TYPE_2D) {
-      log2.width = DIV_ROUND_UP(bits, 2U);
-      log2.height = bits / 2U;
-   } else if (type == VK_IMAGE_TYPE_3D && samples == 1U) {
-      const uint32_t slice = vk_format_is_block_compressed(format) ? 0U : 2U;
-      const uint32_t cubes = bits - 2U - 2U * slice;
-      log2.width = slice + DIV_ROUND_UP(cubes, 3U);
-      log2.height = slice + (cubes + 1U) / 3U;
-      log2.depth = 2U + cubes / 3U;
-   } else {
-      return false;
-   }
-
-   *extent_out = (VkExtent3D){
-      .width = vk_format_get_blockwidth(format) << log2.width,
-      .height = vk_format_get_blockheight(format) << log2.height,
-      .depth = 1U << log2.depth,
-   };
+   extent_out->width *= vk_format_get_blockwidth(format);
+   extent_out->height *= vk_format_get_blockheight(format);
    return true;
 }
 
@@ -75,8 +108,7 @@ bool pvr_sparse_image_supported(const struct pvr_physical_device *pdevice,
       return true;
 
    if (!pdevice->ws->features.sparse_binding ||
-       (info->flags & (VK_IMAGE_CREATE_SPARSE_ALIASED_BIT |
-                       VK_IMAGE_CREATE_DISJOINT_BIT |
+       (info->flags & (VK_IMAGE_CREATE_DISJOINT_BIT |
                        VK_IMAGE_CREATE_PROTECTED_BIT)) ||
        info->tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT ||
        (info->usage & VK_IMAGE_USAGE_HOST_TRANSFER_BIT) ||
@@ -191,8 +223,9 @@ pvr_sparse_image_requirements(const struct pvr_image *image,
          },
          .imageMipTailFirstLod = tail_lod,
          .imageMipTailSize =
-            has_tail ? align64(plane->layer_size, PVR_SPARSE_BLOCK_SIZE) -
-                          tail_offset
+            has_tail ? align64(align64(plane->layer_size, PVR_SPARSE_BLOCK_SIZE) -
+                                  tail_offset,
+                               PVR_SPARSE_IMAGE_BLOCK_SIZE)
                      : 0U,
          .imageMipTailOffset = tail_offset,
          .imageMipTailStride =
@@ -312,6 +345,24 @@ static VkResult pvr_sparse_bind(struct pvr_device *device,
                                            size);
 }
 
+/* The size of a tail is rounded up to whole blocks, which may reach into the
+ * next layer.
+ */
+static VkResult pvr_sparse_bind_opaque(struct pvr_device *device,
+                                       const struct pvr_image *image,
+                                       const VkSparseMemoryBind *bind)
+{
+   uint64_t size = MIN2(bind->size, image->vma->size - bind->resourceOffset);
+
+   if (image->vk.create_flags & VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT) {
+      const uint64_t stride =
+         align64(image->planes[0].layer_size, PVR_SPARSE_BLOCK_SIZE);
+      size = MIN2(size, stride - bind->resourceOffset % stride);
+   }
+   return pvr_sparse_bind(device, image->vma, bind->resourceOffset, size,
+                          bind->memory, bind->memoryOffset);
+}
+
 static uint64_t pvr_sparse_morton(const VkOffset3D *coord,
                                   const VkExtent3D *extent,
                                   bool is_3d,
@@ -361,43 +412,66 @@ static VkResult pvr_sparse_bind_blocks(struct pvr_device *device,
                               image->vk.samples),
    };
    VkExtent3D block;
-   ASSERTED bool ok = pvr_sparse_block_extent(image->vk.format,
-                                              image->vk.image_type,
-                                              image->vk.samples,
-                                              &block);
+   ASSERTED bool ok = pvr_sparse_block_elements(image->vk.format,
+                                                image->vk.image_type,
+                                                image->vk.samples,
+                                                &block);
    assert(ok);
+   const VkExtent3D page =
+      pvr_sparse_page_extent(cpp * image->vk.samples, is_3d, compressed);
+   const uint32_t px = block.width / page.width;
+   const uint32_t py = block.height / page.height;
+   const uint32_t pages = PVR_SPARSE_IMAGE_BLOCK_SIZE / PVR_SPARSE_BLOCK_SIZE;
+   assert(px * py * (block.depth / page.depth) == pages);
 
-   const uint32_t nx = DIV_ROUND_UP(bind->extent.width, block.width);
-   const uint32_t ny = DIV_ROUND_UP(bind->extent.height, block.height);
+   const uint32_t nx = DIV_ROUND_UP(bind->extent.width, block.width * bw);
+   const uint32_t ny = DIV_ROUND_UP(bind->extent.height, block.height * bh);
    const uint32_t nz = DIV_ROUND_UP(bind->extent.depth, block.depth);
    uint64_t run_offset = 0U, run_memory = 0U, run_size = 0U;
    uint64_t memory_offset = bind->memoryOffset;
 
    for (uint32_t i = 0U; i < nx * ny * nz; i++) {
-      const VkOffset3D coord = {
-         .x = (bind->offset.x + i % nx * block.width) / bw,
-         .y = (bind->offset.y + i / nx % ny * block.height) / bh,
-         .z = bind->offset.z + i / (nx * ny) * block.depth,
-      };
-      const uint64_t offset =
-         base + pvr_sparse_morton(&coord, &level_extent, is_3d, compressed) *
-                   image->vk.samples * cpp;
-      assert(offset % PVR_SPARSE_BLOCK_SIZE == 0U);
+      uint64_t offsets[PVR_SPARSE_IMAGE_BLOCK_SIZE / PVR_SPARSE_BLOCK_SIZE];
 
-      if (run_size && offset == run_offset + run_size) {
-         run_size += PVR_SPARSE_BLOCK_SIZE;
-      } else {
-         if (run_size) {
-            VkResult result = pvr_sparse_bind(device, image->vma, run_offset,
-                                              run_size, bind->memory, run_memory);
-            if (result != VK_SUCCESS)
-               return result;
-         }
-         run_offset = offset;
-         run_memory = memory_offset;
-         run_size = PVR_SPARSE_BLOCK_SIZE;
+      for (uint32_t j = 0U; j < pages; j++) {
+         const VkOffset3D coord = {
+            .x = bind->offset.x / bw + i % nx * block.width + j % px * page.width,
+            .y = bind->offset.y / bh + i / nx % ny * block.height +
+                 j / px % py * page.height,
+            .z = bind->offset.z + i / (nx * ny) * block.depth +
+                 j / (px * py) * page.depth,
+         };
+         const uint64_t offset =
+            base + pvr_sparse_morton(&coord, &level_extent, is_3d, compressed) *
+                      image->vk.samples * cpp;
+         assert(offset % PVR_SPARSE_BLOCK_SIZE == 0U);
+
+         /* A block has its pages in the order of their addresses. The order is
+          * the same in all images, and a block of most formats is contiguous.
+          */
+         uint32_t k = j;
+         for (; k && offsets[k - 1U] > offset; k--)
+            offsets[k] = offsets[k - 1U];
+         offsets[k] = offset;
       }
-      memory_offset += PVR_SPARSE_BLOCK_SIZE;
+
+      for (uint32_t j = 0U; j < pages; j++) {
+         if (run_size && offsets[j] == run_offset + run_size) {
+            run_size += PVR_SPARSE_BLOCK_SIZE;
+         } else {
+            if (run_size) {
+               VkResult result = pvr_sparse_bind(device, image->vma, run_offset,
+                                                 run_size, bind->memory,
+                                                 run_memory);
+               if (result != VK_SUCCESS)
+                  return result;
+            }
+            run_offset = offsets[j];
+            run_memory = memory_offset;
+            run_size = PVR_SPARSE_BLOCK_SIZE;
+         }
+         memory_offset += PVR_SPARSE_BLOCK_SIZE;
+      }
    }
 
    return run_size ? pvr_sparse_bind(device, image->vma, run_offset, run_size,
@@ -447,9 +521,7 @@ VkResult pvr_sparse_submit_binds(struct pvr_device *device,
       VK_FROM_HANDLE(pvr_image, image, info->image);
 
       for (uint32_t j = 0U; j < info->bindCount; j++) {
-         const VkSparseMemoryBind *bind = &info->pBinds[j];
-         result = pvr_sparse_bind(device, image->vma, bind->resourceOffset,
-                                  bind->size, bind->memory, bind->memoryOffset);
+         result = pvr_sparse_bind_opaque(device, image, &info->pBinds[j]);
          if (result != VK_SUCCESS)
             return result;
       }

@@ -11,6 +11,9 @@
 
 #include <vulkan/vulkan_core.h>
 
+/* Images with residency are bound in the standard blocks. */
+#define PVR_SPARSE_IMAGE_BLOCK_SIZE 65536U
+
 struct pvr_buffer;
 struct pvr_device;
 struct pvr_image;

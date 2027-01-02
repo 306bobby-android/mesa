@@ -1539,9 +1539,13 @@ void pvr_GetImageMemoryRequirements2(VkDevice _device,
     * driver setting RGX_CR_TPU_TAG_CEM_4K_FACE_PACKING_EN when setting up
     * render and compute jobs.
     */
-   pMemoryRequirements->memoryRequirements.alignment = image->alignment;
+   const uint64_t alignment =
+      image->vk.create_flags & VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT
+         ? PVR_SPARSE_IMAGE_BLOCK_SIZE
+         : image->alignment;
+   pMemoryRequirements->memoryRequirements.alignment = alignment;
    pMemoryRequirements->memoryRequirements.size =
-      align64(image->total_size, image->alignment);
+      align64(image->total_size, alignment);
    pMemoryRequirements->memoryRequirements.memoryTypeBits = memory_types;
 
    vk_foreach_struct (sType, ext, pMemoryRequirements->pNext) {

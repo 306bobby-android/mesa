@@ -1195,6 +1195,12 @@ static bool pvr_physical_device_get_properties(
             : PVR_MAX_DESCRIPTORS_PER_SET,
       .maxMemoryAllocationSize = max_memory_alloc_size,
 
+      /* VkPhysicalDeviceSparseProperties */
+      .sparseResidencyStandard2DBlockShape = pdevice->ws->features.sparse_binding,
+      .sparseResidencyStandard2DMultisampleBlockShape =
+         pdevice->ws->features.sparse_binding,
+      .sparseResidencyStandard3DBlockShape = pdevice->ws->features.sparse_binding,
+
       /* Vulkan 1.1 / VK_KHR_multiview */
       .maxMultiviewViewCount = PVR_MAX_MULTIVIEW,
       .maxMultiviewInstanceIndex = (1 << 27) - 1,
@@ -1784,6 +1790,7 @@ VkResult pvr_physical_device_init(struct pvr_physical_device *pdevice,
       supported_features.sparseResidency2Samples = true;
       supported_features.sparseResidency4Samples = true;
       supported_features.sparseResidency8Samples = true;
+      supported_features.sparseResidencyAliased = true;
       supported_features.sparseImageInt64Atomics = true;
    }
    if (!pvr_physical_device_get_properties(pdevice, &supported_properties)) {
