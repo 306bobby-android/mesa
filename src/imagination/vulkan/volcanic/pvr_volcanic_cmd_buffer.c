@@ -13690,10 +13690,8 @@ static bool can_resolve_on_store(const struct pvr_volcanic_cmd_buffer *cmd,
 {
    const struct pvr_image_view *src = cmd->color_views[i];
    const struct pvr_image_view *dst = cmd->resolve_views[i];
-   /* 8x is not tested. */
-   if ((sub->samples != VK_SAMPLE_COUNT_2_BIT &&
-        sub->samples != VK_SAMPLE_COUNT_4_BIT) ||
-       !src || !dst || dst->vk.format != src->vk.format)
+   if (sub->samples == VK_SAMPLE_COUNT_1_BIT || !src || !dst ||
+       dst->vk.format != src->vk.format)
       return false;
 
    const struct pvr_image *img = pvr_image_view_get_image(dst);
