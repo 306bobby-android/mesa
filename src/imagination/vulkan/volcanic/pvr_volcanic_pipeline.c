@@ -779,6 +779,9 @@ pvr_volcanic_stage_to_nir(struct pvr_device *device,
                           nir_shader **nir_out)
 {
    pco_ctx *ctx = device->pdevice->pco_ctx;
+   /* An identifier has no code to compile. */
+   if (vk_pipeline_shader_stage_has_identifier(stage))
+      return VK_PIPELINE_COMPILE_REQUIRED;
    VkResult result = vk_pipeline_shader_stage_to_nir(&device->vk,
                                                      flags,
                                                      stage,

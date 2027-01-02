@@ -18549,7 +18549,8 @@ static void pvr_volcanic_emit_dce_draw_common(
       if (repeat)
          cmd_buffer->draw.viewport_index = i;
       pvr_volcanic_emit_viewport_draw(cmd_buffer, sub_cmd, indexed, draw_data,
-                                      draw_data_size, instance, draw_id,
+                                      draw_data_size, instance,
+                                      cmd_buffer->draw.draw_id + draw_id,
                                       hw_indirect);
    }
    if (repeat)
@@ -22656,7 +22657,7 @@ pvr_volcanic_encode_tess_prepass(struct pvr_volcanic_cmd_buffer *cmd,
       .index_type = 0U,
       .prim_restart = prim_restart ? 1U : 0U,
       .index_count = 0U,
-      .draw_id = draw_id,
+      .draw_id = cmd->draw.draw_id + draw_id,
       .chunk_vtx_limit = alloc_vtx,
       .chunk_idx_limit = alloc_idx,
       .tes_threads = tes_threads,
@@ -23255,7 +23256,7 @@ pvr_volcanic_fill_gs_params(const struct pvr_volcanic_cmd_buffer *cmd,
       .index_type = 0U,
       .prim_restart = prim_restart ? 1U : 0U,
       .index_count = 0U,
-      .draw_id = draw_id,
+      .draw_id = cmd->draw.draw_id + draw_id,
       .draw_count = count,
       .view_index = cmd->render_sub_cmd ? cmd->render_sub_cmd->view_index : 0U,
    };
@@ -23832,6 +23833,37 @@ void PVR_PER_ARCH(CmdDrawIndexed)(VkCommandBuffer commandBuffer, uint32_t indexC
 {
    VK_FROM_HANDLE(pvr_volcanic_cmd_buffer, cmd, commandBuffer);
    record_direct_draw(cmd, true, indexCount, instanceCount, firstIndex, vertexOffset, firstInstance);
+}
+
+void PVR_PER_ARCH(CmdDrawMultiEXT)(VkCommandBuffer commandBuffer, uint32_t drawCount,
+                                   const VkMultiDrawInfoEXT *pVertexInfo,
+                                   uint32_t instanceCount, uint32_t firstInstance,
+                                   uint32_t stride)
+{
+   VK_FROM_HANDLE(pvr_volcanic_cmd_buffer, cmd, commandBuffer);
+   uint32_t i = 0U;
+   vk_foreach_multi_draw (draw, i, pVertexInfo, drawCount, stride) {
+      cmd->draw.draw_id = i;
+      record_direct_draw(cmd, false, draw->vertexCount, instanceCount,
+                         draw->firstVertex, 0, firstInstance);
+   }
+   cmd->draw.draw_id = 0U;
+}
+
+void PVR_PER_ARCH(CmdDrawMultiIndexedEXT)(VkCommandBuffer commandBuffer, uint32_t drawCount,
+                                          const VkMultiDrawIndexedInfoEXT *pIndexInfo,
+                                          uint32_t instanceCount, uint32_t firstInstance,
+                                          uint32_t stride, const int32_t *pVertexOffset)
+{
+   VK_FROM_HANDLE(pvr_volcanic_cmd_buffer, cmd, commandBuffer);
+   uint32_t i = 0U;
+   vk_foreach_multi_draw_indexed (draw, i, pIndexInfo, drawCount, stride) {
+      cmd->draw.draw_id = i;
+      record_direct_draw(cmd, true, draw->indexCount, instanceCount, draw->firstIndex,
+                         pVertexOffset ? *pVertexOffset : draw->vertexOffset,
+                         firstInstance);
+   }
+   cmd->draw.draw_id = 0U;
 }
 
 /* A sequence of single draws from a CPU-visible argument array needs only

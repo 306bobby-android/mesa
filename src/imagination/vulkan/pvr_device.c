@@ -577,6 +577,13 @@ pvr_GetMemoryFdPropertiesKHR(VkDevice _device,
    }
 }
 
+void pvr_SetDeviceMemoryPriorityEXT(UNUSED VkDevice _device,
+                                    UNUSED VkDeviceMemory memory,
+                                    UNUSED float priority)
+{
+   /* The kernel driver never evicts memory. */
+}
+
 void pvr_FreeMemory(VkDevice _device,
                     VkDeviceMemory _mem,
                     const VkAllocationCallbacks *pAllocator)

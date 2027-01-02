@@ -23,6 +23,7 @@
 
 #include "vk_util.h"
 #include "vk_log.h"
+#include "vk_shader_module.h"
 
 #include "hwdef/pvr_hw_utils.h"
 #include "hwdef/rogue_hw_utils.h"
@@ -283,11 +284,15 @@ static void pvr_physical_device_get_supported_extensions(
       .EXT_provoking_vertex = true,
       .EXT_queue_family_foreign = true,
       .EXT_robustness2 = true,
+      .EXT_memory_priority = is_volcanic,
+      .EXT_multi_draw = is_volcanic,
+      .EXT_pageable_device_local_memory = is_volcanic,
       .EXT_scalar_block_layout = true,
       .EXT_separate_stencil_usage = true,
       .EXT_shader_atomic_float = is_volcanic,
       .EXT_shader_demote_to_helper_invocation = true,
       .EXT_shader_image_atomic_int64 = is_volcanic,
+      .EXT_shader_module_identifier = is_volcanic,
       .EXT_shader_replicated_composites = true,
       /* Its masks have 64 bits in GLSL, but Volcanic subgroups are larger. */
       .EXT_shader_subgroup_ballot = !is_volcanic,
@@ -496,6 +501,18 @@ static void pvr_physical_device_get_supported_features(
 
       /* VK_KHR_maintenance9 */
       .maintenance9 = is_volcanic,
+
+      /* VK_EXT_memory_priority, the kernel driver never evicts memory. */
+      .memoryPriority = is_volcanic,
+
+      /* VK_EXT_multi_draw */
+      .multiDraw = is_volcanic,
+
+      /* VK_EXT_pageable_device_local_memory */
+      .pageableDeviceLocalMemory = is_volcanic,
+
+      /* VK_EXT_shader_module_identifier */
+      .shaderModuleIdentifier = is_volcanic,
 
       /* VK_KHR_pipeline_binary */
       .pipelineBinaries = is_volcanic,
@@ -1486,6 +1503,9 @@ static bool pvr_physical_device_get_properties(
       .defaultVertexAttributeValue =
          VK_DEFAULT_VERTEX_ATTRIBUTE_VALUE_ZERO_ZERO_ZERO_ONE_KHR,
 
+      /* VK_EXT_multi_draw */
+      .maxMultiDrawCount = is_volcanic ? UINT32_MAX : 0U,
+
       /* VK_EXT_graphics_pipeline_library */
       .graphicsPipelineLibraryFastLinking =
          dev_info->ident.arch == PVR_DEVICE_ARCH_VOLCANIC,
@@ -1593,6 +1613,13 @@ pvr_physical_device_setup_uuids(struct pvr_physical_device *const pdevice)
    memcpy(pdevice->vk.properties.shaderBinaryUUID,
           pdevice->cache_uuid,
           sizeof(pdevice->vk.properties.shaderBinaryUUID));
+
+   STATIC_ASSERT(
+      sizeof(vk_shaderModuleIdentifierAlgorithmUUID) ==
+      sizeof(pdevice->vk.properties.shaderModuleIdentifierAlgorithmUUID));
+   memcpy(pdevice->vk.properties.shaderModuleIdentifierAlgorithmUUID,
+          vk_shaderModuleIdentifierAlgorithmUUID,
+          sizeof(pdevice->vk.properties.shaderModuleIdentifierAlgorithmUUID));
 }
 
 static bool pvr_device_is_conformant(const struct pvr_device_info *info)

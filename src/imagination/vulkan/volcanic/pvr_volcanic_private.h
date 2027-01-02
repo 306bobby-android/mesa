@@ -1897,6 +1897,7 @@ struct pvr_volcanic_draw_state {
    uint32_t dyn_offset_gen[PVR_MAX_DESCRIPTOR_SETS];
    uint64_t gs_out_vbo_va;
    uint32_t viewport_index;
+   uint32_t draw_id; /* Added to the index within indirect draws. */
    uint64_t tess_patch_buf_va; /* Second VA for the fused TES vertex shader. */
    bool is_tess_ibo;
    void *tess_ibo_map;
