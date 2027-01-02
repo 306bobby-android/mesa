@@ -285,7 +285,7 @@ struct pvr_device {
       VkPipeline fbcdc_stencil_i2b_pipe;
       VkPipeline fbcdc_int_i2b_pipes[PVR_VOLCANIC_FBCDC_INT_MODE_COUNT];
       simple_mtx_t internal_compute_mtx;
-      struct pvr_volcanic_compute_ctx *internal_compute_ctx;
+      struct pvr_volcanic_compute_ctx *internal_compute_ctx[2]; /* [protected] */
       /* Device-shared fixed-function tessellator generator compute pipelines
        * indexed by tess_domain (0 = tri, 1 = quad, 2 = iso), plus the
        * submission-order prefix-sum pass between Pass 1 and Pass 2.

@@ -9607,6 +9607,7 @@ static VkResult pvr_volcanic_emit_gpu_occlusion_copy(
 static VkResult pvr_volcanic_run_internal_transfer_sub(
    struct pvr_device *device,
    struct pvr_queue *queue_opt,
+   bool is_protected,
    bool is_fill,
    uint64_t src_va,
    uint64_t dst_va,
@@ -9621,6 +9622,7 @@ static VkResult pvr_volcanic_run_internal_transfer_sub(
 
    struct pvr_volcanic_sub_cmd sub = {
       .type = PVR_SUB_CMD_TYPE_COMPUTE,
+      .is_protected = is_protected,
       .has_internal_transfer_dispatch = true,
       .transfer_ops = UTIL_DYNARRAY_INIT,
       .shmem_patches = UTIL_DYNARRAY_INIT,
@@ -9693,18 +9695,19 @@ VkResult pvr_volcanic_gpu_copy_range(struct pvr_device *device,
                                      uint64_t size)
 {
    return pvr_volcanic_run_internal_transfer_sub(
-      device, queue_opt, false, src_va, dst_va, size, 0U);
+      device, queue_opt, false, false, src_va, dst_va, size, 0U);
 }
 
 VkResult pvr_volcanic_gpu_fill_range(struct pvr_device *device,
                                      struct pvr_queue *queue_opt,
+                                     bool is_protected,
                                      uint64_t dst_va,
                                      uint64_t size,
                                      uint32_t data)
 {
    assert((dst_va & 3ULL) == 0ULL && (size & 3ULL) == 0ULL);
    return pvr_volcanic_run_internal_transfer_sub(
-      device, queue_opt, true, 0ULL, dst_va, size, data);
+      device, queue_opt, is_protected, true, 0ULL, dst_va, size, data);
 }
 
 VkResult pvr_volcanic_bo_cpu_view_map(struct pvr_device *device,

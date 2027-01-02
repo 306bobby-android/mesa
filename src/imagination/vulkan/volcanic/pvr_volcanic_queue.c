@@ -3730,14 +3730,17 @@ VkResult pvr_volcanic_run_internal_compute(
       return pvr_volcanic_wait_queue_sync_complete(queue_opt);
    }
 
+   struct pvr_volcanic_compute_ctx **ctx =
+      &device->volcanic.internal_compute_ctx[sub_cmd->is_protected];
+
    simple_mtx_lock(&device->volcanic.internal_compute_mtx);
-   if (!device->volcanic.internal_compute_ctx) {
+   if (!*ctx) {
       VkResult ctx_res = pvr_volcanic_compute_ctx_create(
          device,
          PVR_WINSYS_CTX_PRIORITY_MEDIUM,
          false,
-         false,
-         &device->volcanic.internal_compute_ctx);
+         sub_cmd->is_protected,
+         ctx);
       if (ctx_res != VK_SUCCESS) {
          simple_mtx_unlock(&device->volcanic.internal_compute_mtx);
          return ctx_res;
@@ -3748,7 +3751,7 @@ VkResult pvr_volcanic_run_internal_compute(
    VkResult res = pvr_volcanic_submit_compute_on_ctx(
       device,
       NULL,
-      device->volcanic.internal_compute_ctx,
+      *ctx,
       0U,
       NULL,
       sub_cmd,

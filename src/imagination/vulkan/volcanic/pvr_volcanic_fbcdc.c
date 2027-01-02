@@ -775,7 +775,7 @@ static VkResult pvr_volcanic_fbcdc_zero_headers(struct pvr_device *device,
 
    if (!bo->cpu_accessible) {
       return pvr_volcanic_gpu_fill_range(
-         device, NULL, surface_vaddr, header_size, 0U);
+         device, NULL, bo->is_protected, surface_vaddr, header_size, 0U);
    }
 
    const struct pvr_winsys_ops *ops = device->ws->ops;
