@@ -6447,6 +6447,54 @@ static void vemit_build_scratch_busy_mask(struct vemit_ctx *vc,
    vemit_mark_persistent_busy(vc, busy);
 }
 
+static bool vemit_scratch_taken(const struct vemit_ctx *vc,
+                                const uint64_t busy[2],
+                                unsigned reg)
+{
+   if (reg < 128U && (busy[reg >> 6] >> (reg & 63U)) & 1ULL)
+      return true;
+   /* The masks end at r127. */
+   if (vc->temp_from_sh[reg].valid || vc->temp_const[reg].valid)
+      return true;
+   for (unsigned i = 0; i < ARRAY_SIZE(vc->scratch_temp_slots); i++) {
+      if (vc->scratch_temp_slots[i] == reg)
+         return true;
+   }
+   return (vc->even_temp_scratch != UINT16_MAX &&
+           reg >= vc->even_temp_scratch && reg < vc->even_temp_scratch + 2U) ||
+          (vc->mul64_temp_scratch != UINT16_MAX &&
+           reg >= vc->mul64_temp_scratch && reg < vc->mul64_temp_scratch + 8U);
+}
+
+/* Find count TEMPs above the live ones, at a multiple of align plus phase.
+ * Scratch in a hole of the allocation can be up there as well.
+ */
+static bool vemit_grow_scratch(struct vemit_ctx *vc,
+                               unsigned count,
+                               unsigned align,
+                               unsigned phase,
+                               uint16_t *out)
+{
+   uint64_t busy[2];
+   vemit_build_scratch_busy_mask(vc, busy);
+   for (unsigned base = ALIGN_POT(vemit_scratch_temp_base(vc), align) + phase;
+        base + count <= 256U;
+        base += align) {
+      unsigned i = 0;
+      while (i < count && !vemit_scratch_taken(vc, busy, base + i))
+         i++;
+      if (i < count)
+         continue;
+      for (i = 0; i < count; i++)
+         vemit_mark_temp_busy(vc->scratch_used_mask, base + i);
+      vc->shader->data.common.temps =
+         MAX2(vc->shader->data.common.temps, base + count);
+      *out = (uint16_t)base;
+      return true;
+   }
+   return false;
+}
+
 /* Scalar staging starts at the first free TEMP. Reserve a quad-aligned pair
  * only for instructions that need one, after any scalars already allocated.
  * When exact per-instruction live TEMP bitmasks are available from RA, reuse a
@@ -6476,14 +6524,10 @@ static bool vemit_get_temp_pair_align(struct vemit_ctx *vc,
             }
          }
       }
-      unsigned base = vemit_scratch_temp_base(vc);
-      base = ALIGN_POT(base + MIN2(vc->next_scratch_temp, 4U), align);
-      if (base + 1U > 255U)
+      uint16_t base;
+      if (!vemit_grow_scratch(vc, 2U, align, 0U, &base))
          return false;
-      vc->even_temp_scratch = (uint16_t)base;
-      vemit_mark_temp_busy(vc->scratch_used_mask, base);
-      vemit_mark_temp_busy(vc->scratch_used_mask, base + 1U);
-      vc->shader->data.common.temps = MAX2(vc->shader->data.common.temps, base + 2U);
+      vc->even_temp_scratch = base;
    }
    *out = pco_vreg(PCO_VOLCANIC_BANK_TEMP, vc->even_temp_scratch);
    return true;
@@ -6518,15 +6562,10 @@ static bool vemit_alloc_scratch_temp(struct vemit_ctx *vc,
          }
       }
    }
-   unsigned base = vemit_scratch_temp_base(vc);
-   unsigned idx = base + slot;
-   if (vc->even_temp_scratch >= base && idx >= vc->even_temp_scratch)
-      idx += 2U;
-   if (idx > 255U)
+   uint16_t idx;
+   if (!vemit_grow_scratch(vc, 1U, 1U, 0U, &idx))
       return false;
-   vc->scratch_temp_slots[slot] = (uint16_t)idx;
-   vemit_mark_temp_busy(vc->scratch_used_mask, idx);
-   vc->shader->data.common.temps = MAX2(vc->shader->data.common.temps, idx + 1U);
+   vc->scratch_temp_slots[slot] = idx;
    *out = pco_vreg(PCO_VOLCANIC_BANK_TEMP, idx);
    return true;
 }
@@ -6644,11 +6683,10 @@ static bool vemit_get_mul64_temps(struct vemit_ctx *vc,
                                   struct pco_volcanic_reg t[8])
 {
    if (vc->mul64_temp_scratch == UINT16_MAX) {
-      unsigned base = ALIGN_POT(vemit_scratch_temp_base(vc) + 4U, 4U) + 2U;
-      if (base + 7U > 255U)
+      uint16_t base;
+      if (!vemit_grow_scratch(vc, 8U, 4U, 2U, &base))
          return false;
-      vc->mul64_temp_scratch = (uint16_t)base;
-      vc->shader->data.common.temps = MAX2(vc->shader->data.common.temps, base + 8U);
+      vc->mul64_temp_scratch = base;
    }
    for (unsigned i = 0U; i < 8U; ++i)
       t[i] = pco_vreg(PCO_VOLCANIC_BANK_TEMP,
