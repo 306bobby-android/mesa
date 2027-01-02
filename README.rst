@@ -31,6 +31,9 @@ Build & install
 FreePVR is built on Linux for Android ARM64. We only test it on the Pixel 10 Pro,
 so other PowerVR devices may or may not work.
 
+`VULKAN_1_4.md <VULKAN_1_4.md>`_ lists the Vulkan features and extensions we have next to the
+stock driver, and which conformance tests we ran.
+
 You will need:
 
 - The Android SDK, with build-tools 35 or newer
