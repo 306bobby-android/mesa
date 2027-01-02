@@ -6691,10 +6691,10 @@ main(int argc, char **argv)
               "honest blockTexelViewCompatibleMultipleLayers==false");
    CHECK_TRUE(props14.fragmentShadingRateClampCombinerInputs == VK_FALSE,
               "honest fragmentShadingRateClampCombinerInputs==false");
-   CHECK_TRUE(props14.dynamicRenderingLocalReadDepthStencilAttachments == VK_FALSE,
-              "honest dynamicRenderingLocalReadDepthStencilAttachments==false");
-   CHECK_TRUE(props14.dynamicRenderingLocalReadMultisampledAttachments == VK_FALSE,
-              "honest dynamicRenderingLocalReadMultisampledAttachments==false");
+   CHECK_TRUE(props14.dynamicRenderingLocalReadDepthStencilAttachments == VK_TRUE,
+              "dynamicRenderingLocalReadDepthStencilAttachments");
+   CHECK_TRUE(props14.dynamicRenderingLocalReadMultisampledAttachments == VK_TRUE,
+              "dynamicRenderingLocalReadMultisampledAttachments");
    CHECK_TRUE(props14.identicalMemoryTypeRequirements == VK_FALSE,
               "honest identicalMemoryTypeRequirements==false");
    CHECK_TRUE(props13.maxInlineUniformTotalSize == 1024U,

@@ -1123,7 +1123,7 @@ static bool pvr_physical_device_get_properties(
       .shaderStorageBufferArrayNonUniformIndexingNative = false,
       .shaderStorageImageArrayNonUniformIndexingNative = false,
       .shaderInputAttachmentArrayNonUniformIndexingNative = false,
-      .robustBufferAccessUpdateAfterBind = false,
+      .robustBufferAccessUpdateAfterBind = is_volcanic,
       .quadDivergentImplicitLod = false,
       .maxPerStageDescriptorUpdateAfterBindSamplers =
          dev_info->ident.arch == PVR_DEVICE_ARCH_VOLCANIC
@@ -1371,8 +1371,8 @@ static bool pvr_physical_device_get_properties(
       .fragmentShadingRateClampCombinerInputs = false,
 
       /* Vulkan 1.4 / VK_KHR_dynamic_rendering_local_read */
-      .dynamicRenderingLocalReadDepthStencilAttachments = false,
-      .dynamicRenderingLocalReadMultisampledAttachments = false,
+      .dynamicRenderingLocalReadDepthStencilAttachments = is_volcanic,
+      .dynamicRenderingLocalReadMultisampledAttachments = is_volcanic,
 
       /* Vulkan 1.4 / VK_EXT_host_image_copy */
       .copySrcLayoutCount = is_volcanic ? ARRAY_SIZE(host_copy_layouts) : 0U,
