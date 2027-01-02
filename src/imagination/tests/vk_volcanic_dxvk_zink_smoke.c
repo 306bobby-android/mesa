@@ -6789,8 +6789,8 @@ main(int argc, char **argv)
    CHECK_TRUE(vk14.hostImageCopy == VK_TRUE, "hostImageCopy");
    CHECK_TRUE(vk14.pipelineProtectedAccess == VK_FALSE,
               "honest pipelineProtectedAccess==false");
-   CHECK_TRUE(vk12.shaderOutputViewportIndex == VK_FALSE,
-              "honest shaderOutputViewportIndex==false");
+   CHECK_TRUE(vk12.shaderOutputViewportIndex == VK_TRUE,
+              "shaderOutputViewportIndex");
    CHECK_TRUE(vk12.shaderOutputLayer == VK_TRUE, "shaderOutputLayer");
    CHECK_TRUE(f4444.formatA4R4G4B4 == VK_TRUE, "formatA4R4G4B4");
    CHECK_TRUE(f4444.formatA4B4G4R4 == VK_TRUE, "formatA4B4G4R4");

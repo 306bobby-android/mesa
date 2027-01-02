@@ -71,7 +71,7 @@
 #define PVR_VOLCANIC_FS_VARIANTS_CACHE_MAGIC   0x5056434cU /* "PVCL" */
 /* One for each shader stage, which is added to it. */
 #define PVR_VOLCANIC_GPL_NIR_CACHE_MAGIC       0x50564e00U
-#define PVR_VOLCANIC_CACHE_VERSION             65U
+#define PVR_VOLCANIC_CACHE_VERSION             66U
 
 /* Caches for VK_KHR_pipeline_binary that only live for one pipeline. Every
  * entry is a pipeline binary.
@@ -748,6 +748,27 @@ pvr_volcanic_hold_ds_writes(nir_shader *nir, uint64_t ds_inputs)
    nir_progress(true, impl, nir_metadata_control_flow);
 }
 
+/* Draws that select viewports are repeated for each, so the index is a draw
+ * constant.
+ */
+static bool lower_fs_viewport_index(nir_builder *b, nir_intrinsic_instr *intr,
+                                    void *data)
+{
+   if (intr->intrinsic != nir_intrinsic_load_deref)
+      return false;
+   const nir_variable *var = nir_intrinsic_get_var(intr, 0);
+   if (!var || var->data.mode != nir_var_shader_in ||
+       var->data.location != VARYING_SLOT_VIEWPORT)
+      return false;
+
+   b->cursor = nir_before_instr(&intr->instr);
+   nir_def_replace(&intr->def,
+                   nir_ubitfield_extract_imm(b, nir_load_fs_meta_pco(b),
+                                             PVR_FS_META_VIEWPORT_INDEX_OFFSET,
+                                             PVR_FS_META_VIEWPORT_INDEX_LENGTH));
+   return true;
+}
+
 static VkResult
 pvr_volcanic_stage_to_nir(struct pvr_device *device,
                           VkPipelineCreateFlags2KHR flags,
@@ -770,6 +791,8 @@ pvr_volcanic_stage_to_nir(struct pvr_device *device,
    if (layout)
       nir_pvr_lower_ycbcr_tex(*nir_out, pvr_volcanic_lookup_ycbcr, layout);
    if (stage->stage == VK_SHADER_STAGE_FRAGMENT_BIT) {
+      NIR_PASS(_, *nir_out, nir_shader_intrinsics_pass, lower_fs_viewport_index,
+               nir_metadata_control_flow, NULL);
       const uint64_t ds_inputs = pvr_volcanic_written_ds_inputs(gfx_info);
       if (ds_inputs)
          pvr_volcanic_hold_ds_writes(*nir_out, ds_inputs);
@@ -4697,6 +4720,74 @@ static void pvr_volcanic_sink_vertex_outputs(nir_shader *nir)
    util_dynarray_fini(&stores);
 }
 
+/* The TA mixes up vertices that select a viewport unless they come from a
+ * hardware geometry stage. Draws with more than one viewport are repeated for
+ * each of them instead, and drop the vertices of the others here.
+ */
+static bool pvr_volcanic_lower_viewport_select(nir_shader *nir)
+{
+   if (!(nir->info.outputs_written & VARYING_BIT_VIEWPORT))
+      return false;
+
+   nir_function_impl *impl = nir_shader_get_entrypoint(nir);
+   nir_builder b = nir_builder_at(nir_before_impl(impl));
+   nir_variable *index = nir_local_variable_create(impl, glsl_uint_type(), NULL);
+   nir_variable *pos[4];
+   nir_store_var(&b, index, nir_imm_int(&b, 0), 1);
+   for (unsigned c = 0; c < ARRAY_SIZE(pos); c++) {
+      pos[c] = nir_local_variable_create(impl, glsl_float_type(), NULL);
+      nir_store_var(&b, pos[c], nir_imm_float(&b, c == 3), 1);
+   }
+
+   nir_foreach_block (block, impl) {
+      nir_foreach_instr_safe (instr, block) {
+         if (instr->type != nir_instr_type_intrinsic)
+            continue;
+         nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
+         if (intr->intrinsic == nir_intrinsic_load_view_index) {
+            b.cursor = nir_after_instr(instr);
+            nir_def_rewrite_uses_after(
+               &intr->def,
+               nir_iand_imm(&b, &intr->def, PVR_VOLCANIC_VIEW_INDEX_MASK));
+            continue;
+         }
+         if (intr->intrinsic != nir_intrinsic_store_output)
+            continue;
+         const gl_varying_slot slot = nir_intrinsic_io_semantics(intr).location;
+         if (slot != VARYING_SLOT_POS && slot != VARYING_SLOT_VIEWPORT)
+            continue;
+         b.cursor = nir_before_instr(instr);
+         u_foreach_bit (c, nir_intrinsic_write_mask(intr)) {
+            nir_store_var(&b,
+                          slot == VARYING_SLOT_POS
+                             ? pos[nir_intrinsic_component(intr) + c] : index,
+                          nir_channel(&b, intr->src[0].ssa, c), 1);
+         }
+         nir_instr_remove(instr);
+      }
+   }
+
+   b.cursor = nir_after_impl(impl);
+   nir_def *current =
+      nir_ushr_imm(&b, nir_load_view_index(&b), PVR_VOLCANIC_VIEWPORT_INDEX_SHIFT);
+   nir_def *drop = nir_ine(&b, nir_load_var(&b, index), current);
+   for (unsigned c = 0; c < ARRAY_SIZE(pos); c++) {
+      /* Far enough outside for points and wide lines too. */
+      nir_def *value = nir_bcsel(&b, drop, nir_imm_float(&b, c < 2 ? 1e10f : 1.0f),
+                                 nir_load_var(&b, pos[c]));
+      nir_store_output(&b, value, nir_imm_int(&b, 0),
+         .component = c, .write_mask = 1, .src_type = nir_type_float32,
+         .io_semantics = { .location = VARYING_SLOT_POS, .num_slots = 1 });
+   }
+   nir_progress(true, impl, nir_metadata_none);
+
+   pvr_volcanic_strip_output(nir, VARYING_SLOT_VIEWPORT);
+   NIR_PASS(_, nir, nir_lower_vars_to_ssa);
+   NIR_PASS(_, nir, nir_opt_dce);
+   BITSET_SET(nir->info.system_values_read, SYSTEM_VALUE_VIEW_INDEX);
+   return true;
+}
+
 static void pvr_volcanic_setup_vertex_data(
    pco_data *data,
    nir_shader *nir,
@@ -4711,6 +4802,7 @@ static void pvr_volcanic_setup_vertex_data(
    if (pipeline->graphics.gs_viewport_dw_plus_one)
       pvr_volcanic_strip_output(nir, VARYING_SLOT_VIEWPORT);
    pvr_volcanic_ensure_position(nir);
+   const bool selects_viewport = pvr_volcanic_lower_viewport_select(nir);
    pvr_volcanic_sink_vertex_outputs(nir);
 
    static const gl_system_value vs_vtxin_sys_vals[] = {
@@ -4820,8 +4912,8 @@ static void pvr_volcanic_setup_vertex_data(
    }
 
    const gl_varying_slot tail_slots[] = {
-      VARYING_SLOT_PSIZ,       VARYING_SLOT_VIEWPORT,
-      VARYING_SLOT_PRIMITIVE_SHADING_RATE,              VARYING_SLOT_LAYER,
+      VARYING_SLOT_PSIZ,       VARYING_SLOT_PRIMITIVE_SHADING_RATE,
+      VARYING_SLOT_LAYER,
       VARYING_SLOT_CLIP_DIST0, VARYING_SLOT_CLIP_DIST1,
    };
    for (unsigned u = 0; u < ARRAY_SIZE(tail_slots); u++) {
@@ -4850,7 +4942,7 @@ static void pvr_volcanic_setup_vertex_data(
       pipeline->graphics.vs_has_psiz =
          data->vs.varyings[VARYING_SLOT_PSIZ].count > 0U;
       pipeline->graphics.vs_has_viewport =
-         data->vs.varyings[VARYING_SLOT_VIEWPORT].count > 0U;
+         selects_viewport;
       pipeline->graphics.vs_has_layer =
          data->vs.varyings[VARYING_SLOT_LAYER].count > 0U;
       pipeline->graphics.vs_has_rate =

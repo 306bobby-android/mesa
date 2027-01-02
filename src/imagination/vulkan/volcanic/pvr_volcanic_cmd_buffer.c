@@ -14422,6 +14422,7 @@ static uint32_t pvr_volcanic_build_fs_meta(
       fs_meta |= BITFIELD_BIT(PVR_FS_META_ALPHA_TO_COVERAGE_OFFSET);
    if (pipe && pipe->graphics.fs_sample_rate)
       fs_meta |= BITFIELD_BIT(PVR_FS_META_SAMPLE_SHADING);
+   fs_meta |= cmd_buffer->draw.viewport_index << PVR_FS_META_VIEWPORT_INDEX_OFFSET;
    return fs_meta;
 }
 
@@ -16249,7 +16250,25 @@ static bool stats_active(const struct pvr_volcanic_cmd_buffer *cmd)
    return cmd->xfb_query.active_mask & BITFIELD_BIT(PVR_VOLCANIC_STATS_SLOT);
 }
 
-static void pvr_volcanic_emit_dce_draw_common(
+static uint32_t
+pvr_volcanic_viewport_count(const struct pvr_volcanic_cmd_buffer *cmd_buffer)
+{
+   const struct pvr_volcanic_pipeline *pipe = cmd_buffer->draw.gfx_pipeline;
+   const uint32_t count =
+      pipe->graphics.static_viewport_count
+         ? pipe->graphics.static_viewport_count
+         : cmd_buffer->vk.dynamic_graphics_state.vp.viewport_count;
+   return CLAMP(count, 1U, PVR_VOLCANIC_MAX_VIEWPORTS);
+}
+
+static bool
+pvr_volcanic_repeats_viewports(const struct pvr_volcanic_pipeline *pipe)
+{
+   return pipe && (pipe->graphics.vs_has_viewport ||
+                   pipe->graphics.gs_viewport_dw_plus_one);
+}
+
+static void pvr_volcanic_emit_viewport_draw(
    struct pvr_volcanic_cmd_buffer *cmd_buffer,
    struct pvr_volcanic_sub_cmd *sub_cmd,
    bool indexed,
@@ -16309,8 +16328,8 @@ static void pvr_volcanic_emit_dce_draw_common(
    } else {
       scs[0] = (VkRect2D){ { 0, 0 }, { fb_w, fb_h } };
    }
-   if (pipe && pipe->graphics.gs_viewport_dw_plus_one) {
-      const uint32_t index = cmd_buffer->draw.gs_viewport;
+   if (pvr_volcanic_repeats_viewports(pipe)) {
+      const uint32_t index = cmd_buffer->draw.viewport_index;
       vps[0] = vps[index < vp_count ? index : 0];
       scs[0] = scs[index < sc_count ? index : 0];
       vp_count = sc_count = 1;
@@ -16615,8 +16634,7 @@ static void pvr_volcanic_emit_dce_draw_common(
        BITSET_TEST(dyn->set, MESA_VK_DYNAMIC_IA_PRIMITIVE_RESTART_ENABLE))
          ? dyn->ia.primitive_restart_enable
          : (pipe ? pipe->graphics.primitive_restart : false);
-   const uint32_t eff_gs_vp =
-      (pipe && pipe->graphics.gs_viewport_dw_plus_one) ? cmd_buffer->draw.gs_viewport : 0U;
+   const uint32_t viewport_index = cmd_buffer->draw.viewport_index;
    const uint32_t vs_vtxouts =
       (bisect_vs_vdm_sync || bisect_vs_const4_no_doutw)
          ? 4U
@@ -16634,7 +16652,7 @@ static void pvr_volcanic_emit_dce_draw_common(
       !vk_dynamic_graphics_state_any_dirty(dyn) &&
       sub_cmd->last_ppp_fb_w == fb_w &&
       sub_cmd->last_ppp_fb_h == fb_h &&
-      sub_cmd->last_ppp_gs_viewport == eff_gs_vp &&
+      sub_cmd->last_ppp_viewport_index == viewport_index &&
       sub_cmd->last_ppp_has_ds == has_ds_attachment &&
       sub_cmd->last_ppp_occ_pool == cmd_buffer->draw.occlusion_pool &&
       sub_cmd->last_ppp_occ_query == cmd_buffer->draw.occlusion_query &&
@@ -17249,8 +17267,6 @@ static void pvr_volcanic_emit_dce_draw_common(
             draw_data, draw_data_size, sc_inactive, effective_vp_count,
             vps[0], sc_count > 0U ? scs[0] : sc, area, fb_w, fb_h);
       }
-      if (pipe && pipe->graphics.vs_has_viewport && effective_vp_count > 1U)
-         sub_cmd->load_tile_clip_uncertain = true;
 
       uint32_t rc_left = 0U, rc_right = 0U, rc_top = 0U, rc_bottom = 0U;
       pvr_volcanic_compute_region_clip_tiles(device, sub_cmd,
@@ -17311,7 +17327,6 @@ static void pvr_volcanic_emit_dce_draw_common(
          .psprite_size_pres =
             (pipe && topology == VK_PRIMITIVE_TOPOLOGY_POINT_LIST &&
              pipe->graphics.vs_has_psiz),
-         .vpt_tgt_pres = pipe && pipe->graphics.vs_has_viewport,
          .render_tgt_pres = pipe && pipe->graphics.vs_has_layer,
          .fsr_pres = pipe && pipe->graphics.vs_has_rate,
          .rhw_pres = true,
@@ -18299,7 +18314,8 @@ vbo_pds_done:;
    uint32_t vs_sh_data_dw = 0U;
    if (pipe && pipe->graphics.vs_usc_shareds > 0U) {
       if (!pvr_volcanic_build_stage_sh_pds(cmd_buffer,
-                                           sub_cmd->view_index,
+                                           sub_cmd->view_index |
+                                              viewport_index << PVR_VOLCANIC_VIEWPORT_INDEX_SHIFT,
                                            pipe,
                                            NULL,
                                            0U,
@@ -18474,7 +18490,7 @@ vbo_pds_done:;
          sub_cmd->last_ppp_pipe = pipe;
          sub_cmd->last_ppp_fb_w = fb_w;
          sub_cmd->last_ppp_fb_h = fb_h;
-         sub_cmd->last_ppp_gs_viewport = eff_gs_vp;
+         sub_cmd->last_ppp_viewport_index = viewport_index;
          sub_cmd->last_ppp_has_ds = has_ds_attachment;
          sub_cmd->last_ppp_occ_pool = cmd_buffer->draw.occlusion_pool;
          sub_cmd->last_ppp_occ_query = cmd_buffer->draw.occlusion_query;
@@ -18513,6 +18529,31 @@ vbo_pds_done:;
       cmd_buffer->status = pvr_csb_get_status(&sub_cmd->control_stream);
    }
    pvr_csb_clear_relocation_mark(&sub_cmd->control_stream);
+}
+
+static void pvr_volcanic_emit_dce_draw_common(
+   struct pvr_volcanic_cmd_buffer *cmd_buffer,
+   struct pvr_volcanic_sub_cmd *sub_cmd,
+   bool indexed,
+   const void *draw_data,
+   size_t draw_data_size,
+   uint32_t instance,
+   uint32_t draw_id,
+   const struct pvr_volcanic_hw_indirect_info *hw_indirect)
+{
+   const struct pvr_volcanic_pipeline *pipe = cmd_buffer->draw.gfx_pipeline;
+   const bool repeat = pipe && pipe->graphics.vs_has_viewport;
+   const uint32_t viewports = repeat ? pvr_volcanic_viewport_count(cmd_buffer) : 1U;
+
+   for (uint32_t i = 0U; i < viewports && cmd_buffer->status == VK_SUCCESS; i++) {
+      if (repeat)
+         cmd_buffer->draw.viewport_index = i;
+      pvr_volcanic_emit_viewport_draw(cmd_buffer, sub_cmd, indexed, draw_data,
+                                      draw_data_size, instance, draw_id,
+                                      hw_indirect);
+   }
+   if (repeat)
+      cmd_buffer->draw.viewport_index = 0U;
 }
 
 bool
@@ -24398,7 +24439,8 @@ static VkResult expand_xfb_counters(struct pvr_volcanic_cmd_buffer *work,
    return VK_SUCCESS;
 }
 
-/* Multi-viewport PPP state can lose even the layer of later primitives.
+/* The TA mixes up vertices that select a viewport, see
+ * pvr_volcanic_lower_viewport_select.
  * GS expansion already waits for the output count. Read the index from
  * that same completed stream, keeping adjacent equal targets together
  * without reordering overlapping primitives or repeating XFB writes.
@@ -24411,11 +24453,12 @@ pvr_volcanic_draw_gs_output(struct pvr_volcanic_cmd_buffer *work,
    const uint32_t stride = pipe->graphics.gs_out_dwords;
    for (uint32_t first = 0; first < count && work->status == VK_SUCCESS;) {
       const uint32_t end = pvr_volcanic_gs_viewport_run(
-         pipe, map, first, count, &work->draw.gs_viewport);
+         pipe, map, first, count, &work->draw.viewport_index);
       work->draw.gs_out_vbo_va = va + (uint64_t)first * stride * 4;
       pvr_volcanic_draw(work, false, end - first, 1, 0, 0, 0, 0);
       first = end;
    }
+   work->draw.viewport_index = 0U;
 }
 
 static void

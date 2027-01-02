@@ -125,6 +125,12 @@ pvr_volcanic_alloc_shader_constants(pco_data *data, mesa_shader_stage stage)
       data->common.ia_sampler = pvr_volcanic_alloc_static_sampler(data);
 }
 
+/* Vertex shaders that select a viewport find the one being drawn above the
+ * view index.
+ */
+#define PVR_VOLCANIC_VIEWPORT_INDEX_SHIFT 8
+#define PVR_VOLCANIC_VIEW_INDEX_MASK 0xff
+
 static inline pco_range
 pvr_volcanic_alloc_view_index(pco_data *data, const nir_shader *nir)
 {

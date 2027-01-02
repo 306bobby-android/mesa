@@ -171,6 +171,7 @@ enum pvr_idfwdf_sr_data {
 #define PVR_FS_META_SAMPLE_MASK_OFFSET 9U
 #define PVR_FS_META_ALPHA_TO_COVERAGE_OFFSET 25U
 #define PVR_FS_META_SAMPLE_SHADING 26U
+#define PVR_FS_META_VIEWPORT_INDEX_OFFSET 27U
 
 /** Fragment shader metadata lengths */
 #define PVR_FS_META_ALPHA_TO_ONE_LENGTH 1U
@@ -178,6 +179,7 @@ enum pvr_idfwdf_sr_data {
 #define PVR_FS_META_SAMPLE_MASK_LENGTH 16U
 #define PVR_FS_META_ALPHA_TO_COVERAGE_LENGTH 1U
 #define PVR_FS_META_SAMPLE_SHADING_LENGTH 1U
+#define PVR_FS_META_VIEWPORT_INDEX_LENGTH 4U
 
 /** Sliced view of 3d helpers. */
 #define PVR_SLICED_VIEW_OFFSET_OFFSET 0U

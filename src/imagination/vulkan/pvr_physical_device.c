@@ -293,7 +293,7 @@ static void pvr_physical_device_get_supported_extensions(
       .EXT_shader_subgroup_ballot = !is_volcanic,
       .EXT_shader_subgroup_vote = true,
       .EXT_shader_tile_image = is_volcanic,
-      .EXT_shader_viewport_index_layer = false,
+      .EXT_shader_viewport_index_layer = is_volcanic,
       .EXT_subgroup_size_control = true,
       .EXT_subpass_merge_feedback = is_volcanic,
       .EXT_texel_buffer_alignment = true,
@@ -431,8 +431,7 @@ static void pvr_physical_device_get_supported_features(
       .vulkanMemoryModel = true,
       .vulkanMemoryModelDeviceScope = true,
       .vulkanMemoryModelAvailabilityVisibilityChains = is_volcanic,
-      /* CXTP silicon / DDK does not expose VS ViewportIndex output cleanly. */
-      .shaderOutputViewportIndex = false,
+      .shaderOutputViewportIndex = is_volcanic,
       .shaderOutputLayer = is_volcanic,
       .subgroupBroadcastDynamicId = true,
 

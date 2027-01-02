@@ -1754,7 +1754,7 @@ struct pvr_volcanic_sub_cmd {
    uint32_t last_ppp_occ_query;
    uint32_t last_ppp_fb_w;
    uint32_t last_ppp_fb_h;
-   uint32_t last_ppp_gs_viewport;
+   uint32_t last_ppp_viewport_index;
    uint64_t last_ppp_fs_pds_blob_off;
    uint64_t last_ppp_fs_tex_pds_code;
    uint64_t last_ppp_fs_tex_pds_data;
@@ -1896,7 +1896,7 @@ struct pvr_volcanic_draw_state {
    uint64_t fs_pc_stale_mask;
    uint32_t dyn_offset_gen[PVR_MAX_DESCRIPTOR_SETS];
    uint64_t gs_out_vbo_va;
-   uint32_t gs_viewport;
+   uint32_t viewport_index;
    uint64_t tess_patch_buf_va; /* Second VA for the fused TES vertex shader. */
    bool is_tess_ibo;
    void *tess_ibo_map;
