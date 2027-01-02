@@ -2833,6 +2833,7 @@ pvr_volcanic_queue_ensure_wait_sync(struct pvr_device *device,
    flush_info.job_num =
       p_atomic_fetch_add(&device->global_cmd_buffer_submit_count, 1);
    flush_info.has_fragment_job = true;
+   flush_info.protected_3d_state_addr = 0U;
    flush_info.geometry.wait = NULL;
    flush_info.geometry.flags = (struct pvr_winsys_geometry_state_flags){
       .is_first_geometry = true,
@@ -5760,6 +5761,7 @@ static VkResult pvr_volcanic_submit_graphics_sub_cmd(
       .has_stencil_buffer = sub_cmd->zls_has_stencil,
       .is_protected = sub_cmd->is_protected,
    };
+   submit_info.protected_3d_state_addr = 0U;
    if (sub_cmd->is_protected) {
       assert(render_ctx->protected_state_3d_bo);
       submit_info.protected_3d_state_addr =
