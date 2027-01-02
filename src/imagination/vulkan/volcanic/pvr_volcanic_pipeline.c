@@ -71,7 +71,7 @@
 #define PVR_VOLCANIC_FS_VARIANTS_CACHE_MAGIC   0x5056434cU /* "PVCL" */
 /* One for each shader stage, which is added to it. */
 #define PVR_VOLCANIC_GPL_NIR_CACHE_MAGIC       0x50564e00U
-#define PVR_VOLCANIC_CACHE_VERSION             66U
+#define PVR_VOLCANIC_CACHE_VERSION             67U
 
 /* Caches for VK_KHR_pipeline_binary that only live for one pipeline. Every
  * entry is a pipeline binary.
@@ -465,6 +465,7 @@ struct pvr_volcanic_gfx_aux_cache_header {
    bool tess_has_gs;
    bool tess_eval_vs;
    bool tess_use_global_vs;
+   bool cons_vs;
    uint8_t tess_domain;
    uint8_t tess_spacing;
    uint8_t tess_grid_level;
@@ -1229,7 +1230,8 @@ struct pvr_volcanic_gfx_fs_wire_header {
 #define PVR_VOLCANIC_GFX_AUX_FLAG_TESS_HAS_GS          (1U << 5)
 #define PVR_VOLCANIC_GFX_AUX_FLAG_TESS_EVAL_VS         (1U << 6)
 #define PVR_VOLCANIC_GFX_AUX_FLAG_TESS_USE_GLOBAL_VS   (1U << 7)
-#define PVR_VOLCANIC_GFX_AUX_FLAG_MASK                 0xffU
+#define PVR_VOLCANIC_GFX_AUX_FLAG_CONS_VS              (1U << 8)
+#define PVR_VOLCANIC_GFX_AUX_FLAG_MASK                 0x1ffU
 
 struct pvr_volcanic_gfx_aux_cache_wire_header {
    uint32_t magic;
@@ -1240,8 +1242,8 @@ struct pvr_volcanic_gfx_aux_cache_wire_header {
    uint32_t gs_out_dwords;
    uint32_t vs_gs_out_va_start;
    uint32_t vs_gs_out_va_count;
-   uint8_t flags;
-   uint8_t pad[3];
+   uint16_t flags;
+   uint8_t pad[2];
 };
 
 struct pvr_volcanic_gfx_aux_gs_wire {
@@ -1270,6 +1272,9 @@ struct pvr_volcanic_gfx_aux_tess_wire {
    uint32_t tess_tes_out_dwords;
    uint32_t tess_patch_buf_total_dw;
 };
+
+static bool
+pvr_volcanic_wants_cons_vs(const struct pvr_volcanic_pipeline *pipeline);
 
 static bool
 pvr_volcanic_cs_cache_header_size(const struct pvr_volcanic_cs_cache_header *hdr,
@@ -2554,6 +2559,8 @@ pvr_volcanic_serialize_gfx_aux_header(uint8_t *dst,
       wire.flags |= PVR_VOLCANIC_GFX_AUX_FLAG_TESS_EVAL_VS;
    if (aux_hdr->tess_use_global_vs)
       wire.flags |= PVR_VOLCANIC_GFX_AUX_FLAG_TESS_USE_GLOBAL_VS;
+   if (aux_hdr->cons_vs)
+      wire.flags |= PVR_VOLCANIC_GFX_AUX_FLAG_CONS_VS;
 
    size_t off = 0U;
    pvr_cache_write_bytes(dst, &off, &wire, sizeof(wire));
@@ -2621,7 +2628,7 @@ pvr_volcanic_deserialize_gfx_aux_header(const uint8_t *data,
       return false;
    if (wire.magic != PVR_VOLCANIC_GFX_AUX_CACHE_MAGIC ||
        wire.total_size != aux_size ||
-       wire.pad[0] != 0U || wire.pad[1] != 0U || wire.pad[2] != 0U ||
+       wire.pad[0] != 0U || wire.pad[1] != 0U ||
        (wire.flags & ~PVR_VOLCANIC_GFX_AUX_FLAG_MASK) != 0U ||
        (wire.sub_pipe_mask &
         ~((1U << PVR_VOLCANIC_GFX_AUX_PIPE_COUNT) - 1U)) != 0U)
@@ -2642,6 +2649,7 @@ pvr_volcanic_deserialize_gfx_aux_header(const uint8_t *data,
       (wire.flags & PVR_VOLCANIC_GFX_AUX_FLAG_TESS_EVAL_VS) != 0U;
    aux_hdr->tess_use_global_vs =
       (wire.flags & PVR_VOLCANIC_GFX_AUX_FLAG_TESS_USE_GLOBAL_VS) != 0U;
+   aux_hdr->cons_vs = (wire.flags & PVR_VOLCANIC_GFX_AUX_FLAG_CONS_VS) != 0U;
    aux_hdr->sub_pipe_mask = wire.sub_pipe_mask;
    memcpy(aux_hdr->sub_pipe_blob_size, wire.sub_pipe_blob_size,
           sizeof(aux_hdr->sub_pipe_blob_size));
@@ -2902,7 +2910,8 @@ pvr_volcanic_hash_graphics_pipeline(struct pvr_device *device,
    uint32_t magic = PVR_VOLCANIC_GFX_CACHE_MAGIC;
    uint32_t version = PVR_VOLCANIC_CACHE_VERSION;
    uint64_t bvnc = pvr_get_packed_bvnc(&device->pdevice->dev_info);
-   const bool has_aux_stages = (tcs_stage || tes_stage || gs_stage);
+   const bool has_aux_stages =
+      tcs_stage || tes_stage || gs_stage || pvr_volcanic_wants_cons_vs(pipeline);
    uint8_t vs_robust =
       (vs_stage && pvr_volcanic_pipeline_robust_buffer_access(
                       device, info->pNext, vs_stage->pNext))
@@ -2987,6 +2996,10 @@ pvr_volcanic_hash_graphics_pipeline(struct pvr_device *device,
    }
    _mesa_blake3_update(&ctx, attrib_fmts, sizeof(attrib_fmts));
 
+   const uint32_t cons = pipeline->graphics.conservative |
+                         (pipeline->graphics.conservative &&
+                          pipeline->graphics.provoking_last) << 1;
+   _mesa_blake3_update(&ctx, &cons, sizeof(cons));
    if (has_aux_stages) {
       /* Compute-lowered TCS/TES/GS bake topology, vertex binding/offset/rate/divisor,
        * tessellation state, and compute codegen knobs into the generated CS pipelines. */
@@ -11893,6 +11906,39 @@ static bool pvr_volcanic_provoking_last(const VkPipelineRasterizationStateCreate
    return pv && pv->provokingVertexMode == VK_PROVOKING_VERTEX_MODE_LAST_VERTEX_EXT;
 }
 
+static void
+pvr_volcanic_capture_conservative(struct pvr_volcanic_pipeline *pipeline,
+                                  const VkPipelineRasterizationStateCreateInfo *rs)
+{
+   const VkPipelineRasterizationConservativeStateCreateInfoEXT *cons =
+      vk_find_struct_const(rs->pNext,
+                           PIPELINE_RASTERIZATION_CONSERVATIVE_STATE_CREATE_INFO_EXT);
+   pipeline->graphics.conservative =
+      cons && cons->conservativeRasterizationMode ==
+                 VK_CONSERVATIVE_RASTERIZATION_MODE_OVERESTIMATE_EXT;
+   pipeline->graphics.cons_extra_size =
+      pipeline->graphics.conservative ? cons->extraPrimitiveOverestimationSize : 0.0f;
+}
+
+/* Only says something about pipelines without tessellation or geometry. */
+static bool
+pvr_volcanic_wants_cons_vs(const struct pvr_volcanic_pipeline *pipeline)
+{
+   if (!pipeline->graphics.conservative)
+      return false;
+
+   switch (pipeline->graphics.topology) {
+   case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST:
+   case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP:
+   case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN:
+   case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST_WITH_ADJACENCY:
+   case VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP_WITH_ADJACENCY:
+      return true;
+   default:
+      return false;
+   }
+}
+
 static bool
 pvr_volcanic_bresenham_lines(const VkPipelineRasterizationStateCreateInfo *rs)
 {
@@ -11932,6 +11978,7 @@ static void pvr_volcanic_gpl_capture_pre_rast_state(
                               PIPELINE_RASTERIZATION_DEPTH_CLIP_STATE_CREATE_INFO_EXT);
       pipeline->graphics.rasterizer_discard = rs->rasterizerDiscardEnable == VK_TRUE;
       pipeline->graphics.provoking_last = pvr_volcanic_provoking_last(rs);
+      pvr_volcanic_capture_conservative(pipeline, rs);
       pipeline->graphics.polygon_mode = rs->polygonMode;
       pipeline->graphics.cull_mode = rs->cullMode;
       pipeline->graphics.front_face = rs->frontFace;
@@ -12212,6 +12259,8 @@ static VkResult pvr_volcanic_gpl_merge_library(
    if (lf & VK_GRAPHICS_PIPELINE_LIBRARY_PRE_RASTERIZATION_SHADERS_BIT_EXT) {
       dst->graphics.rasterizer_discard = src->graphics.rasterizer_discard;
       dst->graphics.provoking_last = src->graphics.provoking_last;
+      dst->graphics.conservative = src->graphics.conservative;
+      dst->graphics.cons_extra_size = src->graphics.cons_extra_size;
       dst->graphics.polygon_mode = src->graphics.polygon_mode;
       dst->graphics.cull_mode = src->graphics.cull_mode;
       dst->graphics.front_face = src->graphics.front_face;
@@ -15182,7 +15231,8 @@ static VkResult pvr_volcanic_gpl_link_lto(
    };
    pvr_volcanic_init_linked_outputs(pipeline, &fs_data);
    const pco_data lto_fs_data_init = fs_data;
-   const bool lto_has_aux = tcs_nir || tes_nir || gs_nir;
+   const bool lto_has_aux =
+      tcs_nir || tes_nir || gs_nir || pvr_volcanic_wants_cons_vs(pipeline);
 
    if (fs_nir) {
       pco_preprocess_nir(ctx, fs_nir, &fs_data);
@@ -15264,6 +15314,13 @@ static VkResult pvr_volcanic_gpl_link_lto(
          return res;
       pipeline->graphics.vs_nir_instr_count = pvr_volcanic_count_nir_instrs(vs_nir);
    } else if (vs_nir) {
+      if (pvr_volcanic_wants_cons_vs(pipeline)) {
+         const nir_shader *nirs[] = { vs_nir };
+         pvr_volcanic_gather_pre_rast_hazard_info(pipeline, nirs, 1, vs_layout);
+         pvr_volcanic_build_cons_vs(device, pipeline, vs_nir, fs_nir,
+                                    pipeline->graphics.lto_vs_robust, mem_ctx,
+                                    &vs_nir, &vs_data);
+      }
       pco_preprocess_nir(ctx, vs_nir, &vs_data);
       pvr_volcanic_scan_graphics_storage(pipeline, vs_nir, vs_layout);
       VkResult res = pvr_volcanic_lower_xfb(vs_nir, &vs_data, pipeline);
@@ -15766,7 +15823,7 @@ static VkResult pvr_volcanic_create_gpl_pipeline(
             vk_pipeline_layout_unref(&device->vk, pipeline->graphics.vs_layout);
          pipeline->graphics.vs_layout = vk_pipeline_layout_ref(pipeline->layout);
       }
-      bool has_pre_rast_compute_stages = false;
+      bool has_pre_rast_compute_stages = pipeline->graphics.conservative;
       for (uint32_t s = 0U; info->pStages && s < info->stageCount; s++) {
          if (info->pStages[s].stage == VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT ||
              info->pStages[s].stage == VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT ||
@@ -15927,7 +15984,7 @@ pvr_volcanic_link_gpl_pipeline(struct pvr_device *device,
        !(pipeline->graphics.stage_mask & VK_SHADER_STAGE_FRAGMENT_BIT));
    const bool has_pre_rast_compute_lto =
       (pipeline->graphics.lto_tcs_nir_blob && pipeline->graphics.lto_tes_nir_blob) ||
-      pipeline->graphics.lto_gs_nir_blob != NULL;
+      pipeline->graphics.lto_gs_nir_blob != NULL || pipeline->graphics.conservative;
    const bool depth_only_vs_lto =
       depth_only_lto && !late_vi &&
       !has_pre_rast_compute_lto &&
@@ -16331,6 +16388,7 @@ VkResult PVR_PER_ARCH(CreateGraphicsPipelines)(
                                  PIPELINE_RASTERIZATION_DEPTH_CLIP_STATE_CREATE_INFO_EXT);
          pipeline->graphics.rasterizer_discard = rs->rasterizerDiscardEnable == VK_TRUE;
          pipeline->graphics.provoking_last = pvr_volcanic_provoking_last(rs);
+         pvr_volcanic_capture_conservative(pipeline, rs);
          pipeline->graphics.polygon_mode = rs->polygonMode;
          pipeline->graphics.cull_mode = rs->cullMode;
          pipeline->graphics.front_face = rs->frontFace;
@@ -16485,7 +16543,8 @@ VkResult PVR_PER_ARCH(CreateGraphicsPipelines)(
             has_unsupported_stages = true;
       }
       const bool has_aux_stages =
-         tcs_stage_info || tes_stage_info || gs_stage_info;
+         tcs_stage_info || tes_stage_info || gs_stage_info ||
+         pvr_volcanic_wants_cons_vs(pipeline);
 
       nir_shader *vs_nir = NULL;
       nir_shader *tcs_nir = NULL;
@@ -16839,6 +16898,7 @@ VkResult PVR_PER_ARCH(CreateGraphicsPipelines)(
                      pipeline->graphics.tess_has_gs = aux_hdr.tess_has_gs;
                      pipeline->graphics.tess_eval_vs = aux_hdr.tess_eval_vs;
                      pipeline->graphics.tess_use_global_vs = aux_hdr.tess_use_global_vs;
+                     pipeline->graphics.cons_vs = aux_hdr.cons_vs;
                      pipeline->graphics.tess_domain = aux_hdr.tess_domain;
                      pipeline->graphics.tess_spacing = aux_hdr.tess_spacing;
                      pipeline->graphics.tess_grid_level = aux_hdr.tess_grid_level;
@@ -16965,7 +17025,7 @@ VkResult PVR_PER_ARCH(CreateGraphicsPipelines)(
          pipeline->graphics.stage_mask |= stage_info->stage;
          if (stage_info->stage == VK_SHADER_STAGE_VERTEX_BIT) {
             vs_stage_robust = stage_robust;
-            if (gs_stage_info || tcs_stage_info || tes_stage_info) {
+            if (has_aux_stages) {
                /* Keep raw VS NIR for compute-lowered Tess / VS+GS fusion below. */
                vs_nir = nir;
                pvr_volcanic_scan_graphics_storage(pipeline, vs_nir,
@@ -17096,6 +17156,25 @@ VkResult PVR_PER_ARCH(CreateGraphicsPipelines)(
                                                 pipeline->layout, mem_ctx);
          if (result != VK_SUCCESS)
             goto fail;
+         pipeline->graphics.vs_nir_instr_count =
+            pvr_volcanic_count_nir_instrs(vs_nir);
+      } else if (result == VK_SUCCESS && vs_nir && has_aux_stages) {
+         const nir_shader *nirs[] = { vs_nir };
+         pvr_volcanic_gather_pre_rast_hazard_info(pipeline, nirs, 1, pipeline->layout);
+         vs_data.common.robust_buffer_access = vs_stage_robust;
+         const bool cons_vs =
+            pvr_volcanic_build_cons_vs(device, pipeline, vs_nir, fs_nir, vs_stage_robust,
+                                       mem_ctx, &vs_nir, &vs_data);
+         pco_preprocess_nir(ctx, vs_nir, &vs_data);
+         result = pvr_volcanic_lower_xfb(vs_nir, &vs_data, pipeline);
+         if (result != VK_SUCCESS)
+            goto fail;
+         result = pvr_volcanic_init_descriptors(device, &vs_data, vs_nir,
+                                                pipeline->layout, mem_ctx);
+         if (result != VK_SUCCESS)
+            goto fail;
+         if (!cons_vs)
+            pvr_volcanic_init_vertex_data(&vs_data, info);
          pipeline->graphics.vs_nir_instr_count =
             pvr_volcanic_count_nir_instrs(vs_nir);
       }
@@ -17594,6 +17673,7 @@ VkResult PVR_PER_ARCH(CreateGraphicsPipelines)(
             aux_hdr.tess_has_gs = pipeline->graphics.tess_has_gs;
             aux_hdr.tess_eval_vs = pipeline->graphics.tess_eval_vs;
             aux_hdr.tess_use_global_vs = pipeline->graphics.tess_use_global_vs;
+            aux_hdr.cons_vs = pipeline->graphics.cons_vs;
             aux_hdr.tess_domain = pipeline->graphics.tess_domain;
             aux_hdr.tess_spacing = pipeline->graphics.tess_spacing;
             aux_hdr.tess_grid_level = pipeline->graphics.tess_grid_level;

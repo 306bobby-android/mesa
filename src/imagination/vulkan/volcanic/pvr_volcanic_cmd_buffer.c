@@ -15174,9 +15174,11 @@ pvr_volcanic_build_stage_sh_pds_slow(
       assert(start + pipe->graphics.vs_gs_out_va_count <= total_sh_dw);
       sh_buf[start + 0U] = (uint32_t)cmd_buffer->draw.gs_out_vbo_va;
       sh_buf[start + 1U] = (uint32_t)(cmd_buffer->draw.gs_out_vbo_va >> 32);
-      if (pipe->graphics.tess_eval_vs) {
-         sh_buf[start + 2U] = (uint32_t)cmd_buffer->draw.tess_patch_buf_va;
-         sh_buf[start + 3U] = (uint32_t)(cmd_buffer->draw.tess_patch_buf_va >> 32);
+      if (pipe->graphics.vs_gs_out_va_count > 2U) {
+         const uint64_t va = pipe->graphics.tess_eval_vs ? cmd_buffer->draw.tess_patch_buf_va
+                                                         : cmd_buffer->draw.cons_params_va;
+         sh_buf[start + 2U] = (uint32_t)va;
+         sh_buf[start + 3U] = (uint32_t)(va >> 32);
       }
    }
    const uint64_t zero_va =
@@ -16158,7 +16160,7 @@ pvr_volcanic_compute_last_vbo_safe_range(
    *max_safe_vtx_offset_out = 0U;
    *ignore_first_instance_out = false;
 
-   if (pipe->graphics.has_gs || pipe->graphics.is_tess ||
+   if (pipe->graphics.has_gs || pipe->graphics.is_tess || pipe->graphics.cons_vs ||
        pipe->graphics.vertex_pds_info.has_base_vertex ||
        key_vtx_offset != 0 || !pipe->graphics.vertex_attrib_count)
       return;
@@ -16273,6 +16275,63 @@ pvr_volcanic_repeats_viewports(const struct pvr_volcanic_pipeline *pipe)
                    pipe->graphics.gs_viewport_dw_plus_one);
 }
 
+static VkPolygonMode draw_polygon_mode(const struct pvr_volcanic_cmd_buffer *cmd)
+{
+   const struct pvr_volcanic_pipeline *pipe = cmd->draw.gfx_pipeline;
+   const struct vk_dynamic_graphics_state *dyn = &cmd->vk.dynamic_graphics_state;
+   return pvr_volcanic_pipe_is_dyn(pipe, MESA_VK_DYNAMIC_RS_POLYGON_MODE) &&
+                BITSET_TEST(dyn->set, MESA_VK_DYNAMIC_RS_POLYGON_MODE)
+             ? dyn->rs.polygon_mode
+             : pipe->graphics.polygon_mode;
+}
+
+/* Strips have edges that are not in the primitives of the draw. */
+static VkPrimitiveTopology cons_topology(const struct pvr_volcanic_cmd_buffer *cmd)
+{
+   return draw_polygon_mode(cmd) == VK_POLYGON_MODE_FILL
+             ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP
+             : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+}
+
+static bool draws_conservative(const struct pvr_volcanic_cmd_buffer *cmd)
+{
+   const struct pvr_volcanic_pipeline *pipe = cmd->draw.gfx_pipeline;
+   return pipe->graphics.conservative && !pipe->graphics.tess_eval_vs &&
+          pipe->graphics.vs_gs_out_va_count > 2U &&
+          draw_polygon_mode(cmd) == VK_POLYGON_MODE_FILL;
+}
+
+static bool
+upload_cons_params(struct pvr_volcanic_cmd_buffer *cmd, const struct pvr_volcanic_pipeline *pipe,
+                   const VkViewport *vps, uint32_t count)
+{
+   /* A touched pixel is half a pixel away from its center at most, which
+    * decides for all samples. The rest makes up for the snapping.
+    */
+   float radius = 0.5f + pipe->graphics.cons_extra_size + 1.0f / 128.0f;
+   if (!draws_conservative(cmd))
+      radius = 0.0f;
+
+   struct pvr_volcanic_cons_viewport out[PVR_VOLCANIC_MAX_VIEWPORTS];
+   const uint32_t used = pipe->graphics.vs_has_viewport ||
+                         pipe->graphics.gs_viewport_dw_plus_one ? ARRAY_SIZE(out) : 1U;
+   for (uint32_t i = 0U; i < used; i++) {
+      const VkViewport *vp = &vps[MIN2(i, count - 1U)];
+      const float w = vp->width * 0.5f, h = vp->height * 0.5f;
+      out[i] = (struct pvr_volcanic_cons_viewport){
+         .scale = { w, h },
+         .offset = { vp->x + w, vp->y + h },
+         .radius = w != 0.0f && h != 0.0f ? radius : 0.0f,
+         .inv_scale = { w != 0.0f ? 1.0f / w : 0.0f, h != 0.0f ? 1.0f / h : 0.0f },
+      };
+   }
+   pvr_dev_addr_t addr;
+   if (!pvr_volcanic_cmd_upload(cmd, used * sizeof(out[0]), 16U, out, &addr))
+      return false;
+   cmd->draw.cons_params_va = addr.addr;
+   return true;
+}
+
 static void pvr_volcanic_emit_viewport_draw(
    struct pvr_volcanic_cmd_buffer *cmd_buffer,
    struct pvr_volcanic_sub_cmd *sub_cmd,
@@ -16312,6 +16371,11 @@ static void pvr_volcanic_emit_viewport_draw(
    } else {
       vps[0] = (VkViewport){ 0, 0, fb_w, fb_h, 0, 1 };
    }
+
+   if (pipe && pipe->graphics.conservative && pipe->graphics.vs_gs_out_va_count > 2U &&
+       !pipe->graphics.tess_eval_vs &&
+       !upload_cons_params(cmd_buffer, pipe, vps, vp_count))
+      return;
 
    uint32_t sc_count = 1U;
    VkRect2D scs[PVR_VOLCANIC_MAX_VIEWPORTS];
@@ -16529,6 +16593,8 @@ static void pvr_volcanic_emit_viewport_draw(
    const VkPrimitiveTopology topology =
       (pipe && pipe->graphics.has_gs)
          ? pipe->graphics.gs_output_topology
+         : (pipe && pipe->graphics.cons_vs)
+            ? cons_topology(cmd_buffer)
          : (pipe && pipe->graphics.is_tess)
             ? pipe->graphics.topology
             : ((pvr_volcanic_pipe_is_dyn(pipe, MESA_VK_DYNAMIC_IA_PRIMITIVE_TOPOLOGY) &&
@@ -17347,9 +17413,10 @@ static void pvr_volcanic_emit_viewport_draw(
          .output_clip_planes = pipe ? pipe->graphics.vs_output_clip_planes : 0U,
          .winding_ccw = (front_face == VK_FRONT_FACE_COUNTER_CLOCKWISE),
          .single_sampled_prim =
-            pipe && pipe->graphics.bresenham_lines &&
-            (objtype == VOLCANIC_TA_OBJTYPE_LINE ||
-             objtype == VOLCANIC_TA_OBJTYPE_LINE_FILLED_TRIANGLE),
+            pipe && (draws_conservative(cmd_buffer) ||
+                     (pipe->graphics.bresenham_lines &&
+                      (objtype == VOLCANIC_TA_OBJTYPE_LINE ||
+                       objtype == VOLCANIC_TA_OBJTYPE_LINE_FILLED_TRIANGLE))),
          .pres_prim_id_mode = generate_prim_id || bisect_ppp_prim_id ||
                               bisect_ppp_mode_words,
          .clip_mode = clip_mode,
@@ -17705,7 +17772,7 @@ static void pvr_volcanic_emit_viewport_draw(
     * (sorted by vi_start, coalescing adjacent attributes sharing the same
     * binding with contiguous byte offsets & vi slots up to 8 dwords). */
    if (pipe && has_vs_pds &&
-       ((!pipe->graphics.has_gs && !pipe->graphics.is_tess &&
+       ((!pipe->graphics.has_gs && !pipe->graphics.is_tess && !pipe->graphics.cons_vs &&
          pipe->graphics.vertex_attrib_count) ||
         pipe->graphics.vertex_pds_info.has_base_vertex ||
         pipe->graphics.vertex_pds_info.has_base_instance || pipe->graphics.vertex_pds_info.has_draw_id ||
@@ -17748,7 +17815,7 @@ static void pvr_volcanic_emit_viewport_draw(
             : 0U;
       int8_t binding_map[PVR_VOLCANIC_MAX_VERTEX_BINDINGS];
       bool binding_map_valid = false;
-      if (!pipe->graphics.has_gs && !pipe->graphics.is_tess &&
+      if (!pipe->graphics.has_gs && !pipe->graphics.is_tess && !pipe->graphics.cons_vs &&
           pipe->graphics.vertex_attrib_count) {
          bool check_vtx = key_vtx_offset != vtx_offset && vtx_offset > 0;
          bool check_inst = key_first_instance != first_instance;
@@ -21160,7 +21227,8 @@ static void pvr_volcanic_draw(struct pvr_volcanic_cmd_buffer *cmd_buffer,
    bool capture = cmd_buffer->xfb.active && cmd_buffer->draw.gfx_pipeline &&
                   cmd_buffer->draw.gfx_pipeline->graphics.has_xfb;
    bool split = capture || (cmd_buffer->draw.gfx_pipeline &&
-                cmd_buffer->draw.gfx_pipeline->graphics.split_instances);
+                cmd_buffer->draw.gfx_pipeline->graphics.split_instances &&
+                !cmd_buffer->draw.gfx_pipeline->graphics.cons_vs);
    if (!count || !instance_count)
       return;
    if (indexed && !cmd_buffer->draw.index_buffer &&
@@ -21472,6 +21540,7 @@ match_line_style(struct pvr_volcanic_cmd_buffer *cmd,
 
    const VkPrimitiveTopology topology =
       pipe->graphics.has_gs    ? pipe->graphics.gs_output_topology
+      : pipe->graphics.cons_vs ? cons_topology(cmd)
       : pipe->graphics.is_tess ? pipe->graphics.topology
                                : draw_topology(cmd);
    const VkPolygonMode polygon_mode =
@@ -21597,7 +21666,9 @@ record_view_op(struct pvr_volcanic_cmd_buffer *cmd,
    sub->serial_indirect |= op != PVR_VOLCANIC_DRAW_INDIRECT || cmd->xfb.active ||
                            counting_active(cmd) ||
                            (cmd->render_pass && cmd->render_pass->has_dependencies) ||
-                           (cmd->draw.gfx_pipeline && cmd->draw.gfx_pipeline->graphics.has_gs);
+                           (cmd->draw.gfx_pipeline &&
+                            (cmd->draw.gfx_pipeline->graphics.has_gs ||
+                             cmd->draw.gfx_pipeline->graphics.cons_vs));
    invalidate_draw_packets(sub);
    struct pvr_volcanic_indirect_draw *draw =
       util_dynarray_grow(&sub->indirect_draws, struct pvr_volcanic_indirect_draw, 1);
@@ -23247,7 +23318,8 @@ pvr_volcanic_fill_gs_params(const struct pvr_volcanic_cmd_buffer *cmd,
       (pvr_volcanic_pipe_is_dyn(pipe, MESA_VK_DYNAMIC_IA_PRIMITIVE_TOPOLOGY) &&
        BITSET_TEST(dyn->set, MESA_VK_DYNAMIC_IA_PRIMITIVE_TOPOLOGY))
          ? dyn->ia.primitive_topology
-         : pipe->graphics.gs_input_topology;
+      : pipe->graphics.cons_vs ? pipe->graphics.topology
+                               : pipe->graphics.gs_input_topology;
    const bool prim_restart =
       (pvr_volcanic_pipe_is_dyn(pipe, MESA_VK_DYNAMIC_IA_PRIMITIVE_RESTART_ENABLE) &&
        BITSET_TEST(dyn->set, MESA_VK_DYNAMIC_IA_PRIMITIVE_RESTART_ENABLE))
@@ -23714,6 +23786,40 @@ static void end_cond_packets(struct pvr_volcanic_sub_cmd *subs)
    }
 }
 
+static bool draws_cons_vs(const struct pvr_volcanic_cmd_buffer *cmd)
+{
+   return cmd->draw.gfx_pipeline && cmd->draw.gfx_pipeline->graphics.cons_vs;
+}
+
+static VkResult
+pvr_volcanic_gs_remove_restarts(struct pvr_volcanic_cmd_buffer *cmd,
+                                struct pvr_volcanic_gs_params *params,
+                                uint32_t first, uint32_t count);
+
+/* Draws with restarts need the indices, so they have to wait for the submit. */
+static void cons_draw(struct pvr_volcanic_cmd_buffer *cmd, bool indexed,
+                      uint32_t count, uint32_t instances, uint32_t first,
+                      int32_t vertex_offset, uint32_t first_instance, uint32_t draw_id)
+{
+   struct pvr_volcanic_gs_params params;
+   if (!instances || (indexed && !cmd->draw.index_buffer) ||
+       !pvr_volcanic_fill_gs_params(cmd, cmd->draw.gfx_pipeline, indexed, count, first,
+                                    vertex_offset, first_instance, draw_id, &params))
+      return;
+   if (indexed && params.prim_restart) {
+      cmd->status = pvr_volcanic_gs_remove_restarts(cmd, &params, first, count);
+      if (cmd->status != VK_SUCCESS || !params.prim_count)
+         return;
+   }
+   params.slot_count = cons_topology(cmd) == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP
+                          ? PVR_VOLCANIC_CONS_STRIP_VERTICES : 3U;
+   pvr_dev_addr_t addr;
+   if (!pvr_volcanic_cmd_upload(cmd, sizeof(params), 64U, &params, &addr))
+      return;
+   cmd->draw.gs_out_vbo_va = addr.addr;
+   pvr_volcanic_draw(cmd, false, params.prim_count * params.slot_count, instances, 0U, 0, 0U, draw_id);
+}
+
 static void record_direct_draw(struct pvr_volcanic_cmd_buffer *cmd, bool indexed,
                                uint32_t count, uint32_t instances, uint32_t first,
                                int32_t vertex_offset, uint32_t first_instance)
@@ -23732,7 +23838,8 @@ static void record_direct_draw(struct pvr_volcanic_cmd_buffer *cmd, bool indexed
    }
    if (!cmd->xfb.active && !is_tess && !(cond && counting_active(cmd)) &&
        !(cmd->draw.gfx_pipeline && cmd->draw.gfx_pipeline->graphics.has_gs) &&
-       !(counting_active(cmd) && cmd->draw.gfx_pipeline && indexed && draw_primitive_restart(cmd))) {
+       !((counting_active(cmd) || draws_cons_vs(cmd)) && cmd->draw.gfx_pipeline && indexed &&
+         draw_primitive_restart(cmd))) {
       struct pvr_volcanic_sub_cmd *subs =
          cond ? prepare_draw_op(cmd, PVR_VOLCANIC_COND_PACKETS) : ensure_draw_sub_cmd(cmd);
       if (!subs || (cond && !begin_cond_packets(cmd, subs)))
@@ -23745,7 +23852,11 @@ static void record_direct_draw(struct pvr_volcanic_cmd_buffer *cmd, bool indexed
             count_raster_primitives(cmd, prims);
          }
       }
-      pvr_volcanic_draw(cmd, indexed, count, instances, first, vertex_offset, first_instance, 0);
+      if (draws_cons_vs(cmd))
+         cons_draw(cmd, indexed, count, instances, first, vertex_offset, first_instance, 0);
+      else
+         pvr_volcanic_draw(cmd, indexed, count, instances, first, vertex_offset,
+                           first_instance, 0);
       if (cond)
          end_cond_packets(subs);
       return;
@@ -23893,7 +24004,8 @@ static bool try_append_indirect(struct pvr_volcanic_cmd_buffer *cmd,
    if (cmd->status != VK_SUCCESS || !sub || sub->next_view || !sub->indirect_draws.size ||
        sub->has_xfb_writes || sub->uses_barrier || cmd->xfb.active || counting_active(cmd) ||
        cmd->push_set_gfx.bound || !pipe || pipe->graphics.is_tess ||
-       pipe->graphics.has_gs || pipe->graphics.vertex_pds_info.has_draw_id ||
+       pipe->graphics.has_gs || pipe->graphics.cons_vs ||
+       pipe->graphics.vertex_pds_info.has_draw_id ||
        !buffer || !buffer->vma || !buffer->vma->bo || !buffer->vma->bo->cpu_accessible)
       return false;
 
@@ -23947,7 +24059,7 @@ pvr_volcanic_try_hw_non_indexed_indirect(struct pvr_volcanic_cmd_buffer *cmd,
       pvr_volcanic_diag_set_ind_reason(rsn_out, PVR_DIAG_IND_XFB);
       return false;
    }
-   if (pipe->graphics.has_gs) {
+   if (pipe->graphics.has_gs || pipe->graphics.cons_vs) {
       pvr_volcanic_diag_set_ind_reason(rsn_out, PVR_DIAG_IND_GS);
       return false;
    }
@@ -24072,7 +24184,7 @@ pvr_volcanic_try_hw_indexed_indirect(struct pvr_volcanic_cmd_buffer *cmd,
       pvr_volcanic_diag_set_ind_reason(rsn_out, PVR_DIAG_IND_XFB);
       return false;
    }
-   if (pipe->graphics.has_gs) {
+   if (pipe->graphics.has_gs || pipe->graphics.cons_vs) {
       pvr_volcanic_diag_set_ind_reason(rsn_out, PVR_DIAG_IND_GS);
       return false;
    }
@@ -24968,6 +25080,10 @@ pvr_volcanic_gs_remove_restarts(struct pvr_volcanic_cmd_buffer *cmd,
    const uint32_t restart = UINT32_MAX >> (32 - 8 * width);
    uint32_t v[6];
    const unsigned n = input_primitive_vertices(topology, 0, 1, v);
+   const bool last = draws_cons_vs(cmd) && cmd->draw.gfx_pipeline->graphics.provoking_last;
+   const bool fan = topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN;
+   const bool strip = topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP ||
+                      topology == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP_WITH_ADJACENCY;
 
    count = params->index_count > first ? MIN2(count, params->index_count - first) : 0;
    const uint32_t max_prims = pvr_volcanic_gs_prim_count(topology, count);
@@ -24993,8 +25109,11 @@ pvr_volcanic_gs_remove_restarts(struct pvr_volcanic_cmd_buffer *cmd,
          const uint32_t prims = pvr_volcanic_gs_prim_count(topology, end - start);
          for (uint32_t p = 0; p < prims; ++p) {
             input_primitive_vertices(topology, p, prims, v);
+            /* The last vertex provokes in a list. */
+            const unsigned turn =
+               last && (fan || (strip && p % 2)) ? n - n / 3 : 0;
             for (unsigned k = 0; k < n; ++k)
-               *out++ = read_index(indices, width, start + v[k]);
+               *out++ = read_index(indices, width, start + v[(k + turn) % n]);
          }
          params->prim_count += prims;
       }
@@ -25033,8 +25152,12 @@ pvr_volcanic_expand_graphics_draw(struct pvr_volcanic_cmd_buffer *cmd,
          count_input(cmd, (uint64_t)count * instances, prims * instances);
          count_raster_primitives(cmd, prims * instances);
       }
-      pvr_volcanic_draw(cmd, indexed, count, instances, first, vertex_offset,
-                        first_instance, draw_id);
+      if (pipe && pipe->graphics.cons_vs)
+         cons_draw(cmd, indexed, count, instances, first, vertex_offset, first_instance,
+                   draw_id);
+      else
+         pvr_volcanic_draw(cmd, indexed, count, instances, first, vertex_offset,
+                           first_instance, draw_id);
       return;
    }
    if (!count || !instances)

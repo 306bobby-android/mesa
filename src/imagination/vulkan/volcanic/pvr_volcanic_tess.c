@@ -3610,6 +3610,33 @@ pvr_volcanic_build_tess_shaders(struct pvr_device *device,
                               pco_data *post_tess_vs_data_out)
 {
    pco_ctx *ctx = device->pdevice->pco_ctx;
+   const bool points = tes_nir->info.tess.point_mode || tcs_nir->info.tess.point_mode;
+
+   /* Conservative rasterization needs separate triangles to work with. The
+    * layer is not something the generic shader can pass on.
+    */
+   if (pipeline->graphics.conservative && !gs_nir && !points &&
+       nir_find_variable_with_location(tes_nir, nir_var_shader_out, VARYING_SLOT_POS) &&
+       tes_nir->info.tess._primitive_mode != TESS_PRIMITIVE_ISOLINES &&
+       tcs_nir->info.tess._primitive_mode != TESS_PRIMITIVE_ISOLINES &&
+       !tes_nir->info.has_transform_feedback_varyings &&
+       !nir_find_variable_with_location(tes_nir, nir_var_shader_out, VARYING_SLOT_LAYER)) {
+      gs_nir = nir_create_passthrough_gs(
+         pco_ctx_nir_options(ctx), tes_nir, MESA_PRIM_TRIANGLES, MESA_PRIM_TRIANGLE_STRIP,
+         false, false, fs_nir && pvr_volcanic_reads_prim_id(fs_nir));
+      ralloc_steal(mem_ctx, gs_nir);
+      nir_variable *prim_id = nir_find_variable_with_location(
+         gs_nir, nir_var_shader_in, VARYING_SLOT_PRIMITIVE_ID);
+      if (prim_id) {
+         prim_id->data.mode = nir_var_system_value;
+         prim_id->data.location = SYSTEM_VALUE_PRIMITIVE_ID;
+         nir_fixup_deref_modes(gs_nir);
+      }
+      gs_nir->info.clip_distance_array_size = tes_nir->info.clip_distance_array_size;
+      gs_nir->info.cull_distance_array_size = tes_nir->info.cull_distance_array_size;
+      gs_robust = tes_robust;
+      pipeline->graphics.gs_subgroup_size = pipeline->graphics.tes_subgroup_size;
+   }
 
    const uint32_t tcs_out_cp = tcs_nir->info.tess.tcs_vertices_out
       ? tcs_nir->info.tess.tcs_vertices_out
@@ -3846,9 +3873,12 @@ pvr_volcanic_build_tess_shaders(struct pvr_device *device,
       (final_nir->xfb_info->streams_written & BITFIELD_BIT(0)) &&
       final_nir->xfb_info->output_count > 0U;
    const uint32_t out_va_sh_start = has_xfb ? PVR_VOLCANIC_XFB_SH_COUNT : 0U;
+   const bool conservative = pipeline->graphics.conservative && gs_nir &&
+                             pvr_gs_find_slot(final_out_tbl, VARYING_SLOT_POS) &&
+                             gs_out_topo == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
    if (!post_vs)
       post_vs = pvr_gs_build_post_gs_vs(ctx, pipeline, final_out_tbl, final_nir,
-                                        mem_ctx, out_va_sh_start);
+                                        fs_nir, mem_ctx, out_va_sh_start, conservative);
    if (has_xfb)
       pvr_gs_copy_stream0_xfb_info(post_vs, final_nir);
 
@@ -3887,7 +3917,8 @@ pvr_volcanic_build_tess_shaders(struct pvr_device *device,
 
    pipeline->graphics.topology = final_topo;
    pipeline->graphics.vs_gs_out_va_start = out_va_sh_start;
-   pipeline->graphics.vs_gs_out_va_count = pipeline->graphics.tess_eval_vs ? 4U : 2U;
+   pipeline->graphics.vs_gs_out_va_count =
+      pipeline->graphics.tess_eval_vs || conservative ? 4U : 2U;
 
    if (gs_nir) {
       const uint32_t invocations = MAX2(gs_nir->info.gs.invocations, 1U);

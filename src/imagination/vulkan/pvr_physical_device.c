@@ -237,6 +237,7 @@ static void pvr_physical_device_get_supported_extensions(
       .EXT_calibrated_timestamps = is_volcanic,
       .EXT_color_write_enable = true,
       .EXT_conditional_rendering = is_volcanic,
+      .EXT_conservative_rasterization = is_volcanic,
       .EXT_custom_border_color = true,
       .EXT_debug_marker = true,
       .EXT_depth_clamp_zero_one = true,
@@ -1269,6 +1270,17 @@ static bool pvr_physical_device_get_properties(
          VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_DISABLED_EXT,
       .defaultRobustnessImages =
          VK_PIPELINE_ROBUSTNESS_IMAGE_BEHAVIOR_DISABLED_EXT,
+
+      /* VK_EXT_conservative_rasterization */
+      .primitiveOverestimationSize = 0.0f,
+      .maxExtraPrimitiveOverestimationSize = 0.75f,
+      .extraPrimitiveOverestimationSizeGranularity = 0.25f,
+      .primitiveUnderestimation = false,
+      .conservativePointAndLineRasterization = false,
+      .degenerateTrianglesRasterized = false,
+      .degenerateLinesRasterized = false,
+      .fullyCoveredFragmentShaderInputVariable = false,
+      .conservativeRasterizationPostDepthCoverage = false,
 
       /* VK_EXT_provoking_vertex */
       .provokingVertexModePerPipeline = true,

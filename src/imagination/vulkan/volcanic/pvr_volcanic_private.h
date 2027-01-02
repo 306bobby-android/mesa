@@ -573,6 +573,11 @@ struct pvr_volcanic_pipeline {
          uint32_t vs_f32_npc;
          uint32_t vs_f32_flat;
 
+         /* Conservative rasterization, done by the last vertex stage. */
+         bool conservative;
+         bool cons_vs; /* Fetches its own vertices, see cons_draw. */
+         float cons_extra_size;
+
          /* Compute-lowered geometry shader state (VK_SHADER_STAGE_GEOMETRY_BIT). */
          bool has_gs;
          VkPrimitiveTopology gs_input_topology;
@@ -1900,6 +1905,7 @@ struct pvr_volcanic_draw_state {
    uint32_t viewport_index;
    uint32_t draw_id; /* Added to the index within indirect draws. */
    uint64_t tess_patch_buf_va; /* Second VA for the fused TES vertex shader. */
+   uint64_t cons_params_va; /* And for conservative rasterization. */
    bool is_tess_ibo;
    void *tess_ibo_map;
 };
@@ -3234,6 +3240,17 @@ struct pvr_volcanic_gs_params {
    struct pvr_volcanic_gs_vbo_desc vbos[PVR_VOLCANIC_MAX_VERTEX_BINDINGS];
 };
 
+/* Strip vertices per primitive for conservative rasterization. */
+#define PVR_VOLCANIC_CONS_STRIP_VERTICES 9U
+
+struct pvr_volcanic_cons_viewport {
+   float scale[2];
+   float offset[2];
+   float radius; /* In pixels, 0 if nothing may grow. */
+   float inv_scale[2];
+   float pad;
+};
+
 struct pvr_volcanic_tess_patch_desc {
    uint32_t vtx_base;
    uint32_t idx_base;
@@ -3416,8 +3433,19 @@ nir_shader *pvr_gs_build_post_gs_vs(pco_ctx *ctx,
                                     struct pvr_volcanic_pipeline *pipeline,
                                     const struct pvr_gs_slot_table *gs_out,
                                     const nir_shader *gs_nir,
+                                    nir_shader *fs_nir,
                                     void *mem_ctx,
-                                    uint32_t out_va_sh_start);
+                                    uint32_t out_va_sh_start,
+                                    bool conservative);
+bool pvr_volcanic_reads_prim_id(nir_shader *fs_nir);
+bool pvr_volcanic_build_cons_vs(struct pvr_device *device,
+                                struct pvr_volcanic_pipeline *pipeline,
+                                nir_shader *vs_nir,
+                                nir_shader *fs_nir,
+                                bool robust,
+                                void *mem_ctx,
+                                nir_shader **vs_out,
+                                pco_data *data_out);
 
 VkResult pvr_volcanic_compile_compute_nir_ex(
    struct pvr_device *device,

@@ -1434,13 +1434,365 @@ pvr_gs_fetch_vertex_index(nir_builder *b,
    return nir_load_var(b, res_var);
 }
 
+/* Overestimation moves each edge of a triangle outwards by half a pixel along
+ * both axes, and cuts the corners this makes back to the grown bounding box.
+ * In homogeneous coordinates each new corner is a weighted sum of the old
+ * ones. Corner 0 is the one to move.
+ */
+struct pvr_cons_corner {
+   nir_def *pos;
+   nir_def *smooth[3]; /* Weights of the corners for smooth varyings. */
+   nir_def *linear[3]; /* And for noperspective ones. */
+   nir_def *box; /* Distances to the bounding box, NULL if it does not matter. */
+};
+
+static nir_def *
+pvr_cons_to_pixels(nir_builder *b, nir_def *ndc, nir_def *viewport)
+{
+   /* Degenerate is what has no area after snapping. */
+   nir_def *at = nir_ffma(b, ndc, nir_channels(b, viewport, 0x3),
+                          nir_channels(b, viewport, 0xc));
+   return nir_fmul_imm(b, nir_ffloor(b, nir_fadd_imm(b, nir_fmul_imm(b, at, 256.0), 0.5)),
+                       1.0 / 256.0);
+}
+
+static struct pvr_cons_corner
+pvr_cons_expand(nir_builder *b, nir_def *const pos[3], nir_def *viewport, nir_def *more)
+{
+   nir_def *radius = nir_channel(b, more, 0);
+   nir_def *inv_scale = nir_channels(b, more, 0x6);
+   nir_def *w[3], *abs_inv_w[3], *side[3], *ndc[3], *px[3];
+
+   for (unsigned i = 0; i < 3; i++) {
+      w[i] = nir_channel(b, pos[i], 3);
+      nir_def *inv_w = nir_frcp(b, w[i]);
+      abs_inv_w[i] = nir_fabs(b, inv_w);
+      side[i] = nir_fsign(b, w[i]);
+      ndc[i] = nir_fmul(b, nir_channels(b, pos[i], 0x3), inv_w);
+      px[i] = pvr_cons_to_pixels(b, ndc[i], viewport);
+   }
+
+   nir_def *to1 = nir_fsub(b, px[0], px[1]);
+   nir_def *to2 = nir_fsub(b, px[0], px[2]);
+   nir_def *area = nir_fabs(b, nir_fsub(b,
+      nir_fmul(b, nir_channel(b, to1, 0), nir_channel(b, to2, 1)),
+      nir_fmul(b, nir_channel(b, to1, 1), nir_channel(b, to2, 0))));
+   nir_def *per_area = nir_fmul(b, radius, nir_frcp(b, area));
+
+   /* How far moving the edge opposite of a corner goes, relative to the
+    * distance of the corner to it.
+    */
+   nir_def *edge1 = nir_fabs(b, to2), *edge2 = nir_fabs(b, to1);
+   nir_def *t1 = nir_fmul(b, per_area, nir_fadd(b, nir_channel(b, edge1, 0), nir_channel(b, edge1, 1)));
+   nir_def *t2 = nir_fmul(b, per_area, nir_fadd(b, nir_channel(b, edge2, 0), nir_channel(b, edge2, 1)));
+   nir_def *edge0 = nir_fabs(b, nir_fsub(b, px[2], px[1]));
+   nir_def *t0 = nir_fmul(b, per_area, nir_fadd(b, nir_channel(b, edge0, 0), nir_channel(b, edge0, 1)));
+   nir_def *s0 = nir_fmul(b, t0, side[0]);
+   nir_def *s1 = nir_fmul(b, t1, side[1]);
+   nir_def *s2 = nir_fmul(b, t2, side[2]);
+
+   /* Behind the eye edges can move past each other. Keep the triangle then. */
+   nir_def *sum = nir_fadd(b, nir_fadd_imm(b, s0, 1.0), nir_fadd(b, s1, s2));
+   nir_def *valid = nir_iand(b, nir_iand(b, nir_fgt_imm(b, area, 0.0), nir_fgt_imm(b, radius, 0.0)),
+                             nir_fgt_imm(b, sum, 1.0 / 16.0));
+
+   struct pvr_cons_corner out;
+   nir_def *self = nir_fadd(b, nir_fadd_imm(b, s1, 1.0), s2);
+   nir_def *j = nir_fneg(b, nir_fmul(b, nir_fmul(b, t1, w[0]), abs_inv_w[1]));
+   nir_def *k = nir_fneg(b, nir_fmul(b, nir_fmul(b, t2, w[0]), abs_inv_w[2]));
+   /* This is 1/w of the new corner over that of the old one. Past the horizon
+    * of the plane keep the coverage and give up on the perspective.
+    */
+   nir_def *inv_norm = nir_frcp(b, nir_fmax(b, nir_fadd(b, self, nir_fadd(b, j, k)),
+                                            nir_imm_float(b, 1.0f / 1024.0f)));
+   nir_def *one = nir_imm_float(b, 1.0f), *zero = nir_imm_float(b, 0.0f);
+
+   out.smooth[0] = nir_bcsel(b, valid, nir_fmul(b, self, inv_norm), one);
+   out.smooth[1] = nir_bcsel(b, valid, nir_fmul(b, j, inv_norm), zero);
+   out.smooth[2] = nir_bcsel(b, valid, nir_fmul(b, k, inv_norm), zero);
+   out.linear[0] = nir_bcsel(b, valid, self, one);
+   out.linear[1] = nir_bcsel(b, valid, nir_fneg(b, s1), zero);
+   out.linear[2] = nir_bcsel(b, valid, nir_fneg(b, s2), zero);
+
+   /* As an offset, as the weights of thin triangles are large. */
+   nir_def *move = nir_ffma(b, to1, s1, nir_fmul(b, to2, s2));
+   nir_def *new_w = nir_fmul(b, w[0], inv_norm);
+   nir_def *new_ndc = nir_ffma(b, move, inv_scale, ndc[0]);
+   nir_def *z = nir_fmul(b, nir_channel(b, pos[0], 2), out.smooth[0]);
+   for (unsigned i = 1; i < 3; i++)
+      z = nir_ffma(b, nir_channel(b, pos[i], 2), out.smooth[i], z);
+   nir_def *moved = nir_vec4(b, nir_fmul(b, nir_channel(b, new_ndc, 0), new_w),
+                             nir_fmul(b, nir_channel(b, new_ndc, 1), new_w), z, new_w);
+   out.pos = nir_bcsel(b, valid, moved, pos[0]);
+
+   nir_def *in_front = nir_iand(b, nir_fgt_imm(b, w[0], 0.0),
+                                nir_iand(b, nir_fgt_imm(b, w[1], 0.0), nir_fgt_imm(b, w[2], 0.0)));
+   nir_def *lo = nir_fsub(b, nir_fmin(b, px[0], nir_fmin(b, px[1], px[2])), radius);
+   nir_def *hi = nir_fadd(b, nir_fmax(b, px[0], nir_fmax(b, px[1], px[2])), radius);
+   nir_def *at = nir_fadd(b, px[0], move);
+   nir_def *in_lo = nir_fmul(b, nir_fsub(b, at, lo), new_w);
+   nir_def *in_hi = nir_fmul(b, nir_fsub(b, hi, at), new_w);
+   out.box = nir_bcsel(b, nir_iand(b, valid, in_front),
+                       nir_vec4(b, nir_channel(b, in_lo, 0), nir_channel(b, in_lo, 1),
+                                nir_channel(b, in_hi, 0), nir_channel(b, in_hi, 1)),
+                       nir_imm_vec4(b, 1.0f, 1.0f, 1.0f, 1.0f));
+   return out;
+}
+
+static nir_def *
+pvr_cons_mix(nir_builder *b, nir_def *const values[3], nir_def *const weights[3])
+{
+   nir_def *res = nir_fmul(b, values[0], weights[0]);
+   for (unsigned i = 1; i < 3; i++)
+      res = nir_ffma(b, values[i], weights[i], res);
+   return res;
+}
+
+static nir_def *pvr_cons_cross(nir_builder *b, nir_def *x, nir_def *y)
+{
+   return nir_fsub(b, nir_fmul(b, nir_channel(b, x, 0), nir_channel(b, y, 1)),
+                   nir_fmul(b, nir_channel(b, x, 1), nir_channel(b, y, 0)));
+}
+
+/* Quadrant that the normal of an edge points to, outwards if the area is
+ * positive.
+ */
+static nir_def *pvr_cons_quadrant(nir_builder *b, nir_def *edge)
+{
+   nir_def *x = nir_channel(b, edge, 1), *y = nir_fneg(b, nir_channel(b, edge, 0));
+   return nir_bcsel(b, nir_iand(b, nir_fgt_imm(b, x, 0.0), nir_fge_imm(b, y, 0.0)),
+                    nir_imm_int(b, 0),
+                    nir_bcsel(b, nir_fgt_imm(b, y, 0.0), nir_imm_int(b, 1),
+                              nir_bcsel(b, nir_flt_imm(b, x, 0.0), nir_imm_int(b, 2),
+                                        nir_imm_int(b, 3))));
+}
+
+/* Clipping the corners of pvr_cons_expand is by far the slowest part of it.
+ * A triangle grown by a square has exactly 7 corners: each old one moves along
+ * the diagonals of all quadrants from the normal of one of its edges to that of
+ * the other. Draw that as a strip, where primitives take 9 vertices with those
+ * that connect them. vertex is the one of the strip, or of the plain triangle
+ * in lists.
+ */
+static struct pvr_cons_corner
+pvr_cons_hull(nir_builder *b, nir_def *const pos[3], nir_def *viewport, nir_def *more,
+              nir_def *prim, nir_def *vertex, nir_def *list, nir_def **self)
+{
+   nir_def *radius = nir_channel(b, more, 0);
+   nir_def *w[3], *inv_w[3], *ndc[3], *px[3];
+   nir_def *in_front = nir_imm_true(b);
+   for (unsigned i = 0; i < 3; i++) {
+      w[i] = nir_channel(b, pos[i], 3);
+      inv_w[i] = nir_frcp(b, w[i]);
+      ndc[i] = nir_fmul(b, nir_channels(b, pos[i], 0x3), inv_w[i]);
+      px[i] = pvr_cons_to_pixels(b, ndc[i], viewport);
+      in_front = nir_iand(b, in_front, nir_fgt_imm(b, w[i], 0.0));
+   }
+   nir_def *to1 = nir_fsub(b, px[1], px[0]);
+   nir_def *to2 = nir_fsub(b, px[2], px[0]);
+   nir_def *area = pvr_cons_cross(b, to1, to2);
+   /* Triangles of a strip that start at odd vertices turn the other way. */
+   nir_def *odd = nir_i2b(b, nir_iand_imm(b, prim, 1));
+
+   nir_push_if(b, nir_iand(b, nir_iand(b, in_front, nir_fneu_imm(b, area, 0.0)),
+                           nir_fgt_imm(b, radius, 0.0)));
+   struct pvr_cons_corner hull = { 0 };
+   nir_def *hull_self;
+   {
+      nir_def *positive = nir_fgt_imm(b, area, 0.0);
+      nir_def *forward = nir_ieq(b, positive, odd);
+      nir_def *half = nir_ushr_imm(b, nir_iadd_imm(b, vertex, 1), 1);
+      nir_def *back = nir_bcsel(b, nir_ieq_imm(b, half, 0), half, nir_isub_imm(b, 7, half));
+      nir_def *n = nir_bcsel(b, nir_ieq(b, nir_i2b(b, nir_iand_imm(b, vertex, 1)), forward),
+                             half, back);
+
+      nir_def *p1 = nir_bcsel(b, positive, px[1], px[2]);
+      nir_def *p2 = nir_bcsel(b, positive, px[2], px[1]);
+      nir_def *q0 = pvr_cons_quadrant(b, nir_fsub(b, p1, px[0]));
+      nir_def *q1 = pvr_cons_quadrant(b, nir_fsub(b, p2, p1));
+      nir_def *q2 = pvr_cons_quadrant(b, nir_fsub(b, px[0], p2));
+      nir_def *end0 = nir_iand_imm(b, nir_isub(b, q0, q2), 3);
+      nir_def *end1 = nir_iadd(b, nir_iadd_imm(b, end0, 1), nir_iand_imm(b, nir_isub(b, q1, q0), 3));
+      nir_def *at0 = nir_uge(b, end0, n), *at1 = nir_uge(b, end1, n);
+      nir_def *q = nir_bcsel(b, at0, nir_iadd(b, q2, n),
+                             nir_bcsel(b, at1, nir_iadd(b, q0, nir_isub(b, nir_isub(b, n, end0),
+                                                                        nir_imm_int(b, 1))),
+                                       nir_iadd(b, q1, nir_isub(b, nir_isub(b, n, end1),
+                                                                nir_imm_int(b, 1)))));
+      hull_self = nir_bcsel(b, at0, nir_imm_int(b, 0),
+                            nir_bcsel(b, nir_ieq(b, at1, positive), nir_imm_int(b, 1),
+                                      nir_imm_int(b, 2)));
+      nir_def *neg_radius = nir_fneg(b, radius);
+      nir_def *move = nir_vec2(
+         b, nir_bcsel(b, nir_ieq_imm(b, nir_iand_imm(b, nir_iadd_imm(b, q, 1), 2), 0),
+                      radius, neg_radius),
+         nir_bcsel(b, nir_ieq_imm(b, nir_iand_imm(b, q, 2), 0), radius, neg_radius));
+
+      nir_def *inv_area = nir_frcp(b, area);
+      nir_def *d[3];
+      d[1] = nir_fmul(b, pvr_cons_cross(b, move, to2), inv_area);
+      d[2] = nir_fmul(b, pvr_cons_cross(b, to1, move), inv_area);
+      d[0] = nir_fneg(b, nir_fadd(b, d[1], d[2]));
+
+      /* Past the horizon of the plane give up on the perspective. */
+      nir_def *self_w = nir_select_from_ssa_def_array(b, w, 3, hull_self);
+      nir_def *grow = nir_fmul(b, d[0], inv_w[0]);
+      for (unsigned i = 1; i < 3; i++)
+         grow = nir_ffma(b, d[i], inv_w[i], grow);
+      nir_def *norm = nir_fmax(b, nir_fadd_imm(b, nir_fmul(b, grow, self_w), 1.0),
+                               nir_imm_float(b, 1.0f / 1024.0f));
+      nir_def *new_w = nir_fmul(b, self_w, nir_frcp(b, norm));
+      for (unsigned i = 0; i < 3; i++) {
+         hull.linear[i] = nir_fadd(b, d[i], nir_b2f32(b, nir_ieq_imm(b, hull_self, i)));
+         hull.smooth[i] = nir_fmul(b, nir_fmul(b, hull.linear[i], inv_w[i]), new_w);
+      }
+      nir_def *new_ndc = nir_ffma(b, move, nir_channels(b, more, 0x6),
+                                  nir_select_from_ssa_def_array(b, ndc, 3, hull_self));
+      nir_def *z = nir_imm_float(b, 0.0f);
+      for (unsigned i = 0; i < 3; i++)
+         z = nir_ffma(b, nir_channel(b, pos[i], 2), hull.smooth[i], z);
+      hull.pos = nir_vec4(b, nir_fmul(b, nir_channel(b, new_ndc, 0), new_w),
+                          nir_fmul(b, nir_channel(b, new_ndc, 1), new_w), z, new_w);
+   }
+   nir_push_else(b, NULL);
+   struct pvr_cons_corner plain, turned;
+   nir_def *plain_self;
+   {
+      nir_def *n = nir_umin_imm(b, vertex, 2);
+      nir_def *turn = nir_iand(b, nir_ine_imm(b, n, 0), nir_inot(b, nir_ior(b, odd, list)));
+      plain_self = nir_bcsel(b, turn, nir_isub_imm(b, 3, n), n);
+      nir_def *from[3], *to[3];
+      for (unsigned i = 0; i < 3; i++) {
+         from[i] = nir_umod_imm(b, nir_iadd_imm(b, plain_self, i), 3);
+         to[i] = nir_umod_imm(b, nir_isub(b, nir_imm_int(b, i + 3), plain_self), 3);
+      }
+      nir_def *all_pos[] = { pos[0], pos[1], pos[2] }, *turned_pos[3];
+      for (unsigned i = 0; i < 3; i++)
+         turned_pos[i] = nir_select_from_ssa_def_array(b, all_pos, 3, from[i]);
+      turned = pvr_cons_expand(b, turned_pos, viewport, more);
+      plain.pos = turned.pos;
+      for (unsigned i = 0; i < 3; i++) {
+         plain.smooth[i] = nir_select_from_ssa_def_array(b, turned.smooth, 3, to[i]);
+         plain.linear[i] = nir_select_from_ssa_def_array(b, turned.linear, 3, to[i]);
+      }
+   }
+   nir_pop_if(b, NULL);
+
+   struct pvr_cons_corner out = { .pos = nir_if_phi(b, hull.pos, plain.pos) };
+   for (unsigned i = 0; i < 3; i++) {
+      out.smooth[i] = nir_if_phi(b, hull.smooth[i], plain.smooth[i]);
+      out.linear[i] = nir_if_phi(b, hull.linear[i], plain.linear[i]);
+   }
+   *self = nir_if_phi(b, hull_self, plain_self);
+   return out;
+}
+
+/* Returns the positions of the corners. */
+static nir_def *const *
+pvr_cons_load_params(nir_builder *b, const struct pvr_gs_slot_table *slots,
+                     nir_def *(*values)[3], nir_def *flat, nir_def *cons_va,
+                     nir_def *params[2])
+{
+   nir_def *const *pos = NULL;
+   nir_def *view = nir_imm_int(b, 0);
+
+   for (uint32_t i = 0U; i < slots->count; i++) {
+      const gl_varying_slot loc = slots->slots[i].location;
+      if (loc == VARYING_SLOT_POS)
+         pos = values[i];
+      else if (loc == VARYING_SLOT_VIEWPORT)
+         view = nir_umin_imm(b, nir_select_from_ssa_def_array(b, values[i], 3, flat),
+                             PVR_VOLCANIC_MAX_VIEWPORTS - 1);
+   }
+
+   nir_def *va = pvr_gs_addr_add(
+      b, cons_va, nir_imul_imm(b, view, sizeof(struct pvr_volcanic_cons_viewport)));
+   for (unsigned i = 0; i < 2; i++)
+      params[i] = nir_load_global_2x32(b, 4, 32, pvr_gs_addr_add_imm(b, va, i * 16),
+                                       .access = ACCESS_NON_WRITEABLE, .align_mul = 16);
+   return pos;
+}
+
+/* values holds the slots of the three corners. flat is the corner that
+ * constant values come from, and self the one that moved.
+ */
+static void
+pvr_cons_store_outputs(nir_builder *b, const struct pvr_gs_slot_table *slots,
+                       nir_shader *fs_nir, nir_def *(*values)[3],
+                       const struct pvr_cons_corner *corner, nir_def *flat, nir_def *self)
+{
+   struct shader_info *info = &b->shader->info;
+   nir_def *dist[8];
+   const unsigned app_dists =
+      MIN2(info->clip_distance_array_size + info->cull_distance_array_size, 8);
+   for (unsigned i = 0; i < 8; i++)
+      dist[i] = nir_imm_float(b, 0.0f);
+
+   for (uint32_t i = 0U; i < slots->count; i++) {
+      const struct pvr_gs_slot_info *slot = &slots->slots[i];
+      const gl_varying_slot loc = slot->location;
+      const enum glsl_interp_mode interp =
+         pvr_gs_out_slot_interp(fs_nir, loc, slot->base_type, slot->interp);
+      nir_def *own = nir_select_from_ssa_def_array(b, values[i], 3, flat);
+      nir_def *val;
+
+      if (loc == VARYING_SLOT_CLIP_DIST0 || loc == VARYING_SLOT_CLIP_DIST1) {
+         nir_def *mixed = pvr_cons_mix(b, values[i], corner->smooth);
+         nir_def *still = nir_select_from_ssa_def_array(b, values[i], 3, self);
+         for (unsigned c = 0; c < slot->comps; c++) {
+            const unsigned d = (loc - VARYING_SLOT_CLIP_DIST0) * 4 + c;
+            dist[d] = nir_channel(b, d < info->clip_distance_array_size ? mixed : still, c);
+         }
+         continue;
+      }
+
+      if (loc == VARYING_SLOT_POS)
+         val = corner->pos;
+      else if (loc < VARYING_SLOT_VAR0 && loc != VARYING_SLOT_COL0 && loc != VARYING_SLOT_COL1)
+         val = own;
+      else if (interp == INTERP_MODE_FLAT || interp == INTERP_MODE_EXPLICIT)
+         val = own;
+      else
+         val = pvr_cons_mix(b, values[i], interp == INTERP_MODE_NOPERSPECTIVE
+                                             ? corner->linear : corner->smooth);
+
+      nir_variable *ovar = nir_variable_create(
+         b->shader, nir_var_shader_out, glsl_vector_type(slot->base_type, slot->comps), NULL);
+      ovar->data.location = loc;
+      ovar->data.interpolation = interp;
+      nir_store_var(b, ovar, val, BITFIELD_MASK(slot->comps));
+      info->outputs_written |= BITFIELD64_BIT(loc);
+   }
+
+   /* Without planes to spare, thin corners cover more than they have to.
+    * Cull distances follow the clip distances, and have to stay there.
+    */
+   unsigned dists = app_dists;
+   if (corner->box && !info->cull_distance_array_size && app_dists <= 4) {
+      for (unsigned c = 0; c < 4; c++)
+         dist[dists++] = nir_channel(b, corner->box, c);
+      info->clip_distance_array_size = dists;
+   }
+   for (unsigned first = 0; first < dists; first += 4) {
+      const unsigned comps = MIN2(dists - first, 4);
+      const gl_varying_slot loc = VARYING_SLOT_CLIP_DIST0 + first / 4;
+      nir_variable *ovar = nir_variable_create(b->shader, nir_var_shader_out,
+                                               glsl_vector_type(GLSL_TYPE_FLOAT, comps), NULL);
+      ovar->data.location = loc;
+      nir_store_var(b, ovar, nir_vec(b, &dist[first], comps), BITFIELD_MASK(comps));
+      info->outputs_written |= BITFIELD64_BIT(loc);
+   }
+}
+
 nir_shader *
 pvr_gs_build_post_gs_vs(pco_ctx *ctx,
                         struct pvr_volcanic_pipeline *pipeline,
                         const struct pvr_gs_slot_table *gs_out,
                         const nir_shader *gs_nir,
+                        nir_shader *fs_nir,
                         void *mem_ctx,
-                        uint32_t out_va_sh_start)
+                        uint32_t out_va_sh_start,
+                        bool conservative)
 {
    nir_builder b = nir_builder_init_simple_shader(MESA_SHADER_VERTEX,
                                                   pco_ctx_nir_options(ctx),
@@ -1451,30 +1803,164 @@ pvr_gs_build_post_gs_vs(pco_ctx *ctx,
 
    nir_def *out_vbo_va = pvr_gs_load_va_preamble(&b, out_va_sh_start);
    nir_def *vtx_id = nir_load_vertex_id(&b);
-   nir_def *vtx_byte_off = nir_imul_imm(&b, vtx_id, gs_out->total_dwords * 4U);
-   nir_def *vtx_addr = pvr_gs_addr_add(&b, out_vbo_va, vtx_byte_off);
+   nir_def *vtx_addr[3];
+   if (conservative) {
+      nir_def *corner = nir_umod_imm(&b, vtx_id, 3);
+      nir_def *base = nir_isub(&b, vtx_id, corner);
+      for (unsigned i = 0; i < 3; i++) {
+         nir_def *id = nir_iadd(&b, base, nir_umod_imm(&b, nir_iadd_imm(&b, corner, i), 3));
+         vtx_addr[i] = pvr_gs_addr_add(&b, out_vbo_va,
+                                       nir_imul_imm(&b, id, gs_out->total_dwords * 4U));
+      }
+   } else {
+      vtx_addr[0] = pvr_gs_addr_add(&b, out_vbo_va,
+                                    nir_imul_imm(&b, vtx_id, gs_out->total_dwords * 4U));
+   }
 
+   nir_def *values[PVR_GS_MAX_SLOTS][3];
    for (uint32_t i = 0U; i < gs_out->count; i++) {
       const struct pvr_gs_slot_info *slot = &gs_out->slots[i];
       if (gs_nir->info.stage == MESA_SHADER_GEOMETRY &&
           slot->location == VARYING_SLOT_VIEWPORT)
          pipeline->graphics.gs_viewport_dw_plus_one = slot->offset_dw + 1;
 
+      for (unsigned v = 0; v < (conservative ? 3 : 1); v++) {
+         values[i][v] = nir_load_global_2x32(
+            &b, slot->comps, 32,
+            pvr_gs_addr_add_imm(&b, vtx_addr[v], slot->offset_dw * 4U),
+            .access = ACCESS_NON_WRITEABLE, .align_mul = 4);
+      }
+      if (conservative)
+         continue;
+
       nir_variable *ovar = nir_variable_create(
          b.shader, nir_var_shader_out,
          glsl_vector_type(slot->base_type, slot->comps), NULL);
       ovar->data.location = slot->location;
       ovar->data.interpolation = slot->interp;
-
-      nir_def *vec = nir_load_global_2x32(
-         &b, slot->comps, 32,
-         pvr_gs_addr_add_imm(&b, vtx_addr, slot->offset_dw * 4U),
-         .access = ACCESS_NON_WRITEABLE, .align_mul = 4);
-      nir_store_var(&b, ovar, vec, BITFIELD_MASK(slot->comps));
+      nir_store_var(&b, ovar, values[i][0], BITFIELD_MASK(slot->comps));
       b.shader->info.outputs_written |= BITFIELD64_BIT(slot->location);
+   }
+   if (conservative) {
+      nir_def *params[2], *first = nir_imm_int(&b, 0);
+      nir_def *const *pos = pvr_cons_load_params(
+         &b, gs_out, values, first, pvr_gs_load_va_preamble(&b, out_va_sh_start + 2), params);
+      const struct pvr_cons_corner corner = pvr_cons_expand(&b, pos, params[0], params[1]);
+      pvr_cons_store_outputs(&b, gs_out, fs_nir, values, &corner, first, first);
    }
 
    return b.shader;
+}
+
+static void
+pvr_gs_preprocess_vs(const struct pvr_volcanic_pipeline *pipeline, nir_shader *vs_nir,
+                     bool vs_robust)
+{
+   /* Unpack all Vulkan vertex attribute formats via PCO PVI. */
+   pco_data vs_pvi_data = {
+      .common = {
+         .robust_buffer_access = vs_robust,
+      },
+   };
+   for (uint32_t a = 0U; a < pipeline->graphics.vertex_attrib_count; a++) {
+      const uint32_t loc = pipeline->graphics.vertex_attribs[a].location;
+      if (loc >= PVR_VOLCANIC_MAX_VERTEX_ATTRIBS)
+         continue;
+      const enum pipe_format pfmt =
+         vk_format_to_pipe_format(pipeline->graphics.vertex_attribs[a].format);
+      if (pfmt != PIPE_FORMAT_NONE)
+         vs_pvi_data.vs.attrib_formats[VERT_ATTRIB_GENERIC0 + loc] = pfmt;
+   }
+   NIR_PASS(_, vs_nir, nir_lower_returns);
+   NIR_PASS(_, vs_nir, nir_lower_system_values);
+   NIR_PASS(_, vs_nir, nir_lower_io_vars_to_temporaries,
+            nir_shader_get_entrypoint(vs_nir), nir_var_shader_out);
+   NIR_PASS(_, vs_nir, nir_lower_global_vars_to_local);
+   NIR_PASS(_, vs_nir, nir_split_var_copies);
+   NIR_PASS(_, vs_nir, nir_lower_var_copies);
+   NIR_PASS(_, vs_nir, nir_split_per_member_structs);
+   NIR_PASS(_, vs_nir, pco_nir_widen_16bit_io);
+   NIR_PASS(_, vs_nir, nir_lower_clip_cull_distance_to_vec4s);
+   /* Attributes are fetched by location. */
+   NIR_PASS(_, vs_nir, nir_lower_indirect_derefs_to_if_else_trees, nir_var_shader_in,
+            UINT32_MAX);
+   pvr_volcanic_lower_compact_indirects(vs_nir);
+   NIR_PASS(_, vs_nir, nir_lower_io,
+            nir_var_shader_in | nir_var_shader_out,
+            pvr_gs_type_size_vec4,
+            nir_lower_io_lower_64bit_to_32);
+   /* Fold constant slot offsets into the location: slots are looked up by
+    * location, and the next stage may only read some of an array.
+    */
+   NIR_PASS(_, vs_nir, nir_opt_constant_folding);
+   NIR_PASS(_, vs_nir, nir_opt_dce);
+   pco_lower_vertex_inputs(vs_nir, &vs_pvi_data);
+   NIR_PASS(_, vs_nir, nir_opt_dce);
+}
+
+bool pvr_volcanic_reads_prim_id(nir_shader *fs_nir)
+{
+   if (nir_find_variable_with_location(fs_nir, nir_var_shader_in, VARYING_SLOT_PRIMITIVE_ID) ||
+       nir_find_variable_with_location(fs_nir, nir_var_system_value,
+                                       SYSTEM_VALUE_PRIMITIVE_ID))
+      return true;
+   nir_foreach_function_impl (impl, fs_nir) {
+      nir_foreach_block (block, impl) {
+         nir_foreach_instr (instr, block) {
+            if (instr->type == nir_instr_type_intrinsic &&
+                nir_instr_as_intrinsic(instr)->intrinsic == nir_intrinsic_load_primitive_id)
+               return true;
+         }
+      }
+   }
+   return false;
+}
+
+static nir_function_impl *
+pvr_gs_lower_vs_body(const struct pvr_volcanic_pipeline *pipeline, nir_shader *vs_nir,
+                     const struct pvr_gs_slot_table *outputs, nir_variable *out_var)
+{
+   /* Give vs_nir function parameters so nir_inline_function_impl binds them. */
+   nir_function_impl *vs_impl = nir_shader_get_entrypoint(vs_nir);
+   nir_function *vs_fn = vs_impl->function;
+   vs_fn->is_entrypoint = false;
+   nir_parameter vs_param_specs[7] = {
+      { .num_components = 2, .bit_size = 32 }, /* 0: params_va (2x32) */
+      { .num_components = 1, .bit_size = 32 }, /* 1: v_idx */
+      { .num_components = 1, .bit_size = 32 }, /* 2: base_v */
+      { .num_components = 1, .bit_size = 32 }, /* 3: inst_idx */
+      { .num_components = 1, .bit_size = 32 }, /* 4: first_inst */
+      { .num_components = 2, .bit_size = 32 }, /* 5: draw_view */
+      { .num_components = 1, .bit_size = 32 }, /* 6: k_idx */
+   };
+   vs_fn->num_params = ARRAY_SIZE(vs_param_specs);
+   vs_fn->params = ralloc_array(vs_nir, nir_parameter, vs_fn->num_params);
+   memcpy(vs_fn->params, vs_param_specs, sizeof(vs_param_specs));
+
+   {
+      nir_builder vb = nir_builder_at(nir_before_impl(vs_impl));
+      struct pvr_gs_vs_rewrite_ctx rctx = {
+         .pipeline = pipeline,
+         .vs_to_gs = outputs,
+         .vs_out_var = out_var,
+         .params_va = nir_load_param(&vb, 0),
+         .v_idx = nir_load_param(&vb, 1),
+         .base_v = nir_load_param(&vb, 2),
+         .inst_idx = nir_load_param(&vb, 3),
+         .first_inst = nir_load_param(&vb, 4),
+         .draw_view = nir_load_param(&vb, 5),
+         .k_idx = nir_load_param(&vb, 6),
+      };
+      struct util_dynarray vs_intrs = UTIL_DYNARRAY_INIT;
+      pvr_gs_coalesce_vs_load_inputs(vs_impl);
+      pvr_gs_collect_intrinsics(vs_impl, &vs_intrs);
+      util_dynarray_foreach (&vs_intrs, nir_intrinsic_instr *, intr_ptr) {
+         pvr_gs_rewrite_vs_intrinsics(&vb, *intr_ptr, &rctx);
+      }
+      util_dynarray_fini(&vs_intrs);
+      nir_progress(true, vs_impl, nir_metadata_none);
+   }
+   return vs_impl;
 }
 
 VkResult
@@ -1541,46 +2027,7 @@ pvr_volcanic_build_gs_shaders(struct pvr_device *device,
    NIR_PASS(_, gs_nir, nir_remove_dead_variables,
             nir_var_shader_in | nir_var_shader_out, NULL);
 
-   /* Preprocess VS and unpack all Vulkan vertex attribute formats via PCO PVI. */
-   pco_data vs_pvi_data = {
-      .common = {
-         .robust_buffer_access = vs_robust,
-      },
-   };
-   for (uint32_t a = 0U; a < pipeline->graphics.vertex_attrib_count; a++) {
-      const uint32_t loc = pipeline->graphics.vertex_attribs[a].location;
-      if (loc >= PVR_VOLCANIC_MAX_VERTEX_ATTRIBS)
-         continue;
-      const enum pipe_format pfmt =
-         vk_format_to_pipe_format(pipeline->graphics.vertex_attribs[a].format);
-      if (pfmt != PIPE_FORMAT_NONE)
-         vs_pvi_data.vs.attrib_formats[VERT_ATTRIB_GENERIC0 + loc] = pfmt;
-   }
-   NIR_PASS(_, vs_nir, nir_lower_returns);
-   NIR_PASS(_, vs_nir, nir_lower_system_values);
-   NIR_PASS(_, vs_nir, nir_lower_io_vars_to_temporaries,
-            nir_shader_get_entrypoint(vs_nir), nir_var_shader_out);
-   NIR_PASS(_, vs_nir, nir_lower_global_vars_to_local);
-   NIR_PASS(_, vs_nir, nir_split_var_copies);
-   NIR_PASS(_, vs_nir, nir_lower_var_copies);
-   NIR_PASS(_, vs_nir, nir_split_per_member_structs);
-   NIR_PASS(_, vs_nir, pco_nir_widen_16bit_io);
-   NIR_PASS(_, vs_nir, nir_lower_clip_cull_distance_to_vec4s);
-   /* Attributes are fetched by location. */
-   NIR_PASS(_, vs_nir, nir_lower_indirect_derefs_to_if_else_trees, nir_var_shader_in,
-            UINT32_MAX);
-   pvr_volcanic_lower_compact_indirects(vs_nir);
-   NIR_PASS(_, vs_nir, nir_lower_io,
-            nir_var_shader_in | nir_var_shader_out,
-            pvr_gs_type_size_vec4,
-            nir_lower_io_lower_64bit_to_32);
-   /* Fold constant slot offsets into the location: slots are looked up by
-    * location, and the next stage may only read some of an array.
-    */
-   NIR_PASS(_, vs_nir, nir_opt_constant_folding);
-   NIR_PASS(_, vs_nir, nir_opt_dce);
-   pco_lower_vertex_inputs(vs_nir, &vs_pvi_data);
-   NIR_PASS(_, vs_nir, nir_opt_dce);
+   pvr_gs_preprocess_vs(pipeline, vs_nir, vs_robust);
    NIR_PASS(_, vs_nir, nir_remove_dead_variables,
             nir_var_shader_in | nir_var_shader_out, NULL);
 
@@ -1608,46 +2055,8 @@ pvr_volcanic_build_gs_shaders(struct pvr_device *device,
       gs_nir, nir_var_shader_temp,
       glsl_array_type(glsl_uint_type(), vs_arr_len, 4U), "gs_in_ph");
 
-   /* Give vs_nir function parameters so nir_inline_function_impl binds them. */
-   nir_function_impl *vs_impl = nir_shader_get_entrypoint(vs_nir);
-   nir_function *vs_fn = vs_impl->function;
-   vs_fn->is_entrypoint = false;
-   nir_parameter vs_param_specs[7] = {
-      { .num_components = 2, .bit_size = 32 }, /* 0: params_va (2x32) */
-      { .num_components = 1, .bit_size = 32 }, /* 1: v_idx */
-      { .num_components = 1, .bit_size = 32 }, /* 2: base_v */
-      { .num_components = 1, .bit_size = 32 }, /* 3: inst_idx */
-      { .num_components = 1, .bit_size = 32 }, /* 4: first_inst */
-      { .num_components = 2, .bit_size = 32 }, /* 5: draw_view */
-      { .num_components = 1, .bit_size = 32 }, /* 6: k_idx */
-   };
-   vs_fn->num_params = ARRAY_SIZE(vs_param_specs);
-   vs_fn->params = ralloc_array(vs_nir, nir_parameter, vs_fn->num_params);
-   memcpy(vs_fn->params, vs_param_specs, sizeof(vs_param_specs));
-
-   {
-      nir_builder vb = nir_builder_at(nir_before_impl(vs_impl));
-      struct pvr_gs_vs_rewrite_ctx rctx = {
-         .pipeline = pipeline,
-         .vs_to_gs = &vs_to_gs,
-         .vs_out_var = vs_placeholder,
-         .params_va = nir_load_param(&vb, 0),
-         .v_idx = nir_load_param(&vb, 1),
-         .base_v = nir_load_param(&vb, 2),
-         .inst_idx = nir_load_param(&vb, 3),
-         .first_inst = nir_load_param(&vb, 4),
-         .draw_view = nir_load_param(&vb, 5),
-         .k_idx = nir_load_param(&vb, 6),
-      };
-      struct util_dynarray vs_intrs = UTIL_DYNARRAY_INIT;
-      pvr_gs_coalesce_vs_load_inputs(vs_impl);
-      pvr_gs_collect_intrinsics(vs_impl, &vs_intrs);
-      util_dynarray_foreach (&vs_intrs, nir_intrinsic_instr *, intr_ptr) {
-         pvr_gs_rewrite_vs_intrinsics(&vb, *intr_ptr, &rctx);
-      }
-      util_dynarray_fini(&vs_intrs);
-      nir_progress(true, vs_impl, nir_metadata_none);
-   }
+   nir_function_impl *vs_impl =
+      pvr_gs_lower_vs_body(pipeline, vs_nir, &vs_to_gs, vs_placeholder);
 
    /* Lower the GS once before inlining it into the dispatch. */
    nir_function_impl *gs_impl = nir_shader_get_entrypoint(gs_nir);
@@ -1788,8 +2197,11 @@ pvr_volcanic_build_gs_shaders(struct pvr_device *device,
       return res;
 
    /* Build passthrough post-GS vertex shader feeding the hardware rasterizer. */
+   const bool conservative = pipeline->graphics.conservative &&
+                             out_topo == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
    nir_shader *post_vs =
-      pvr_gs_build_post_gs_vs(ctx, pipeline, &gs_out, gs_nir, mem_ctx, 0);
+      pvr_gs_build_post_gs_vs(ctx, pipeline, &gs_out, gs_nir, fs_nir, mem_ctx, 0,
+                              conservative);
 
    pipeline->graphics.has_gs = true;
    pipeline->graphics.gs_input_topology = pipeline->graphics.topology;
@@ -1798,17 +2210,174 @@ pvr_volcanic_build_gs_shaders(struct pvr_device *device,
    pipeline->graphics.gs_invocations = invocations;
    pipeline->graphics.gs_out_dwords = gs_out.total_dwords;
    pipeline->graphics.vs_gs_out_va_start = 0;
-   pipeline->graphics.vs_gs_out_va_count = 2U;
+   pipeline->graphics.vs_gs_out_va_count = conservative ? 4U : 2U;
 
    memset(post_gs_vs_data_out, 0, sizeof(*post_gs_vs_data_out));
    post_gs_vs_data_out->common.robust_buffer_access = gs_robust;
    post_gs_vs_data_out->common.preamble = (pco_range){
       .start = 0U,
-      .count = 2U,
+      .count = pipeline->graphics.vs_gs_out_va_count,
    };
-   post_gs_vs_data_out->common.shareds = 2U;
+   post_gs_vs_data_out->common.shareds = pipeline->graphics.vs_gs_out_va_count;
    *post_gs_vs_out = post_vs;
    return VK_SUCCESS;
+}
+
+static void
+pvr_gs_lower_temp_vars(nir_shader *nir);
+
+/* Expanding needs all corners of a triangle, so each vertex fetches them
+ * itself and runs the vertex shader for all three. Returns false if the
+ * pipeline has to stay as it is.
+ */
+bool
+pvr_volcanic_build_cons_vs(struct pvr_device *device,
+                           struct pvr_volcanic_pipeline *pipeline,
+                           nir_shader *vs_nir,
+                           nir_shader *fs_nir,
+                           bool robust,
+                           void *mem_ctx,
+                           nir_shader **vs_out,
+                           pco_data *data_out)
+{
+   /* Capture wants the vertices of the application. */
+   if (vs_nir->info.has_transform_feedback_varyings || vs_nir->xfb_info)
+      return false;
+
+   pvr_gs_preprocess_vs(pipeline, vs_nir, robust);
+
+   struct pvr_gs_slot_table outputs;
+   pvr_gs_collect_gs_out_slots(vs_nir, fs_nir, &outputs);
+   pvr_gs_prune_dead_output_slots(&outputs, fs_nir, vs_nir,
+                                  pvr_volcanic_pre_rast_preserve_outputs(pipeline, fs_nir));
+   NIR_PASS(_, vs_nir, nir_remove_dead_variables,
+            nir_var_shader_in | nir_var_shader_out, NULL);
+
+   nir_builder b = nir_builder_init_simple_shader(
+      MESA_SHADER_VERTEX, pco_ctx_nir_options(device->pdevice->pco_ctx),
+      "pvr_volcanic_cons_vs");
+   ralloc_steal(mem_ctx, b.shader);
+   b.shader->info.internal = false;
+   b.shader->info.clip_distance_array_size = vs_nir->info.clip_distance_array_size;
+   b.shader->info.cull_distance_array_size = vs_nir->info.cull_distance_array_size;
+   b.shader->info.float_controls_execution_mode = vs_nir->info.float_controls_execution_mode;
+   b.shader->info.api_subgroup_size = vs_nir->info.api_subgroup_size;
+
+   const struct glsl_type *type =
+      glsl_array_type(glsl_uint_type(), 3 * outputs.total_dwords, 4);
+   nir_variable *placeholder =
+      nir_variable_create(vs_nir, nir_var_shader_temp, type, "vs_out_ph");
+   nir_variable *out_var =
+      nir_variable_create(b.shader, nir_var_shader_temp, type, "corners");
+   nir_function_impl *vs_impl =
+      pvr_gs_lower_vs_body(pipeline, vs_nir, &outputs, placeholder);
+
+   nir_def *params_va = pvr_gs_load_va_preamble(&b, 0);
+#define PARAM(field) \
+   pvr_gs_load_u32(&b, params_va, offsetof(struct pvr_volcanic_gs_params, field))
+   nir_def *index_va =
+      pvr_gs_load_u64(&b, params_va, offsetof(struct pvr_volcanic_gs_params, index_buf_va));
+   nir_def *prim_count = PARAM(prim_count);
+   nir_def *first = PARAM(first_vertex_or_index);
+   nir_def *vertex_offset = PARAM(vertex_offset);
+   nir_def *first_inst = PARAM(first_instance);
+   nir_def *topo = PARAM(input_topology);
+   nir_def *index_type = PARAM(index_type);
+   nir_def *index_count = PARAM(index_count);
+   nir_def *draw_id = PARAM(draw_id);
+   nir_def *slot_count = PARAM(slot_count);
+#undef PARAM
+
+   nir_def *vtx_id = nir_load_vertex_id(&b);
+   nir_def *list = nir_ieq_imm(&b, slot_count, 3);
+   nir_def *prim = nir_bcsel(&b, list, nir_udiv_imm(&b, vtx_id, 3),
+                             nir_udiv_imm(&b, vtx_id, PVR_VOLCANIC_CONS_STRIP_VERTICES));
+   nir_def *vertex = nir_isub(&b, vtx_id, nir_imul(&b, prim, slot_count));
+   vertex = nir_bcsel(&b, list, vertex,
+                      nir_iclamp(&b, nir_iadd_imm(&b, vertex, -1), nir_imm_int(&b, 0),
+                                 nir_imm_int(&b, 6)));
+
+   /* With adjacency every other vertex is a corner. */
+   nir_def *adjacent = nir_uge_imm(&b, topo, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST_WITH_ADJACENCY);
+   topo = nir_bcsel(&b, adjacent,
+                    nir_iadd_imm(&b, topo, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST -
+                                              VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST_WITH_ADJACENCY),
+                    topo);
+   nir_def *raw[6];
+   pvr_gs_compute_prim_vertex_indices(&b, prim, prim_count, topo, 3, raw);
+
+   nir_def *is_indexed = nir_ine_imm(&b, index_type, 0);
+   nir_def *base = nir_bcsel(&b, is_indexed, vertex_offset, first);
+   nir_def *draw_view = nir_vec2(&b, draw_id, nir_load_view_index(&b));
+   nir_def *instance = nir_load_instance_id(&b);
+   struct hash_table *remap = _mesa_pointer_hash_table_create(mem_ctx);
+   _mesa_hash_table_insert(remap, placeholder, out_var);
+   nir_variable *valid = nir_local_variable_create(b.impl, glsl_bool_type(), "valid");
+   for (unsigned i = 0; i < 3; i++) {
+      nir_def *id = nir_bcsel(&b, adjacent, nir_ishl_imm(&b, raw[i], 1), raw[i]);
+      id = pvr_gs_fetch_vertex_index(&b, id, first, vertex_offset, index_va, index_type,
+                                     nir_imm_int(&b, 0), index_count, valid);
+      nir_def *args[] = { params_va, id, base, instance, first_inst, draw_view,
+                          nir_imm_int(&b, i) };
+      nir_inline_function_impl(&b, vs_impl, args, remap);
+   }
+
+   nir_def *values[PVR_GS_MAX_SLOTS][3];
+   nir_deref_instr *corners = nir_build_deref_var(&b, out_var);
+   for (unsigned i = 0; i < outputs.count; i++) {
+      for (unsigned v = 0; v < 3; v++) {
+         nir_def *comps[4];
+         for (unsigned c = 0; c < outputs.slots[i].comps; c++)
+            comps[c] = nir_load_deref(&b, nir_build_deref_array_imm(
+               &b, corners, v * outputs.total_dwords + outputs.slots[i].offset_dw + c));
+         values[i][v] = nir_vec(&b, comps, outputs.slots[i].comps);
+      }
+   }
+
+   /* The last corner is not the one that provokes in all topologies. */
+   nir_def *flat = nir_imm_int(&b, 0);
+   if (pipeline->graphics.provoking_last) {
+      nir_def *odd_strip = nir_iand(
+         &b, nir_ieq_imm(&b, topo, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP),
+         nir_i2b(&b, nir_iand_imm(&b, prim, 1)));
+      nir_def *fan = nir_ieq_imm(&b, topo, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN);
+      flat = nir_bcsel(&b, nir_ior(&b, odd_strip, fan), nir_imm_int(&b, 1), nir_imm_int(&b, 2));
+   }
+   nir_def *cons_params[2], *self;
+   nir_def *const *pos = pvr_cons_load_params(&b, &outputs, values, flat,
+                                              pvr_gs_load_va_preamble(&b, 2), cons_params);
+   const struct pvr_cons_corner corner = pvr_cons_hull(&b, pos, cons_params[0], cons_params[1],
+                                                       prim, vertex, list, &self);
+   pvr_cons_store_outputs(&b, &outputs, fs_nir, values, &corner, flat, self);
+
+   /* What the hardware counts are not the primitives of the draw. */
+   if (fs_nir && !pvr_gs_find_slot(&outputs, VARYING_SLOT_PRIMITIVE_ID) &&
+       pvr_volcanic_reads_prim_id(fs_nir)) {
+      nir_variable *var = nir_create_variable_with_location(
+         b.shader, nir_var_shader_out, VARYING_SLOT_PRIMITIVE_ID, glsl_int_type());
+      var->data.interpolation = INTERP_MODE_FLAT;
+      nir_store_var(&b, var, prim, 1);
+   }
+
+   nir_index_ssa_defs(b.impl);
+   nir_progress(true, b.impl, nir_metadata_none);
+   b.shader->num_uniforms = vs_nir->num_uniforms;
+   pvr_gs_lower_temp_vars(b.shader);
+   nir_shader_gather_info(b.shader, nir_shader_get_entrypoint(b.shader));
+
+   pipeline->graphics.cons_vs = true;
+   pipeline->graphics.vs_gs_out_va_start = 0U;
+   pipeline->graphics.vs_gs_out_va_count = 4U;
+
+   *data_out = (pco_data){
+      .common = {
+         .robust_buffer_access = robust,
+         .preamble = { .start = 0U, .count = 4U },
+         .shareds = 4U,
+      },
+   };
+   *vs_out = b.shader;
+   return true;
 }
 
 static_assert(sizeof(struct pvr_volcanic_gs_compact_params) == 64U,
