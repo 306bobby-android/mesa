@@ -24,22 +24,22 @@ The extension name being listed is separate from the core version, which both dr
 
 | Extension | FreePVR | Stock | Tests (FreePVR) |
 | --- | --- | --- | --- |
-| `VK_KHR_16bit_storage` | yes | yes | 2,166 pass |
-| `VK_KHR_bind_memory2` | yes | yes | 42 pass |
-| `VK_KHR_dedicated_allocation` | yes | yes | 29,696 pass |
-| `VK_KHR_descriptor_update_template` | yes | yes | 19,167 pass |
-| `VK_KHR_device_group` | yes | yes | 4 pass |
+| `VK_KHR_16bit_storage` | yes | yes | 2,171 pass |
+| `VK_KHR_bind_memory2` | yes | yes | 58 pass |
+| `VK_KHR_dedicated_allocation` | yes | yes | 30,219 pass |
+| `VK_KHR_descriptor_update_template` | yes | yes | 21,819 pass |
+| `VK_KHR_device_group` | yes | yes | 13 pass |
 | `VK_KHR_external_fence` | yes | yes | 7 pass |
-| `VK_KHR_external_memory` | yes | yes | 136 pass, 4 to rerun |
+| `VK_KHR_external_memory` | yes | yes | 146 pass, 4 to rerun |
 | `VK_KHR_external_semaphore` | yes | yes | 9 pass |
-| `VK_KHR_get_memory_requirements2` | yes | yes | 27 pass |
+| `VK_KHR_get_memory_requirements2` | yes | yes | 31 pass |
 | `VK_KHR_maintenance1` | yes | yes | 12 pass |
 | `VK_KHR_maintenance2` | yes | yes | - |
 | `VK_KHR_maintenance3` | yes | yes | 178 pass |
 | `VK_KHR_multiview` | yes | yes | 811 pass |
 | `VK_KHR_relaxed_block_layout` | yes | yes | - |
 | `VK_KHR_sampler_ycbcr_conversion` | yes | yes | 4,529 pass |
-| `VK_KHR_shader_draw_parameters` | yes | yes | 46 pass |
+| `VK_KHR_shader_draw_parameters` | yes | yes | 49 pass |
 | `VK_KHR_storage_buffer_storage_class` | yes | yes | - |
 | `VK_KHR_variable_pointers` | yes | yes | 1,455 pass |
 
@@ -48,80 +48,80 @@ The extension name being listed is separate from the core version, which both dr
 
 | Extension | FreePVR | Stock | Tests (FreePVR) |
 | --- | --- | --- | --- |
-| `VK_EXT_descriptor_indexing` | yes | yes | 350 pass |
-| `VK_EXT_host_query_reset` | yes | yes | 441 pass |
+| `VK_EXT_descriptor_indexing` | yes | yes | 362 pass |
+| `VK_EXT_host_query_reset` | yes | yes | 451 pass |
 | `VK_EXT_sampler_filter_minmax` | **no** | **no** | not supported |
-| `VK_EXT_scalar_block_layout` | yes | yes | 10,397 pass |
-| `VK_EXT_separate_stencil_usage` | yes | yes | 340 pass |
+| `VK_EXT_scalar_block_layout` | yes | yes | 10,904 pass |
+| `VK_EXT_separate_stencil_usage` | yes | yes | 362 pass |
 | `VK_EXT_shader_viewport_index_layer` | **no** | **no** | not supported |
-| `VK_KHR_8bit_storage` | yes | yes | 385 pass |
-| `VK_KHR_buffer_device_address` | yes | yes | 1,495 pass |
-| `VK_KHR_create_renderpass2` | yes | yes | 15,483 pass |
-| `VK_KHR_depth_stencil_resolve` | yes | yes | 6,480 pass |
-| `VK_KHR_draw_indirect_count` | yes | yes | 409 pass |
+| `VK_KHR_8bit_storage` | yes | yes | 386 pass |
+| `VK_KHR_buffer_device_address` | yes | yes | 1,613 pass |
+| `VK_KHR_create_renderpass2` | yes | yes | 15,584 pass |
+| `VK_KHR_depth_stencil_resolve` | yes | yes | 6,498 pass |
+| `VK_KHR_draw_indirect_count` | yes | yes | 434 pass |
 | `VK_KHR_driver_properties` | yes | yes | - |
 | `VK_KHR_image_format_list` | yes | yes | - |
-| `VK_KHR_imageless_framebuffer` | yes | yes | 9 pass |
-| `VK_KHR_sampler_mirror_clamp_to_edge` | yes | yes | 3,322 pass |
+| `VK_KHR_imageless_framebuffer` | yes | yes | 10 pass |
+| `VK_KHR_sampler_mirror_clamp_to_edge` | yes | yes | 3,400 pass |
 | `VK_KHR_separate_depth_stencil_layouts` | yes | yes | - |
 | `VK_KHR_shader_atomic_int64` | yes | yes | - |
-| `VK_KHR_shader_float16_int8` | yes | yes | 4,067 pass |
-| `VK_KHR_shader_float_controls` | yes | yes | 2,564 pass |
-| `VK_KHR_shader_subgroup_extended_types` | yes | yes | 6,431 pass |
-| `VK_KHR_spirv_1_4` | yes | yes | 174 pass |
-| `VK_KHR_timeline_semaphore` | yes | yes | 5,899 pass |
-| `VK_KHR_uniform_buffer_standard_layout` | yes | yes | 3,606 pass |
-| `VK_KHR_vulkan_memory_model` | yes | yes | 2,578 pass |
+| `VK_KHR_shader_float16_int8` | yes | yes | 4,539 pass |
+| `VK_KHR_shader_float_controls` | yes | yes | 2,569 pass |
+| `VK_KHR_shader_subgroup_extended_types` | yes | yes | 6,863 pass |
+| `VK_KHR_spirv_1_4` | yes | yes | 175 pass |
+| `VK_KHR_timeline_semaphore` | yes | yes | 6,227 pass |
+| `VK_KHR_uniform_buffer_standard_layout` | yes | yes | 3,915 pass |
+| `VK_KHR_vulkan_memory_model` | yes | yes | 2,652 pass |
 
 ## Extensions that became core in 1.3
 The extension name being listed is separate from the core version, which both drivers report.
 
 | Extension | FreePVR | Stock | Tests (FreePVR) |
 | --- | --- | --- | --- |
-| `VK_EXT_4444_formats` | yes | yes | 3,278 pass |
-| `VK_EXT_extended_dynamic_state` | yes | yes | 3,944 pass |
+| `VK_EXT_4444_formats` | yes | yes | 3,356 pass |
+| `VK_EXT_extended_dynamic_state` | yes | yes | 3,945 pass |
 | `VK_EXT_extended_dynamic_state2` | yes | yes | - |
-| `VK_EXT_image_robustness` | yes | yes | 2,530 pass |
-| `VK_EXT_inline_uniform_block` | yes | yes | 51 pass |
+| `VK_EXT_image_robustness` | yes | yes | 2,682 pass |
+| `VK_EXT_inline_uniform_block` | yes | yes | 67 pass |
 | `VK_EXT_pipeline_creation_cache_control` | yes | yes | 20 pass |
 | `VK_EXT_pipeline_creation_feedback` | yes | yes | 56 pass |
-| `VK_EXT_private_data` | yes | yes | 13 pass |
+| `VK_EXT_private_data` | yes | yes | 42 pass |
 | `VK_EXT_shader_demote_to_helper_invocation` | yes | yes | 54 pass |
-| `VK_EXT_subgroup_size_control` | yes | yes | 1,020 pass |
+| `VK_EXT_subgroup_size_control` | yes | yes | 1,089 pass |
 | `VK_EXT_texel_buffer_alignment` | yes | yes | - |
-| `VK_EXT_texture_compression_astc_hdr` | yes | yes | 1,391 pass |
+| `VK_EXT_texture_compression_astc_hdr` | yes | yes | 1,425 pass |
 | `VK_EXT_tooling_info` | yes | yes | - |
 | `VK_EXT_ycbcr_2plane_444_formats` | **no** | **no** | not supported |
-| `VK_KHR_copy_commands2` | yes | yes | 5,478 pass |
-| `VK_KHR_dynamic_rendering` | yes | yes | 16,102 pass, 70 to rerun |
-| `VK_KHR_format_feature_flags2` | yes | yes | 65 pass |
+| `VK_KHR_copy_commands2` | yes | yes | 5,712 pass |
+| `VK_KHR_dynamic_rendering` | yes | yes | 16,382 pass, 70 to rerun |
+| `VK_KHR_format_feature_flags2` | yes | yes | 72 pass |
 | `VK_KHR_maintenance4` | yes | yes | 3 pass |
-| `VK_KHR_shader_integer_dot_product` | yes | yes | 809 pass |
+| `VK_KHR_shader_integer_dot_product` | yes | yes | 812 pass |
 | `VK_KHR_shader_non_semantic_info` | yes | yes | - |
 | `VK_KHR_shader_terminate_invocation` | yes | yes | 22 pass |
-| `VK_KHR_synchronization2` | yes | yes | 11,507 pass |
-| `VK_KHR_zero_initialize_workgroup_memory` | yes | yes | 228 pass |
+| `VK_KHR_synchronization2` | yes | yes | 12,085 pass |
+| `VK_KHR_zero_initialize_workgroup_memory` | yes | yes | 633 pass |
 
 ## Extensions that became core in 1.4
 The extension name being listed is separate from the core version, which both drivers report.
 
 | Extension | FreePVR | Stock | Tests (FreePVR) |
 | --- | --- | --- | --- |
-| `VK_EXT_host_image_copy` | yes | yes | 9,242 pass |
-| `VK_EXT_pipeline_protected_access` | yes | yes | 18,199 pass |
-| `VK_EXT_pipeline_robustness` | yes | yes | 357 pass |
-| `VK_KHR_dynamic_rendering_local_read` | yes | yes | 120 pass |
+| `VK_EXT_host_image_copy` | yes | yes | 9,766 pass |
+| `VK_EXT_pipeline_protected_access` | yes | yes | 18,240 pass |
+| `VK_EXT_pipeline_robustness` | yes | yes | 422 pass |
+| `VK_KHR_dynamic_rendering_local_read` | yes | yes | 138 pass |
 | `VK_KHR_global_priority` | yes | yes | 24 pass |
-| `VK_KHR_index_type_uint8` | yes | yes | 201 pass |
+| `VK_KHR_index_type_uint8` | yes | yes | 207 pass |
 | `VK_KHR_line_rasterization` | yes | yes | 117 pass |
-| `VK_KHR_load_store_op_none` | yes | yes | 118 pass |
-| `VK_KHR_maintenance5` | yes | yes | 78 pass |
-| `VK_KHR_maintenance6` | yes | yes | 168 pass |
-| `VK_KHR_map_memory2` | yes | yes | 837 pass |
-| `VK_KHR_push_descriptor` | yes | yes | 164 pass |
-| `VK_KHR_shader_expect_assume` | yes | yes | 50 pass |
-| `VK_KHR_shader_float_controls2` | yes | yes | 3,958 pass |
-| `VK_KHR_shader_subgroup_rotate` | yes | yes | 399 pass |
+| `VK_KHR_load_store_op_none` | yes | yes | 122 pass |
+| `VK_KHR_maintenance5` | yes | yes | 82 pass |
+| `VK_KHR_maintenance6` | yes | yes | 181 pass |
+| `VK_KHR_map_memory2` | yes | yes | 1,324 pass |
+| `VK_KHR_push_descriptor` | yes | yes | 176 pass |
+| `VK_KHR_shader_expect_assume` | yes | yes | 64 pass |
+| `VK_KHR_shader_float_controls2` | yes | yes | 3,968 pass |
+| `VK_KHR_shader_subgroup_rotate` | yes | yes | 434 pass |
 | `VK_KHR_vertex_attribute_divisor` | yes | yes | 2,700 pass |
 
 ## Core feature bits
@@ -316,13 +316,13 @@ Not part of 1.4.
 | `VK_ANDROID_native_buffer` | yes | yes | - |
 | `VK_EXT_attachment_feedback_loop_dynamic_state` | yes | yes | - |
 | `VK_EXT_attachment_feedback_loop_layout` | yes | yes | - |
-| `VK_EXT_blend_operation_advanced` | yes | yes | 4,785 pass |
-| `VK_EXT_border_color_swizzle` | yes | yes | 21,857 pass |
+| `VK_EXT_blend_operation_advanced` | yes | yes | 4,916 pass |
+| `VK_EXT_border_color_swizzle` | yes | yes | 22,683 pass |
 | `VK_EXT_buffer_device_address` | yes | yes | - |
 | `VK_EXT_calibrated_timestamps` | yes | yes | - |
-| `VK_EXT_color_write_enable` | yes | yes | 1,129 pass |
+| `VK_EXT_color_write_enable` | yes | yes | 1,153 pass |
 | `VK_EXT_conditional_rendering` | yes | yes | 416 pass |
-| `VK_EXT_custom_border_color` | yes | yes | 2,371 pass |
+| `VK_EXT_custom_border_color` | yes | yes | 2,420 pass |
 | `VK_EXT_debug_marker` | yes | yes | - |
 | `VK_EXT_depth_clamp_zero_one` | yes | yes | - |
 | `VK_EXT_depth_clip_control` | yes | yes | - |
@@ -336,10 +336,10 @@ Not part of 1.4.
 | `VK_EXT_frame_boundary` | yes | yes | - |
 | `VK_EXT_global_priority` | yes | yes | - |
 | `VK_EXT_global_priority_query` | yes | yes | - |
-| `VK_EXT_graphics_pipeline_library` | yes | yes | 86,457 pass |
+| `VK_EXT_graphics_pipeline_library` | yes | yes | 89,753 pass |
 | `VK_EXT_image_2d_view_of_3d` | yes | yes | - |
 | `VK_EXT_image_compression_control` | yes | yes | - |
-| `VK_EXT_image_drm_format_modifier` | yes | yes | 187 pass |
+| `VK_EXT_image_drm_format_modifier` | yes | yes | 209 pass |
 | `VK_EXT_image_sliced_view_of_3d` | yes | **no** | - |
 | `VK_EXT_index_type_uint8` | yes | yes | - |
 | `VK_EXT_legacy_dithering` | yes | yes | - |
@@ -347,24 +347,24 @@ Not part of 1.4.
 | `VK_EXT_load_store_op_none` | yes | yes | - |
 | `VK_EXT_map_memory_placed` | yes | **no** | - |
 | `VK_EXT_multisampled_render_to_single_sampled` | yes | yes | - |
-| `VK_EXT_mutable_descriptor_type` | yes | **no** | 4,763 pass |
-| `VK_EXT_non_seamless_cube_map` | yes | yes | 889 pass |
+| `VK_EXT_mutable_descriptor_type` | yes | **no** | 6,114 pass |
+| `VK_EXT_non_seamless_cube_map` | yes | yes | 910 pass |
 | `VK_EXT_physical_device_drm` | yes | yes | - |
 | `VK_EXT_primitive_topology_list_restart` | yes | yes | - |
-| `VK_EXT_primitives_generated_query` | yes | yes | 45,130 pass |
+| `VK_EXT_primitives_generated_query` | yes | yes | 46,392 pass |
 | `VK_EXT_provoking_vertex` | yes | yes | 40 pass |
 | `VK_EXT_queue_family_foreign` | yes | yes | - |
-| `VK_EXT_robustness2` | yes | yes | 18,806 pass |
+| `VK_EXT_robustness2` | yes | yes | 21,257 pass |
 | `VK_EXT_shader_atomic_float` | yes | **no** | - |
 | `VK_EXT_shader_image_atomic_int64` | yes | yes | - |
 | `VK_EXT_shader_replicated_composites` | yes | yes | - |
 | `VK_EXT_shader_subgroup_vote` | yes | yes | - |
 | `VK_EXT_shader_tile_image` | yes | yes | - |
 | `VK_EXT_subpass_merge_feedback` | yes | yes | - |
-| `VK_EXT_transform_feedback` | yes | yes | 2,956 pass |
+| `VK_EXT_transform_feedback` | yes | yes | 3,109 pass |
 | `VK_EXT_vertex_attribute_divisor` | yes | yes | - |
 | `VK_EXT_vertex_input_dynamic_state` | yes | yes | 12 pass |
-| `VK_EXT_zero_initialize_device_memory` | yes | **no** | 178 pass |
+| `VK_EXT_zero_initialize_device_memory` | yes | **no** | 253 pass |
 | `VK_IMG_filter_linear_2d` | yes | **no** | - |
 | `VK_IMG_relaxed_line_rasterization` | yes | yes | - |
 | `VK_KHR_calibrated_timestamps` | yes | yes | - |
@@ -381,24 +381,24 @@ Not part of 1.4.
 | `VK_KHR_pipeline_binary` | yes | yes | - |
 | `VK_KHR_pipeline_executable_properties` | yes | **no** | - |
 | `VK_KHR_pipeline_library` | yes | yes | - |
-| `VK_KHR_robustness2` | yes | yes | 18,806 pass |
-| `VK_KHR_shader_clock` | yes | yes | 8 pass |
-| `VK_KHR_shader_fma` | yes | **no** | 185 pass |
+| `VK_KHR_robustness2` | yes | yes | 21,257 pass |
+| `VK_KHR_shader_clock` | yes | yes | 9 pass |
+| `VK_KHR_shader_fma` | yes | **no** | 189 pass |
 | `VK_KHR_shader_maximal_reconvergence` | yes | yes | - |
 | `VK_KHR_shader_quad_control` | yes | yes | - |
 | `VK_KHR_shader_relaxed_extended_instruction` | yes | yes | - |
-| `VK_KHR_shader_subgroup_uniform_control_flow` | yes | yes | 2,138 pass |
-| `VK_KHR_shader_untyped_pointers` | yes | **no** | 2,329 pass |
+| `VK_KHR_shader_subgroup_uniform_control_flow` | yes | yes | 2,246 pass |
+| `VK_KHR_shader_untyped_pointers` | yes | **no** | 2,340 pass |
 | `VK_KHR_unified_image_layouts` | yes | **no** | 2 pass |
-| `VK_KHR_workgroup_memory_explicit_layout` | yes | yes | 969 pass |
+| `VK_KHR_workgroup_memory_explicit_layout` | yes | yes | 2,893 pass |
 
 ## Tests that ran
 | | Cases |
 | --- | --- |
 | In the suite | 3,214,543 |
-| Ran on FreePVR | 1,656,229 |
-| Passed (incl. 3 warnings) | 589,471 |
-| Not supported | 1,066,638 |
+| Ran on FreePVR | 1,772,676 |
+| Passed (incl. 5 warnings) | 632,499 |
+| Not supported | 1,140,057 |
 | To rerun | 120 |
 
 - Suite: Khronos Vulkan CTS, [vulkan-cts-1.4.7.2](https://github.com/KhronosGroup/VK-GL-CTS/releases/tag/vulkan-cts-1.4.7.2)
