@@ -717,6 +717,7 @@ pvr_gs_rewrite_vs_intrinsics(nir_builder *b, nir_intrinsic_instr *intr, void *da
       nir_def_replace(&intr->def, nir_isub(b, ctx->v_idx, ctx->base_v));
       return true;
    case nir_intrinsic_load_base_vertex:
+   case nir_intrinsic_load_first_vertex:
       nir_def_replace(&intr->def, ctx->base_v);
       return true;
    case nir_intrinsic_load_instance_id:
@@ -1565,6 +1566,9 @@ pvr_volcanic_build_gs_shaders(struct pvr_device *device,
    NIR_PASS(_, vs_nir, nir_split_per_member_structs);
    NIR_PASS(_, vs_nir, pco_nir_widen_16bit_io);
    NIR_PASS(_, vs_nir, nir_lower_clip_cull_distance_to_vec4s);
+   /* Attributes are fetched by location. */
+   NIR_PASS(_, vs_nir, nir_lower_indirect_derefs_to_if_else_trees, nir_var_shader_in,
+            UINT32_MAX);
    pvr_volcanic_lower_compact_indirects(vs_nir);
    NIR_PASS(_, vs_nir, nir_lower_io,
             nir_var_shader_in | nir_var_shader_out,

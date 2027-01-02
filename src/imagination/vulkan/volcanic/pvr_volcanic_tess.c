@@ -83,6 +83,10 @@ pvr_tess_preprocess_stage_io(nir_shader *nir, bool lower_out_to_temps)
    NIR_PASS(_, nir, pco_nir_widen_16bit_io);
    NIR_PASS(_, nir, nir_lower_clip_cull_distance_to_vec4s);
    pvr_volcanic_lower_compact_indirects(nir);
+   /* Attributes are fetched by location. */
+   if (nir->info.stage == MESA_SHADER_VERTEX)
+      NIR_PASS(_, nir, nir_lower_indirect_derefs_to_if_else_trees, nir_var_shader_in,
+               UINT32_MAX);
    NIR_PASS(_, nir, nir_lower_io_to_scalar, nir_var_shader_in | nir_var_shader_out,
             NULL, NULL);
    NIR_PASS(_, nir, nir_lower_io,
