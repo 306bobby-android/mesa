@@ -6689,8 +6689,8 @@ main(int argc, char **argv)
               "maxCombinedImageSamplerDescriptorCount==3");
    CHECK_TRUE(props14.blockTexelViewCompatibleMultipleLayers == VK_TRUE,
               "blockTexelViewCompatibleMultipleLayers");
-   CHECK_TRUE(props14.fragmentShadingRateClampCombinerInputs == VK_FALSE,
-              "honest fragmentShadingRateClampCombinerInputs==false");
+   CHECK_TRUE(props14.fragmentShadingRateClampCombinerInputs == VK_TRUE,
+              "fragmentShadingRateClampCombinerInputs==true");
    CHECK_TRUE(props14.dynamicRenderingLocalReadDepthStencilAttachments == VK_TRUE,
               "dynamicRenderingLocalReadDepthStencilAttachments");
    CHECK_TRUE(props14.dynamicRenderingLocalReadMultisampledAttachments == VK_TRUE,

@@ -1368,7 +1368,7 @@ static bool pvr_physical_device_get_properties(
       /* Vulkan 1.4 / VK_KHR_maintenance6 */
       .blockTexelViewCompatibleMultipleLayers = is_volcanic,
       .maxCombinedImageSamplerDescriptorCount = 3U,
-      .fragmentShadingRateClampCombinerInputs = false,
+      .fragmentShadingRateClampCombinerInputs = pvr_has_shading_rate(dev_info),
 
       /* Vulkan 1.4 / VK_KHR_dynamic_rendering_local_read */
       .dynamicRenderingLocalReadDepthStencilAttachments = is_volcanic,

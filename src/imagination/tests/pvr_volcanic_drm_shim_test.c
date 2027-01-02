@@ -10866,7 +10866,7 @@ static int run_shim_test_cache(enum fence_mode mode,
          assert(props14.maxPushDescriptors == 32U);
          assert(props14.maxCombinedImageSamplerDescriptorCount == 3U);
          assert(props14.blockTexelViewCompatibleMultipleLayers == VK_TRUE);
-         assert(props14.fragmentShadingRateClampCombinerInputs == VK_FALSE);
+         assert(props14.fragmentShadingRateClampCombinerInputs == VK_TRUE);
          assert(props14.dynamicRenderingLocalReadDepthStencilAttachments == VK_TRUE);
          assert(props14.dynamicRenderingLocalReadMultisampledAttachments == VK_TRUE);
          assert(props14.identicalMemoryTypeRequirements == VK_FALSE);
