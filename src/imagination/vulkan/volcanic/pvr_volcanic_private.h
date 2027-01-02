@@ -494,6 +494,8 @@ struct pvr_volcanic_pipeline {
          bool fs_uses_discard;
          bool fs_writes_memory;
          bool fs_full_rate; /* Can't shade several pixels at once. */
+         bool fs_uses_quad;
+         bool fs_uses_flat;
          bool vs_writes_memory;
          bool vs_reads_global_mem;
          /* The vertex shader uses descriptors other than uniform buffers. */

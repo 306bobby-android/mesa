@@ -352,6 +352,8 @@ struct pvr_volcanic_gfx_cache_header {
    bool fs_cb_dyn_unsafe;
    bool fs_writes_memory;
    bool fs_full_rate;
+   bool fs_uses_quad;
+   bool fs_uses_flat;
    uint8_t fs_color_write_mask;
    uint8_t fs_cb_opaque_full_mask;
    uint8_t fs_uncond_color_mask;
@@ -1054,7 +1056,9 @@ struct pvr_volcanic_cs_cache_wire_header {
 #define PVR_VOLCANIC_GFX_FS_FLAG_CB_DYN_UNSAFE         (1U << 18)
 #define PVR_VOLCANIC_GFX_FS_FLAG_USES_POINT_COORD      (1U << 19)
 #define PVR_VOLCANIC_GFX_FS_FLAG_FULL_RATE             (1U << 20)
-#define PVR_VOLCANIC_GFX_FS_FLAG_MASK                  0x1fffffU
+#define PVR_VOLCANIC_GFX_FS_FLAG_USES_QUAD             (1U << 21)
+#define PVR_VOLCANIC_GFX_FS_FLAG_USES_FLAT             (1U << 22)
+#define PVR_VOLCANIC_GFX_FS_FLAG_MASK                  0x7fffffU
 
 #define PVR_VOLCANIC_GFX_FS_RANGE_VIEW_INDEX           (1U << 0)
 #define PVR_VOLCANIC_GFX_FS_RANGE_POINT_SAMPLER        (1U << 1)
@@ -1880,6 +1884,10 @@ pvr_volcanic_serialize_gfx_cache_header(uint8_t *dst,
          fw.flags |= PVR_VOLCANIC_GFX_FS_FLAG_WRITES_MEM;
       if (hdr->fs_full_rate)
          fw.flags |= PVR_VOLCANIC_GFX_FS_FLAG_FULL_RATE;
+      if (hdr->fs_uses_quad)
+         fw.flags |= PVR_VOLCANIC_GFX_FS_FLAG_USES_QUAD;
+      if (hdr->fs_uses_flat)
+         fw.flags |= PVR_VOLCANIC_GFX_FS_FLAG_USES_FLAT;
       if (hdr->fs_sample_rate)
          fw.flags |= PVR_VOLCANIC_GFX_FS_FLAG_SAMPLE_RATE;
       if (hdr->fs_fragcoord_vp_start || hdr->fs_fragcoord_vp_count)
@@ -2222,6 +2230,8 @@ pvr_volcanic_deserialize_gfx_cache_entry(const uint8_t *data,
          (fw.flags & PVR_VOLCANIC_GFX_FS_FLAG_CB_DYN_UNSAFE) != 0U;
       hdr->fs_writes_memory = (fw.flags & PVR_VOLCANIC_GFX_FS_FLAG_WRITES_MEM) != 0U;
       hdr->fs_full_rate = (fw.flags & PVR_VOLCANIC_GFX_FS_FLAG_FULL_RATE) != 0U;
+      hdr->fs_uses_quad = (fw.flags & PVR_VOLCANIC_GFX_FS_FLAG_USES_QUAD) != 0U;
+      hdr->fs_uses_flat = (fw.flags & PVR_VOLCANIC_GFX_FS_FLAG_USES_FLAT) != 0U;
       hdr->fs_sample_rate = (fw.flags & PVR_VOLCANIC_GFX_FS_FLAG_SAMPLE_RATE) != 0U;
       hdr->fs_usc_temps = fw.fs_usc_temps;
       hdr->fs_usc_coeffs = fw.fs_usc_coeffs;
@@ -11171,6 +11181,8 @@ pvr_volcanic_get_clamp_pipeline(struct pvr_device *device,
    cp->graphics.fs_writes_memory = fs_nir->info.writes_memory;
    cp->graphics.fs_full_rate =
       sdata->fs.uses.full_rate || sdata->fs.uses.tile_image;
+   cp->graphics.fs_uses_quad = sdata->fs.uses.quad;
+   cp->graphics.fs_uses_flat = sdata->fs.uses.flat;
    cp->graphics.fs_color_write_mask =
       pvr_volcanic_map_color_write_mask(
          cp, pvr_volcanic_fs_color_output_mask(fs_nir));
@@ -12035,6 +12047,8 @@ static VkResult pvr_volcanic_gpl_merge_library(
                 sizeof(dst->graphics.fs_uncond_comp_masks));
          dst->graphics.fs_writes_memory = src->graphics.fs_writes_memory;
          dst->graphics.fs_full_rate = src->graphics.fs_full_rate;
+         dst->graphics.fs_uses_quad = src->graphics.fs_uses_quad;
+         dst->graphics.fs_uses_flat = src->graphics.fs_uses_flat;
          dst->graphics.fs_sample_rate = src->graphics.fs_sample_rate;
          dst->graphics.fs_needs_samples = src->graphics.fs_needs_samples;
          dst->graphics.fs_tile_image = src->graphics.fs_tile_image;
@@ -12230,6 +12244,8 @@ struct pvr_volcanic_gpl_fs_cache_hdr {
    uint8_t fs_uncond_comp_masks[PVR_VOLCANIC_MAX_COLOR_ATTACHMENTS];
    bool fs_writes_memory;
    bool fs_full_rate;
+   bool fs_uses_quad;
+   bool fs_uses_flat;
    bool fs_sample_rate;
    bool fs_needs_samples;
    bool fs_tile_image;
@@ -13038,6 +13054,8 @@ static VkResult pvr_volcanic_gpl_compile_fs_lib(
                          sizeof(pipeline->graphics.fs_uncond_comp_masks));
                   pipeline->graphics.fs_writes_memory = hdr->fs_writes_memory;
                   pipeline->graphics.fs_full_rate = hdr->fs_full_rate;
+                  pipeline->graphics.fs_uses_quad = hdr->fs_uses_quad;
+                  pipeline->graphics.fs_uses_flat = hdr->fs_uses_flat;
                   pipeline->graphics.fs_sample_rate = hdr->fs_sample_rate;
                   pipeline->graphics.fs_needs_samples = hdr->fs_needs_samples;
                   pipeline->graphics.fs_tile_image = hdr->fs_tile_image;
@@ -13393,6 +13411,8 @@ static VkResult pvr_volcanic_gpl_compile_fs_lib(
    pipeline->graphics.fs_writes_memory = fs_nir->info.writes_memory;
    pipeline->graphics.fs_full_rate =
       sdata->fs.uses.full_rate || sdata->fs.uses.tile_image;
+   pipeline->graphics.fs_uses_quad = sdata->fs.uses.quad;
+   pipeline->graphics.fs_uses_flat = sdata->fs.uses.flat;
    for (unsigned s = 0U; s < PVR_MAX_DESCRIPTOR_SETS; s++) {
       pipeline->graphics.fs_desc_set_used[s] = sdata->common.desc_sets[s].used;
       pipeline->graphics.fs_desc_set_in_memory[s] =
@@ -13540,6 +13560,8 @@ static VkResult pvr_volcanic_gpl_compile_fs_lib(
                 sizeof(hdr->fs_uncond_comp_masks));
          hdr->fs_writes_memory = pipeline->graphics.fs_writes_memory;
          hdr->fs_full_rate = pipeline->graphics.fs_full_rate;
+         hdr->fs_uses_quad = pipeline->graphics.fs_uses_quad;
+         hdr->fs_uses_flat = pipeline->graphics.fs_uses_flat;
          hdr->fs_sample_rate = pipeline->graphics.fs_sample_rate;
          hdr->fs_needs_samples = pipeline->graphics.fs_needs_samples;
          hdr->fs_tile_image = pipeline->graphics.fs_tile_image;
@@ -15180,6 +15202,8 @@ static VkResult pvr_volcanic_gpl_link_lto(
       pipeline->graphics.fs_writes_memory = fs_nir->info.writes_memory;
       pipeline->graphics.fs_full_rate =
          sdata->fs.uses.full_rate || sdata->fs.uses.tile_image;
+      pipeline->graphics.fs_uses_quad = sdata->fs.uses.quad;
+      pipeline->graphics.fs_uses_flat = sdata->fs.uses.flat;
       pipeline->graphics.fs_color_write_mask =
          pvr_volcanic_map_color_write_mask(
             pipeline, pvr_volcanic_fs_color_output_mask(fs_nir));
@@ -16296,6 +16320,8 @@ VkResult PVR_PER_ARCH(CreateGraphicsPipelines)(
                      pipeline->graphics.fs_cb_dyn_unsafe |= hdr->fs_cb_dyn_unsafe;
                      pipeline->graphics.fs_writes_memory = hdr->fs_writes_memory;
                      pipeline->graphics.fs_full_rate = hdr->fs_full_rate;
+                     pipeline->graphics.fs_uses_quad = hdr->fs_uses_quad;
+                     pipeline->graphics.fs_uses_flat = hdr->fs_uses_flat;
                      pipeline->graphics.fs_color_write_mask = hdr->fs_color_write_mask;
                      pipeline->graphics.fs_cb_opaque_full_mask &= hdr->fs_cb_opaque_full_mask;
                      pipeline->graphics.fs_uncond_color_mask =
@@ -17024,6 +17050,8 @@ VkResult PVR_PER_ARCH(CreateGraphicsPipelines)(
          pipeline->graphics.fs_writes_memory = fs_nir->info.writes_memory;
          pipeline->graphics.fs_full_rate =
             sdata->fs.uses.full_rate || sdata->fs.uses.tile_image;
+         pipeline->graphics.fs_uses_quad = sdata->fs.uses.quad;
+         pipeline->graphics.fs_uses_flat = sdata->fs.uses.flat;
          pipeline->graphics.fs_color_write_mask =
             pvr_volcanic_map_color_write_mask(
                pipeline, pvr_volcanic_fs_color_output_mask(fs_nir));
@@ -17307,6 +17335,8 @@ VkResult PVR_PER_ARCH(CreateGraphicsPipelines)(
             gfx_hdr.fs_cb_dyn_unsafe = pipeline->graphics.fs_cb_dyn_unsafe;
             gfx_hdr.fs_writes_memory = pipeline->graphics.fs_writes_memory;
             gfx_hdr.fs_full_rate = pipeline->graphics.fs_full_rate;
+            gfx_hdr.fs_uses_quad = pipeline->graphics.fs_uses_quad;
+            gfx_hdr.fs_uses_flat = pipeline->graphics.fs_uses_flat;
             gfx_hdr.fs_color_write_mask = pipeline->graphics.fs_color_write_mask;
             gfx_hdr.fs_cb_opaque_full_mask = pipeline->graphics.fs_cb_opaque_full_mask;
             gfx_hdr.fs_uncond_color_mask = pipeline->graphics.fs_uncond_color_mask;

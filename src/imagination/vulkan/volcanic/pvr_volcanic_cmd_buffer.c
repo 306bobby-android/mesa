@@ -16899,14 +16899,6 @@ static void pvr_volcanic_emit_dce_draw_common(
 
       const bool depth_write_disable = !depth_write_flag;
       const uint32_t depth_cmp_mode = (uint32_t)depth_cmp_vk;
-      const bool disable_tri_merge =
-         passtype == VOLCANIC_TA_PASSTYPE_TRANSLUCENT ||
-         passtype == VOLCANIC_TA_PASSTYPE_PUNCH_THROUGH ||
-         passtype == VOLCANIC_TA_PASSTYPE_DEPTH_FEEDBACK ||
-         objtype != VOLCANIC_TA_OBJTYPE_TRIANGLE ||
-         /* At 8x, triangles that share a pixel overwrite each other's samples. */
-         (pipe && pipe->graphics.fs_sample_rate) ||
-         (depth_write_disable && depth_cmp_mode == VOLCANIC_TA_CMPMODE_ALWAYS);
 
       if (unlikely(device->volcanic.draw_attr)) {
          uint32_t da_flags = 0U;
@@ -17002,7 +16994,7 @@ static void pvr_volcanic_emit_dce_draw_common(
       }
 
       uint64_t ps_entry[2] = { 0 };
-      pvr_volcanic_pack_pixel_shader_table_entry_ex(
+      pvr_volcanic_pack_pixel_shader_table_entry(
          fs_pds_blob_off,
          fs_tex_pds_code_off,
          fs_coeff_off,
@@ -17010,7 +17002,10 @@ static void pvr_volcanic_emit_dce_draw_common(
          coeff ? coeff->data_size : 0U,
          fs_usc_bytes,
          fs_usc_coeffs,
-         disable_tri_merge,
+         pvr_volcanic_pick_tri_merge(objtype, passtype,
+                                     pipe && pipe->graphics.fs_uses_quad,
+                                     pipe && pipe->graphics.fs_uses_flat,
+                                     depth_test_enable, sub_cmd->samples),
          ps_entry);
       /* Strictly opt-in PSTBL ENTRY1 clear (NO-OP when unset). */
       if (bisect_pstbl_entry1_0)
@@ -26176,7 +26171,7 @@ static void clear_view(struct pvr_volcanic_cmd_buffer *cmd_buffer,
       return;
 
    uint64_t ps_entry[2] = { 0 };
-   pvr_volcanic_pack_pixel_shader_table_entry_ex(
+   pvr_volcanic_pack_pixel_shader_table_entry(
       PVR_DEV_ADDR(fs_data_offset),
       PVR_DEV_ADDR(sh_code_offset),
       PVR_DEV_ADDR(0U),
@@ -26184,7 +26179,7 @@ static void clear_view(struct pvr_volcanic_cmd_buffer *cmd_buffer,
       0U,
       PVR_DW_TO_BYTES(sh_dw),
       0U,
-      !targets.opaque,
+      PVR_VOLCANIC_TRI_MERGE_PIECES,
       ps_entry);
    pvr_dev_addr_t ps_entry_va = PVR_DEV_ADDR_INVALID;
    if (!pvr_volcanic_upload_pixel_shader_entry(cmd_buffer,

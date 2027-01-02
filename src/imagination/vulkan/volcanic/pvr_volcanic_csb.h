@@ -780,16 +780,26 @@ bool pvr_volcanic_fs_coeff_common_fits(uint32_t fs_usc_coeff_dwords,
                                        bool sample_rate,
                                        uint32_t samples);
 
-void pvr_volcanic_pack_pixel_shader_table_entry_ex(
-   pvr_dev_addr_t pds_shader_base,
-   pvr_dev_addr_t pds_tex_unicode_base,
-   pvr_dev_addr_t pds_coeff_blob_base,
-   uint32_t pds_data_dwords,
-   uint32_t coeff_pds_data_dwords,
-   uint32_t usc_unified_bytes,
-   uint32_t fs_usc_coeff_dwords,
-   bool disable_tri_merge,
-   uint64_t entry_out[static 2]);
+/* What may share a fragment shader invocation. Same choices as stock. */
+enum pvr_volcanic_tri_merge {
+   PVR_VOLCANIC_TRI_MERGE_NONE,
+   /* Pieces of a clipped triangle. Without it, MSAA shades the pixels on the
+    * cuts twice. Changes derivatives at shared edges.
+    */
+   PVR_VOLCANIC_TRI_MERGE_PIECES,
+   /* Also other triangles. A pixel with samples of two triangles then gets
+    * the inputs of just one.
+    */
+   PVR_VOLCANIC_TRI_MERGE_PACK,
+};
+
+enum pvr_volcanic_tri_merge
+pvr_volcanic_pick_tri_merge(uint32_t objtype,
+                            uint32_t passtype,
+                            bool uses_quad,
+                            bool uses_flat,
+                            bool depth_test,
+                            uint32_t samples);
 
 void pvr_volcanic_pack_pixel_shader_table_entry(
    pvr_dev_addr_t pds_shader_base,
@@ -799,6 +809,7 @@ void pvr_volcanic_pack_pixel_shader_table_entry(
    uint32_t coeff_pds_data_dwords,
    uint32_t usc_unified_bytes,
    uint32_t fs_usc_coeff_dwords,
+   enum pvr_volcanic_tri_merge tri_merge,
    uint64_t entry_out[static 2]);
 
 void pvr_volcanic_pack_pds_bgnd(uint64_t pds_shader_blob_offset,

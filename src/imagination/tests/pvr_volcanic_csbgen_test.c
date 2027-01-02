@@ -1055,6 +1055,7 @@ int main(void)
                                               4U,
                                               48U,
                                               18U,
+                                              PVR_VOLCANIC_TRI_MERGE_PACK,
                                               g4b2_ps_entry);
    assert((g4b2_ps_entry[0] >> 28 & 0xfffffffU) == (0x2400U >> 4));
    assert((g4b2_ps_entry[1] & 0xffffffffU) == 0x08400901U);
@@ -1447,6 +1448,7 @@ int main(void)
                                               4U,
                                               128U,
                                               6U,
+                                              PVR_VOLCANIC_TRI_MERGE_PACK,
                                               ps_entry);
    struct VOLCANIC_TA_PIXEL_SHADER_TABLE_ENTRY0 pse0 =
       pvr_csb_unpack(&ps_entry[0], TA_PIXEL_SHADER_TABLE_ENTRY0);
@@ -1526,6 +1528,7 @@ int main(void)
                                               0U,
                                               0U,
                                               0U,
+                                              PVR_VOLCANIC_TRI_MERGE_PACK,
                                               ps_entry_notex);
    assert(ps_entry_notex[0] == UINT64_C(0x128));
    assert(ps_entry_notex[1] == UINT64_C(0x100));
@@ -1982,7 +1985,7 @@ int main(void)
          PVR_DEV_ADDR(UINT64_C(0x1000)),
          PVR_DEV_ADDR(0U),
          PVR_DEV_ADDR(UINT64_C(0x3400)),
-         0U, 4U, 0U, 12U, e_b1);
+         0U, 4U, 0U, 12U, PVR_VOLCANIC_TRI_MERGE_PACK, e_b1);
       assert((uint32_t)e_b1[1] == 0x00400500U);
       assert(((e_b1[1] >> 36) & UINT64_C(0xfffffff)) == (UINT64_C(0x3400) >> 4));
       struct VOLCANIC_TA_PIXEL_SHADER_TABLE_ENTRY1 u_b1 =
@@ -1995,7 +1998,7 @@ int main(void)
          PVR_DEV_ADDR(UINT64_C(0x1000)),
          PVR_DEV_ADDR(UINT64_C(0x2080)),
          PVR_DEV_ADDR(UINT64_C(0x3400)),
-         4U, 4U, 48U, 18U, e_b2);
+         4U, 4U, 48U, 18U, PVR_VOLCANIC_TRI_MERGE_PACK, e_b2);
       assert((uint32_t)e_b2[1] == 0x08400901U);
       assert(((e_b2[0] >> 28) & UINT64_C(0xfffffff)) == (UINT64_C(0x2080) >> 4));
       struct VOLCANIC_TA_PIXEL_SHADER_TABLE_ENTRY1 u_b2 =
@@ -2226,17 +2229,17 @@ int main(void)
       test_check(prog.data[0] == 0x0b000202, "depth bias applied to feedback Z");
    }
 
-   /* Packet 54 §2.3: PASSTYPE_TRANSLUCENT + disable_tri_merge via _ex. */
+   /* Packet 54 §2.3: PASSTYPE_TRANSLUCENT + disable_tri_merge. */
    {
       uint64_t e_tr[2] = { 0 };
-      pvr_volcanic_pack_pixel_shader_table_entry_ex(
+      pvr_volcanic_pack_pixel_shader_table_entry(
          PVR_DEV_ADDR(UINT64_C(0x1000)),
          PVR_DEV_ADDR(0U),
          PVR_DEV_ADDR(0U),
-         0U, 0U, 0U, 0U, true, e_tr);
+         0U, 0U, 0U, 0U, PVR_VOLCANIC_TRI_MERGE_NONE, e_tr);
       struct VOLCANIC_TA_PIXEL_SHADER_TABLE_ENTRY1 u_tr =
          pvr_csb_unpack(&e_tr[1], TA_PIXEL_SHADER_TABLE_ENTRY1);
-      assert(u_tr.disable_tri_merge && u_tr.prim_pack_en);
+      assert(u_tr.disable_tri_merge && !u_tr.prim_pack_en);
       struct pvr_volcanic_ppp_single_vp_info p_tr = ppp_info;
       p_tr.passtype = VOLCANIC_TA_PASSTYPE_TRANSLUCENT;
       uint32_t w_tr[23] = { 0 };
@@ -2270,13 +2273,52 @@ int main(void)
 
       uint64_t e_sc[2] = { 0 };
       const uint32_t dwords15 = zw_dwords + 3U * 4U * 15U;
-      pvr_volcanic_pack_pixel_shader_table_entry_ex(PVR_DEV_ADDR(0U),
-                                                    PVR_DEV_ADDR(0U),
-                                                    PVR_DEV_ADDR(0U), 0U, 0U, 0U,
-                                                    dwords15, false, e_sc);
+      pvr_volcanic_pack_pixel_shader_table_entry(
+         PVR_DEV_ADDR(0U), PVR_DEV_ADDR(0U), PVR_DEV_ADDR(0U),
+         0U, 0U, 0U, dwords15, PVR_VOLCANIC_TRI_MERGE_PIECES, e_sc);
       struct VOLCANIC_TA_PIXEL_SHADER_TABLE_ENTRY1 u_sc =
          pvr_csb_unpack(&e_sc[1], TA_PIXEL_SHADER_TABLE_ENTRY1);
       assert(u_sc.usc_common_size == 16U);
+      assert(!u_sc.disable_tri_merge && !u_sc.prim_pack_en);
+   }
+
+   /* Read from the shader table of the stock driver. */
+   {
+      const struct {
+         enum VOLCANIC_TA_OBJTYPE obj;
+         enum VOLCANIC_TA_PASSTYPE pass;
+         bool quad, flat, depth;
+         uint32_t samples;
+         enum pvr_volcanic_tri_merge expect;
+      } cases[] = {
+#define T VOLCANIC_TA_OBJTYPE_TRIANGLE
+#define O VOLCANIC_TA_PASSTYPE_OPAQUE
+         { T, O, false, false, false, 1U, PVR_VOLCANIC_TRI_MERGE_PACK },
+         { T, O, false, true, true, 1U, PVR_VOLCANIC_TRI_MERGE_PACK },
+         { T, O, false, false, true, 4U, PVR_VOLCANIC_TRI_MERGE_PIECES },
+         { T, O, false, true, true, 4U, PVR_VOLCANIC_TRI_MERGE_NONE },
+         { T, O, true, false, false, 1U, PVR_VOLCANIC_TRI_MERGE_NONE },
+         { T, O, true, false, true, 1U, PVR_VOLCANIC_TRI_MERGE_PIECES },
+         { T, O, true, false, true, 4U, PVR_VOLCANIC_TRI_MERGE_PIECES },
+         { T, VOLCANIC_TA_PASSTYPE_TRANSLUCENT, false, false, false, 1U,
+           PVR_VOLCANIC_TRI_MERGE_PACK },
+         { T, VOLCANIC_TA_PASSTYPE_DEPTH_FEEDBACK, false, false, true, 4U,
+           PVR_VOLCANIC_TRI_MERGE_PIECES },
+         { T, VOLCANIC_TA_PASSTYPE_PUNCH_THROUGH, false, false, true, 1U,
+           PVR_VOLCANIC_TRI_MERGE_NONE },
+         { VOLCANIC_TA_OBJTYPE_LINE, O, false, false, false, 1U,
+           PVR_VOLCANIC_TRI_MERGE_NONE },
+         { VOLCANIC_TA_OBJTYPE_SPRITE_01UV, O, false, false, false, 1U,
+           PVR_VOLCANIC_TRI_MERGE_PACK },
+#undef O
+#undef T
+      };
+      for (unsigned i = 0U; i < ARRAY_SIZE(cases); i++)
+         test_check(pvr_volcanic_pick_tri_merge(
+                       cases[i].obj, cases[i].pass, cases[i].quad,
+                       cases[i].flat, cases[i].depth,
+                       cases[i].samples) == cases[i].expect,
+                    "triangle merge choice");
    }
 
    /* Packet 54 §3.2: pvr_volcanic_pack_pds_bgnd with texunicode/texturedatas. */

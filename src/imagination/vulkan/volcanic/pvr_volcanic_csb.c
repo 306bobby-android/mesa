@@ -2126,7 +2126,25 @@ pvr_volcanic_fs_coeff_common_fits(uint32_t fs_usc_coeff_dwords,
    return pvr_volcanic_fs_coeff_common_units(fs_usc_coeff_dwords) <= 63U / samples;
 }
 
-void pvr_volcanic_pack_pixel_shader_table_entry_ex(
+enum pvr_volcanic_tri_merge
+pvr_volcanic_pick_tri_merge(uint32_t objtype,
+                            uint32_t passtype,
+                            bool uses_quad,
+                            bool uses_flat,
+                            bool depth_test,
+                            uint32_t samples)
+{
+   if (objtype == VOLCANIC_TA_OBJTYPE_LINE ||
+       objtype == VOLCANIC_TA_OBJTYPE_LINE_FILLED_TRIANGLE ||
+       passtype == VOLCANIC_TA_PASSTYPE_PUNCH_THROUGH ||
+       (uses_quad && !depth_test) || (uses_flat && samples > 1U))
+      return PVR_VOLCANIC_TRI_MERGE_NONE;
+
+   return uses_quad || samples > 1U ? PVR_VOLCANIC_TRI_MERGE_PIECES
+                                    : PVR_VOLCANIC_TRI_MERGE_PACK;
+}
+
+void pvr_volcanic_pack_pixel_shader_table_entry(
    pvr_dev_addr_t pds_shader_base,
    pvr_dev_addr_t pds_tex_unicode_base,
    pvr_dev_addr_t pds_coeff_blob_base,
@@ -2134,7 +2152,7 @@ void pvr_volcanic_pack_pixel_shader_table_entry_ex(
    uint32_t coeff_pds_data_dwords,
    uint32_t usc_unified_bytes,
    uint32_t fs_usc_coeff_dwords,
-   bool disable_tri_merge,
+   enum pvr_volcanic_tri_merge tri_merge,
    uint64_t entry_out[static 2])
 {
    pvr_csb_pack (&entry_out[0], TA_PIXEL_SHADER_TABLE_ENTRY0, e0) {
@@ -2147,32 +2165,10 @@ void pvr_volcanic_pack_pixel_shader_table_entry_ex(
       e1.pds_data_size = (pds_data_dwords + 3U) >> 2;
       e1.pds_coeff_data_size = (coeff_pds_data_dwords + 3U) >> 2;
       e1.usc_common_size = pvr_volcanic_fs_coeff_common_units(fs_usc_coeff_dwords);
-      e1.disable_tri_merge = disable_tri_merge;
-      e1.prim_pack_en = true;
+      e1.disable_tri_merge = tri_merge == PVR_VOLCANIC_TRI_MERGE_NONE;
+      e1.prim_pack_en = tri_merge == PVR_VOLCANIC_TRI_MERGE_PACK;
       e1.usc_unified_size = (usc_unified_bytes + 63U) >> 6;
    }
-}
-
-void pvr_volcanic_pack_pixel_shader_table_entry(
-   pvr_dev_addr_t pds_shader_base,
-   pvr_dev_addr_t pds_tex_unicode_base,
-   pvr_dev_addr_t pds_coeff_blob_base,
-   uint32_t pds_data_dwords,
-   uint32_t coeff_pds_data_dwords,
-   uint32_t usc_unified_bytes,
-   uint32_t fs_usc_coeff_dwords,
-   uint64_t entry_out[static 2])
-{
-   pvr_volcanic_pack_pixel_shader_table_entry_ex(
-      pds_shader_base,
-      pds_tex_unicode_base,
-      pds_coeff_blob_base,
-      pds_data_dwords,
-      coeff_pds_data_dwords,
-      usc_unified_bytes,
-      fs_usc_coeff_dwords,
-      false,
-      entry_out);
 }
 
 void pvr_volcanic_pack_pds_bgnd(uint64_t pds_shader_blob_offset,

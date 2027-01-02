@@ -171,6 +171,8 @@ typedef struct _pco_fs_data {
       bool tile_image_ds;
       bool sample_mask_feedback; /** The ISP gets the written sample mask. */
       bool full_rate; /** Has to shade every pixel on its own. */
+      bool quad; /** Reads other pixels of its quad, also for a texture's LOD. */
+      bool flat; /** Has flat inputs. */
    } uses;
 
    struct {

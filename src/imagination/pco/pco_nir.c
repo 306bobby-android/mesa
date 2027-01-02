@@ -4549,6 +4549,28 @@ static void limit_temp_arrays(pco_ctx *ctx, nir_shader *nir, pco_data *data)
  * \param[in,out] nir NIR shader.
  * \param[in,out] data Shader data.
  */
+static void gather_fs_merge_data(nir_shader *nir, pco_fs_data *fs)
+{
+   fs->uses.flat = false;
+   nir_foreach_shader_in_variable (var, nir)
+      fs->uses.flat |= var->data.interpolation == INTERP_MODE_FLAT;
+
+   fs->uses.quad = false;
+   nir_foreach_function_impl (impl, nir) {
+      nir_foreach_block (block, impl) {
+         nir_foreach_instr (instr, block) {
+            if (instr->type == nir_instr_type_tex)
+               fs->uses.quad |=
+                  nir_tex_instr_has_implicit_derivative(nir_instr_as_tex(instr));
+            else if (instr->type == nir_instr_type_intrinsic)
+               fs->uses.quad |=
+                  nir_intrinsic_has_semantic(nir_instr_as_intrinsic(instr),
+                                             NIR_INTRINSIC_QUADGROUP);
+         }
+      }
+   }
+}
+
 void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
 {
    pco_diag_set_phase(PCO_COMPILE_PHASE_NIR_LOWER);
@@ -4556,6 +4578,9 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
 
    if (!internal)
       limit_temp_arrays(ctx, nir, data);
+
+   if (!internal && nir->info.stage == MESA_SHADER_FRAGMENT)
+      gather_fs_merge_data(nir, &data->fs);
 
    if (nir->info.stage == MESA_SHADER_VERTEX && nir->xfb_info)
       pco_nir_link_clip_cull_vars(nir, NULL);

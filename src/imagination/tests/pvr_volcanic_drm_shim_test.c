@@ -6742,7 +6742,7 @@ static void check_async_gpu_transfer_and_pipelining(
                           1, &vs_bar, 0, NULL, 0, NULL);
 
    /* Pass 3: translucent draw -> pixel merging stays enabled (single-sampled),
-    * PASSTYPE=TRANSLUCENT and disable_tri_merge=true.
+    * PASSTYPE=TRANSLUCENT, triangles may share invocations.
     */
    p_vkCmdBeginRenderPass(pipe_cb, rp_begin, VK_SUBPASS_CONTENTS_INLINE);
    p_vkCmdBindPipeline(pipe_cb, VK_PIPELINE_BIND_POINT_GRAPHICS, blend_pipe);
@@ -6776,7 +6776,7 @@ static void check_async_gpu_transfer_and_pipelining(
       struct VOLCANIC_TA_PIXEL_SHADER_TABLE_ENTRY1 ps_e1 =
          pvr_csb_unpack(&subs[2]->last_ps_entry[1], TA_PIXEL_SHADER_TABLE_ENTRY1);
       assert(ispa2.passtype == VOLCANIC_TA_PASSTYPE_TRANSLUCENT);
-      assert(ps_e1.disable_tri_merge);
+      assert(!ps_e1.disable_tri_merge);
       /* Per-command-buffer PS table entry cache deduplicates identical
        * entries across both draws and render passes (2 unique entries across
        * 4 total draws in Passes 1..3).
@@ -6861,7 +6861,7 @@ static void check_async_gpu_transfer_and_pipelining(
       assert(esubs[0]->dbias_base.addr == PVR_DEV_ADDR_INVALID.addr);
       struct VOLCANIC_TA_PIXEL_SHADER_TABLE_ENTRY1 e1_df =
          pvr_csb_unpack(&esubs[1]->last_ps_entry[1], TA_PIXEL_SHADER_TABLE_ENTRY1);
-      assert(e1_df.disable_tri_merge);
+      assert(!e1_df.disable_tri_merge);
       struct VOLCANIC_TA_STATE_ISPA ispa_df =
          pvr_csb_unpack(&esubs[1]->last_ppp_words[2], TA_STATE_ISPA);
       assert(ispa_df.passtype == VOLCANIC_TA_PASSTYPE_DEPTH_FEEDBACK);
@@ -6875,7 +6875,7 @@ static void check_async_gpu_transfer_and_pipelining(
    p_vkFreeCommandBuffers(device, cb_alloc->commandPool, 1, &pm_edge_cb);
 
    /* Opaque early-tested FS with external memory writes must emit TRANSLUCENT
-    * and disable_tri_merge while keeping pixel merging enabled.
+    * while keeping pixel merging enabled.
     */
    {
       struct pvr_volcanic_pipeline *drv_gfx_pipe =
@@ -6920,7 +6920,7 @@ static void check_async_gpu_transfer_and_pipelining(
       struct VOLCANIC_TA_PIXEL_SHADER_TABLE_ENTRY1 e1_wm =
          pvr_csb_unpack(&wsubs[0]->last_ps_entry[1], TA_PIXEL_SHADER_TABLE_ENTRY1);
       assert(ispa_wm.passtype == VOLCANIC_TA_PASSTYPE_TRANSLUCENT);
-      assert(e1_wm.disable_tri_merge);
+      assert(!e1_wm.disable_tri_merge);
       struct VOLCANIC_TA_STATE_ISPA ispa_op =
          pvr_csb_unpack(&wsubs[1]->last_ppp_words[2], TA_STATE_ISPA);
       assert(ispa_op.passtype == VOLCANIC_TA_PASSTYPE_OPAQUE);
@@ -50414,13 +50414,13 @@ run_dyn_depth_clamp_hsr_child(void)
       /* 1: dynamic clamp=false, clip=false -> OPAQUE + tri_merge + NO_FRONT_OR_REAR */
       { op_pipe, VK_FALSE, VK_FALSE, VOLCANIC_TA_PASSTYPE_OPAQUE, false, VOLCANIC_TA_CLIP_MODE_NO_FRONT_OR_REAR, false },
       /* 2: dynamic clamp=true, clip=false + DS -> lazy clamp pipe, DEPTH_FEEDBACK + unclamped_z */
-      { op_pipe, VK_TRUE, VK_FALSE, VOLCANIC_TA_PASSTYPE_DEPTH_FEEDBACK, true, VOLCANIC_TA_CLIP_MODE_NO_FRONT_OR_REAR, true },
+      { op_pipe, VK_TRUE, VK_FALSE, VOLCANIC_TA_PASSTYPE_DEPTH_FEEDBACK, false, VOLCANIC_TA_CLIP_MODE_NO_FRONT_OR_REAR, true },
       /* 3: back to clamp=false, clip=true -> restores OPAQUE + tri_merge */
       { op_pipe, VK_FALSE, VK_TRUE, VOLCANIC_TA_PASSTYPE_OPAQUE, false, VOLCANIC_TA_CLIP_MODE_FRONT_REAR, false },
       /* 4: real discard with clamp=false -> PUNCH_THROUGH */
       { dc_pipe, VK_FALSE, VK_TRUE, VOLCANIC_TA_PASSTYPE_PUNCH_THROUGH, true, VOLCANIC_TA_CLIP_MODE_FRONT_REAR, false },
       /* 5: real discard with clamp=true, clip=false + DS -> lazy clamp pipe, DEPTH_FEEDBACK */
-      { dc_pipe, VK_TRUE, VK_FALSE, VOLCANIC_TA_PASSTYPE_DEPTH_FEEDBACK, true, VOLCANIC_TA_CLIP_MODE_NO_FRONT_OR_REAR, true },
+      { dc_pipe, VK_TRUE, VK_FALSE, VOLCANIC_TA_PASSTYPE_DEPTH_FEEDBACK, false, VOLCANIC_TA_CLIP_MODE_NO_FRONT_OR_REAR, true },
    };
 
    VkViewport vp = { 0, 0, 64, 64, 0.2f, 0.8f };
