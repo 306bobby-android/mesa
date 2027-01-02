@@ -7829,6 +7829,9 @@ static VkResult pvr_volcanic_submit_transfer_sub_cmd(
 static VkResult pvr_volcanic_wait_prior_gpu_for_query(struct pvr_device *device,
                                                       struct pvr_queue *queue)
 {
+   VkResult flush = pvr_volcanic_queue_ensure_wait_sync(device, queue);
+   if (flush != VK_SUCCESS)
+      return flush;
    if (queue->volcanic_wait_sync) {
       PVR_DIAG_WAIT_SCOPE(PVR_DIAG_WAIT_QUERY);
       VkResult result = pvr_volcanic_wait_queue_sync_complete(queue);
