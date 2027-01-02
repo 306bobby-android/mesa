@@ -5758,10 +5758,6 @@ static VkResult pvr_volcanic_submit_graphics_sub_cmd(
       .get_vis_results = sub_cmd->vis_test_base.addr != 0,
       .has_depth_buffer = sub_cmd->zls_has_depth,
       .has_stencil_buffer = sub_cmd->zls_has_stencil,
-      /* Also cover multisampled jobs without draws (e.g. clear-only passes). */
-      .disable_pixel_merging =
-         sub_cmd->disable_pixel_merging ||
-         sub_cmd->samples > VK_SAMPLE_COUNT_1_BIT,
       .is_protected = sub_cmd->is_protected,
    };
    if (sub_cmd->is_protected) {

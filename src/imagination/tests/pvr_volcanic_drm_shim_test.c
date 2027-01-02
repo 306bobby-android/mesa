@@ -6773,9 +6773,8 @@ static void check_async_gpu_transfer_and_pipelining(
       subs[sidx++] = sc;
    }
    assert(sidx == 3U);
-   assert(!subs[0]->disable_pixel_merging);
-   assert(!subs[1]->disable_pixel_merging && !subs[1]->geom_wait_frag);
-   assert(!subs[2]->disable_pixel_merging && subs[2]->geom_wait_frag);
+   assert(!subs[1]->geom_wait_frag);
+   assert(subs[2]->geom_wait_frag);
    assert(((subs[0]->isp_ctl >> 16) & 0x7U) == 4U);
    assert(((subs[2]->isp_ctl >> 16) & 0x7U) == 4U);
    {
@@ -6833,24 +6832,19 @@ static void check_async_gpu_transfer_and_pipelining(
    p_vkCmdEndRenderPass(pm_edge_cb);
    drv_blend_pipe->graphics.fs_uses_discard = orig_discard;
 
-   /* Isolate the pipeline bits even at 1x. Follow each draw with a plain
-    * one: the job flag must remain set if any draw required it.
-    */
-   const struct {
-      bool *flag;
-      bool disable_pixel_merging;
-   } cases[] = {
-      { &drv_blend_pipe->graphics.fs_writes_memory, false },
-      { &drv_blend_pipe->graphics.fs_sample_rate, true },
-      { &drv_blend_pipe->graphics.alpha_to_coverage, true },
+   /* Each of these must share its render with a plain draw. */
+   bool *const cases[] = {
+      &drv_blend_pipe->graphics.fs_writes_memory,
+      &drv_blend_pipe->graphics.fs_sample_rate,
+      &drv_blend_pipe->graphics.alpha_to_coverage,
    };
    for (unsigned i = 0; i < ARRAY_SIZE(cases); i++) {
-      const bool saved = *cases[i].flag;
-      *cases[i].flag = true;
+      const bool saved = *cases[i];
+      *cases[i] = true;
       p_vkCmdBeginRenderPass(pm_edge_cb, rp_begin, VK_SUBPASS_CONTENTS_INLINE);
       p_vkCmdBindPipeline(pm_edge_cb, VK_PIPELINE_BIND_POINT_GRAPHICS, blend_pipe);
       p_vkCmdDraw(pm_edge_cb, 3, 1, 0, 0);
-      *cases[i].flag = saved;
+      *cases[i] = saved;
       p_vkCmdBindPipeline(pm_edge_cb, VK_PIPELINE_BIND_POINT_GRAPHICS, gfx_pipe);
       p_vkCmdDraw(pm_edge_cb, 3, 1, 0, 0);
       p_vkCmdEndRenderPass(pm_edge_cb);
@@ -6867,21 +6861,17 @@ static void check_async_gpu_transfer_and_pipelining(
          esubs[eidx++] = sc;
       }
       assert(eidx == ARRAY_SIZE(esubs));
-      for (unsigned i = 0; i < ARRAY_SIZE(cases); i++) {
+      for (unsigned i = 0; i < ARRAY_SIZE(cases); i++)
          assert(esubs[3 + i]->draw_count == 2U);
-         assert(esubs[3 + i]->disable_pixel_merging == cases[i].disable_pixel_merging);
-      }
       assert(esubs[0]->draw_count == 0U);
       assert(esubs[0]->scissor_base.addr == PVR_DEV_ADDR_INVALID.addr);
       assert(esubs[0]->dbias_base.addr == PVR_DEV_ADDR_INVALID.addr);
-      assert(!esubs[1]->disable_pixel_merging);
       struct VOLCANIC_TA_PIXEL_SHADER_TABLE_ENTRY1 e1_df =
          pvr_csb_unpack(&esubs[1]->last_ps_entry[1], TA_PIXEL_SHADER_TABLE_ENTRY1);
       assert(e1_df.disable_tri_merge);
       struct VOLCANIC_TA_STATE_ISPA ispa_df =
          pvr_csb_unpack(&esubs[1]->last_ppp_words[2], TA_STATE_ISPA);
       assert(ispa_df.passtype == VOLCANIC_TA_PASSTYPE_DEPTH_FEEDBACK);
-      assert(!esubs[2]->disable_pixel_merging);
       struct VOLCANIC_TA_STATE_ISPA ispa_pt =
          pvr_csb_unpack(&esubs[2]->last_ppp_words[2], TA_STATE_ISPA);
       struct VOLCANIC_TA_PIXEL_SHADER_TABLE_ENTRY1 e1_pt =
@@ -6932,7 +6922,6 @@ static void check_async_gpu_transfer_and_pipelining(
          wsubs[widx++] = sc;
       }
       assert(widx == 2U);
-      assert(!wsubs[0]->disable_pixel_merging);
       struct VOLCANIC_TA_STATE_ISPA ispa_wm =
          pvr_csb_unpack(&wsubs[0]->last_ppp_words[2], TA_STATE_ISPA);
       struct VOLCANIC_TA_PIXEL_SHADER_TABLE_ENTRY1 e1_wm =
@@ -9355,7 +9344,7 @@ static void check_load_tile_clip_cases(
    assert(drv_cb->status == VK_SUCCESS);
    sub = list_last_entry(&drv_cb->sub_cmds, struct pvr_volcanic_sub_cmd, link);
    assert(sub->samples == 4 && sub->has_resolve_attachment);
-   assert(sub->color_store_mask == 1 && sub->disable_pixel_merging);
+   assert(sub->color_store_mask == 1);
    /* The render stores all samples and their average. */
    assert(sub->resolved_mask == 1);
    for (unsigned i = 0; i < 2; i++) {

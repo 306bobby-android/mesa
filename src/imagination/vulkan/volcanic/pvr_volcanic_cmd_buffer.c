@@ -16927,6 +16927,8 @@ static void pvr_volcanic_emit_dce_draw_common(
          passtype == VOLCANIC_TA_PASSTYPE_PUNCH_THROUGH ||
          passtype == VOLCANIC_TA_PASSTYPE_DEPTH_FEEDBACK ||
          objtype != VOLCANIC_TA_OBJTYPE_TRIANGLE ||
+         /* At 8x, triangles that share a pixel overwrite each other's samples. */
+         (pipe && pipe->graphics.fs_sample_rate) ||
          (depth_write_disable && depth_cmp_mode == VOLCANIC_TA_CMPMODE_ALWAYS);
 
       if (unlikely(device->volcanic.draw_attr)) {
@@ -17308,15 +17310,6 @@ static void pvr_volcanic_emit_dce_draw_common(
          if (two_sided)
             ppp_info.stencil_back = pvr_volcanic_pack_stencil_info(&st_back);
       }
-      /* Pixel merging is a whole-job setting, distinct from triangle merging.
-       * DEPTH_FEEDBACK (including that synthesized for late-tested stores)
-       * already disables triangle merging per draw. Early-tested stores use
-       * the ISP test result directly. Neither needs to serialize the whole job.
-       */
-      if (sub_cmd->samples > VK_SAMPLE_COUNT_1_BIT ||
-          (pipe && (pipe->graphics.fs_sample_rate ||
-                    pipe->graphics.alpha_to_coverage)))
-         sub_cmd->disable_pixel_merging = true;
       uint32_t ppp_words[PVR_VOLCANIC_MAX_PPP_DWORDS];
       uint32_t ppp_count =
          pvr_volcanic_pack_ppp_state(&ppp_info, ppp_words, ARRAY_SIZE(ppp_words));

@@ -1664,7 +1664,6 @@ struct pvr_volcanic_sub_cmd {
    pvr_dev_addr_t isp_stencil_load_store_base;
    uint32_t zls_stride;
    uint32_t sls_stride;
-   bool disable_pixel_merging;
    bool geom_wait_frag;
    bool geom_wait_frag_defer_to_queue;
    bool check_geom_hazard;
