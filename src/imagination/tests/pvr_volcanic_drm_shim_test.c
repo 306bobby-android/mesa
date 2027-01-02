@@ -15860,7 +15860,7 @@ static int run_cs_shareds_over_128_and_512(const char *bvnc)
       p_vkDestroyDescriptorSetLayout(device, dsl, NULL);
    }
 
-   /* Case 2 & Case 3: high shareds (<=512, 8 DOUTD bursts) succeeds; >512 fails closed. */
+   /* Case 2 & Case 3: sets that don't fit in shared registers together. */
    for (unsigned over_cap = 0U; over_cap < 2U; over_cap++) {
       const uint32_t u_cnt = over_cap ? 32U : 30U;
       const uint32_t u3_cnt = over_cap ? 31U : 28U;
@@ -15920,10 +15920,7 @@ static int run_cs_shareds_over_128_and_512(const char *bvnc)
       VkPipeline pipe = VK_NULL_HANDLE;
       assert(p_vkCreateComputePipelines(device, VK_NULL_HANDLE, 1U, &pipe_ci, NULL, &pipe) == VK_SUCCESS);
       uint64_t sh = get_compute_usc_shareds(p_vkGetDeviceProcAddr, device, pipe);
-      if (over_cap)
-         assert(sh > 512U);
-      else
-         assert(sh > 448U && sh <= 512U);
+      assert(sh > 256U && sh <= 512U);
 
       const VkDescriptorPoolSize psizes[2] = {
          { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 3U * u_cnt + u3_cnt },
@@ -15983,18 +15980,14 @@ static int run_cs_shareds_over_128_and_512(const char *bvnc)
       p_vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0U, 4U, sets, 0U, NULL);
       p_vkCmdDispatch(cmd, 1U, 1U, 1U);
       res = p_vkEndCommandBuffer(cmd);
-      if (over_cap) {
-         assert(res == VK_ERROR_OUT_OF_DEVICE_MEMORY);
-      } else {
-         assert(res == VK_SUCCESS);
-         const VkSubmitInfo sub = {
-            .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
-            .commandBufferCount = 1U,
-            .pCommandBuffers = &cmd,
-         };
-         assert(p_vkQueueSubmit(queue, 1U, &sub, VK_NULL_HANDLE) == VK_SUCCESS);
-         assert(p_vkQueueWaitIdle(queue) == VK_SUCCESS);
-      }
+      assert(res == VK_SUCCESS);
+      const VkSubmitInfo sub = {
+         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+         .commandBufferCount = 1U,
+         .pCommandBuffers = &cmd,
+      };
+      assert(p_vkQueueSubmit(queue, 1U, &sub, VK_NULL_HANDLE) == VK_SUCCESS);
+      assert(p_vkQueueWaitIdle(queue) == VK_SUCCESS);
 
       p_vkDestroyDescriptorPool(device, dp, NULL);
       p_vkDestroyPipeline(device, pipe, NULL);

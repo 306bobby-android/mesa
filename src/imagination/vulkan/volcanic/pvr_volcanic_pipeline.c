@@ -3060,14 +3060,25 @@ pvr_volcanic_binding_sh_dwords(const struct pvr_descriptor_set_layout_binding *l
  * Dynamic buffers and later UBO copies are outside this count.
  */
 #define PVR_VOLCANIC_MAX_DESC_SHAREDS 256U
-/* Same idea for dispatches: a set that is only in memory because of its size
- * is promoted only while the descriptors before it leave this much room.
- * Sets small enough to always have been in shared registers keep their old
- * behaviour either way; push constants, spill and scratch slots, the
- * constant pool and UBO preload spans are allocated around them and stay
- * inside the 512 shared-register limit.
+/* Same idea for dispatches, with dynamic buffers and the addresses of sets in
+ * memory. Push constants, spill and scratch slots, the constant pool and UBO
+ * preload spans are allocated around them and stay inside the 512
+ * shared-register limit.
  */
 #define PVR_VOLCANIC_MAX_COMPUTE_DESC_SHAREDS 384U
+/* Shared registers for the address of a set that is read from memory. */
+#define PVR_VOLCANIC_DESC_SET_ADDR_SHAREDS 4U
+
+static bool
+pvr_volcanic_desc_set_is_read(const struct pvr_descriptor_set_layout *set_layout,
+                              const uint8_t *uses)
+{
+   for (unsigned b = 0U; b < set_layout->binding_count; b++) {
+      if (uses[b])
+         return true;
+   }
+   return false;
+}
 
 /* Which bindings the shader reads. Later passes can remove uses, but not
  * add any. Sets with an indexed binding are moved to memory once the index
@@ -3511,7 +3522,16 @@ static void pvr_volcanic_place_descriptor_sets(pco_data *data,
    uint8_t *uses[PVR_MAX_DESCRIPTOR_SETS] = { NULL };
    pvr_volcanic_scan_desc_uses(nir, layout, mem_ctx, uses);
 
-   unsigned total = 0U, total_bindings = 0U;
+   /* The limit has room for the addresses of four sets. */
+   unsigned total = 0U, total_bindings = 0U, sets_read = 0U;
+   for (unsigned s = 0; s < layout->set_count; s++) {
+      if (layout->set_layouts[s] &&
+          pvr_volcanic_desc_set_is_read(
+             vk_to_pvr_descriptor_set_layout(layout->set_layouts[s]), uses[s]) &&
+          ++sets_read > 4U)
+         total += PVR_VOLCANIC_DESC_SET_ADDR_SHAREDS;
+   }
+
    for (unsigned s = 0; s < layout->set_count; s++) {
       if (!layout->set_layouts[s])
          continue;
@@ -3551,9 +3571,7 @@ static void pvr_volcanic_place_descriptor_sets(pco_data *data,
  * registers, through the last binding the shader reads, so the upload in
  * pvr_volcanic_emit_compute_shared_load() copies one prefix and dynamic
  * indexing keeps working. Sets that can change after recording stay in
- * memory, and a set that is only in memory because of its size is promoted
- * only while its prefix (plus its dynamic buffers) fits the cap above.
- * Sets that were always in shared registers are never demoted.
+ * memory, others only if their prefix doesn't fit the cap above.
  */
 static void
 pvr_volcanic_place_compute_descriptor_sets(pco_data *data,
@@ -3565,6 +3583,19 @@ pvr_volcanic_place_compute_descriptor_sets(pco_data *data,
    pvr_volcanic_scan_desc_uses(nir, layout, mem_ctx, uses);
 
    unsigned total = 0U;
+   for (unsigned s = 0; s < layout->set_count; s++) {
+      if (!layout->set_layouts[s])
+         continue;
+
+      const struct pvr_descriptor_set_layout *set_layout =
+         vk_to_pvr_descriptor_set_layout(layout->set_layouts[s]);
+      if (pvr_volcanic_desc_set_is_read(set_layout, uses[s])) {
+         total += PVR_VOLCANIC_DESC_SET_ADDR_SHAREDS +
+                  set_layout->dynamic_buffer_count *
+                     sizeof(struct pvr_buffer_descriptor) / sizeof(uint32_t);
+      }
+   }
+
    for (unsigned s = 0; s < layout->set_count; s++) {
       if (!layout->set_layouts[s])
          continue;
@@ -3585,18 +3616,15 @@ pvr_volcanic_place_compute_descriptor_sets(pco_data *data,
                           (lb->offset + lb->stride * lb->descriptor_count) /
                              sizeof(uint32_t));
       }
-      const unsigned dyn_dw =
-         (set_layout->dynamic_buffer_count *
-          sizeof(struct pvr_buffer_descriptor)) /
-         sizeof(uint32_t);
-      const unsigned cost = ALIGN_POT(prefix_dw, 2U) + dyn_dw;
+      /* Registers on top of those counted for its address. */
+      const unsigned extra =
+         MAX2(ALIGN_POT(prefix_dw, 2U), PVR_VOLCANIC_DESC_SET_ADDR_SHAREDS) -
+         PVR_VOLCANIC_DESC_SET_ADDR_SHAREDS;
 
-      if (set_layout->in_memory &&
-          total + cost > PVR_VOLCANIC_MAX_COMPUTE_DESC_SHAREDS) {
+      if (total + extra > PVR_VOLCANIC_MAX_COMPUTE_DESC_SHAREDS)
          data->common.desc_sets[s].in_memory = true;
-      } else {
-         total += cost;
-      }
+      else
+         total += extra;
    }
 
    ralloc_free(mem_ctx);
