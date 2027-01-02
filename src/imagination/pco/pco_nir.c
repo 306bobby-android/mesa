@@ -4566,6 +4566,9 @@ static void gather_fs_merge_data(nir_shader *nir, pco_fs_data *fs)
    nir_foreach_shader_in_variable (var, nir)
       fs->uses.flat |= var->data.interpolation == INTERP_MODE_FLAT;
 
+   fs->uses.pixel_interlock = nir->info.fs.pixel_interlock_ordered ||
+                              nir->info.fs.pixel_interlock_unordered;
+
    fs->uses.quad = false;
    nir_foreach_function_impl (impl, nir) {
       nir_foreach_block (block, impl) {

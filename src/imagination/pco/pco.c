@@ -512,6 +512,7 @@ struct pvr_stats pco_get_pvr_stats(pco_shader *shader)
             case PCO_OP_NOP:
             case PCO_OP_WDF:
             case PCO_OP_WOP:
+            case PCO_OP_PIXEL_WAIT:
             case PCO_OP_SAVL:
                control_count++;
                break;

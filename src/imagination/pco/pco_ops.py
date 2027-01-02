@@ -591,6 +591,9 @@ O_SMP_WRT_DYNIDX = pseudo_op('smp.wrt.dynidx', OM_ALU_RPT1 + [OM_DIM, OM_PROJ, O
                                                               OM_SNO, OM_SB_MODE, OM_MCU_CACHE_MODE_ST,
                                                               OM_ARRAY, OM_INTEGER, OM_SCHEDSWAP, OM_F16], 0, 10)
 
+# Waits until earlier fragments of the same pixel are done.
+O_PIXEL_WAIT = pseudo_op('pixel_wait')
+
 O_BREAK = pseudo_op('break', [OM_EXEC_CND])
 O_CONTINUE = pseudo_op('continue', [OM_EXEC_CND])
 

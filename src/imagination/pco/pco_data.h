@@ -173,6 +173,7 @@ typedef struct _pco_fs_data {
       bool full_rate; /** Has to shade every pixel on its own. */
       bool quad; /** Reads other pixels of its quad, also for a texture's LOD. */
       bool flat; /** Has flat inputs. */
+      bool pixel_interlock;
    } uses;
 
    struct {

@@ -4529,6 +4529,14 @@ static pco_instr *trans_intr(trans_ctx *tctx, nir_intrinsic_instr *intr)
                           .freep = nir_intrinsic_freep(intr));
       break;
 
+   case nir_intrinsic_begin_invocation_interlock:
+      instr = pco_pixel_wait(&tctx->b);
+      break;
+
+   /* The next fragment waits for the end of this one. */
+   case nir_intrinsic_end_invocation_interlock:
+      return NULL;
+
    case nir_intrinsic_wop_pco:
       instr = pco_wop(&tctx->b);
       break;

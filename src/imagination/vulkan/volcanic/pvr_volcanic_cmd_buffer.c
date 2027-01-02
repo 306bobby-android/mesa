@@ -17072,6 +17072,13 @@ static void pvr_volcanic_emit_viewport_draw(
          coeff ? coeff->data_size : 0U,
          fs_usc_bytes,
          fs_usc_coeffs,
+         /* The overlap check compares samples, so pieces of a clipped triangle
+          * would not wait for each other at shared pixels. The same goes for
+          * different triangles without common samples, which stay unordered.
+          */
+         pipe && pipe->graphics.fs_pixel_interlock && sub_cmd->samples > 1U &&
+               objtype == VOLCANIC_TA_OBJTYPE_TRIANGLE
+            ? PVR_VOLCANIC_TRI_MERGE_PIECES :
          pvr_volcanic_pick_tri_merge(objtype, passtype,
                                      pipe && pipe->graphics.fs_uses_quad,
                                      pipe && pipe->graphics.fs_uses_flat,

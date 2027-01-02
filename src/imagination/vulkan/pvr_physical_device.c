@@ -254,6 +254,7 @@ static void pvr_physical_device_get_supported_extensions(
       .EXT_external_memory_acquire_unmodified = true,
       .EXT_external_memory_dma_buf = true,
       .EXT_frame_boundary = true,
+      .EXT_fragment_shader_interlock = is_volcanic,
       .EXT_global_priority = true,
       .EXT_global_priority_query = true,
       .EXT_graphics_pipeline_library = is_volcanic,
@@ -501,6 +502,11 @@ static void pvr_physical_device_get_supported_features(
 
       /* VK_KHR_maintenance9 */
       .maintenance9 = is_volcanic,
+
+      /* VK_EXT_fragment_shader_interlock */
+      .fragmentShaderSampleInterlock = is_volcanic,
+      .fragmentShaderPixelInterlock = is_volcanic,
+      .fragmentShaderShadingRateInterlock = false,
 
       /* VK_EXT_memory_priority, the kernel driver never evicts memory. */
       .memoryPriority = is_volcanic,

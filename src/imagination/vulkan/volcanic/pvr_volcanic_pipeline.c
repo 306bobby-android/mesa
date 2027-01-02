@@ -354,6 +354,7 @@ struct pvr_volcanic_gfx_cache_header {
    bool fs_full_rate;
    bool fs_uses_quad;
    bool fs_uses_flat;
+   bool fs_pixel_interlock;
    uint8_t fs_color_write_mask;
    uint8_t fs_cb_opaque_full_mask;
    uint8_t fs_uncond_color_mask;
@@ -1150,7 +1151,8 @@ struct pvr_volcanic_cs_cache_wire_header {
 #define PVR_VOLCANIC_GFX_FS_FLAG_FULL_RATE             (1U << 20)
 #define PVR_VOLCANIC_GFX_FS_FLAG_USES_QUAD             (1U << 21)
 #define PVR_VOLCANIC_GFX_FS_FLAG_USES_FLAT             (1U << 22)
-#define PVR_VOLCANIC_GFX_FS_FLAG_MASK                  0x7fffffU
+#define PVR_VOLCANIC_GFX_FS_FLAG_PIXEL_INTERLOCK       (1U << 23)
+#define PVR_VOLCANIC_GFX_FS_FLAG_MASK                  0xffffffU
 
 #define PVR_VOLCANIC_GFX_FS_RANGE_VIEW_INDEX           (1U << 0)
 #define PVR_VOLCANIC_GFX_FS_RANGE_POINT_SAMPLER        (1U << 1)
@@ -1975,6 +1977,8 @@ pvr_volcanic_serialize_gfx_cache_header(uint8_t *dst,
          fw.flags |= PVR_VOLCANIC_GFX_FS_FLAG_USES_QUAD;
       if (hdr->fs_uses_flat)
          fw.flags |= PVR_VOLCANIC_GFX_FS_FLAG_USES_FLAT;
+      if (hdr->fs_pixel_interlock)
+         fw.flags |= PVR_VOLCANIC_GFX_FS_FLAG_PIXEL_INTERLOCK;
       if (hdr->fs_sample_rate)
          fw.flags |= PVR_VOLCANIC_GFX_FS_FLAG_SAMPLE_RATE;
       if (hdr->fs_fragcoord_vp_start || hdr->fs_fragcoord_vp_count)
@@ -2316,6 +2320,7 @@ pvr_volcanic_deserialize_gfx_cache_entry(const uint8_t *data,
       hdr->fs_full_rate = (fw.flags & PVR_VOLCANIC_GFX_FS_FLAG_FULL_RATE) != 0U;
       hdr->fs_uses_quad = (fw.flags & PVR_VOLCANIC_GFX_FS_FLAG_USES_QUAD) != 0U;
       hdr->fs_uses_flat = (fw.flags & PVR_VOLCANIC_GFX_FS_FLAG_USES_FLAT) != 0U;
+      hdr->fs_pixel_interlock = (fw.flags & PVR_VOLCANIC_GFX_FS_FLAG_PIXEL_INTERLOCK) != 0U;
       hdr->fs_sample_rate = (fw.flags & PVR_VOLCANIC_GFX_FS_FLAG_SAMPLE_RATE) != 0U;
       hdr->fs_usc_temps = fw.fs_usc_temps;
       hdr->fs_usc_coeffs = fw.fs_usc_coeffs;
@@ -11560,6 +11565,7 @@ pvr_volcanic_compile_fs_variant(struct pvr_device *device,
       sdata->fs.uses.full_rate || sdata->fs.uses.tile_image;
    cp->graphics.fs_uses_quad = sdata->fs.uses.quad;
    cp->graphics.fs_uses_flat = sdata->fs.uses.flat;
+   cp->graphics.fs_pixel_interlock = sdata->fs.uses.pixel_interlock;
    cp->graphics.fs_color_write_mask =
       pvr_volcanic_map_color_write_mask(
          cp, pvr_volcanic_fs_color_output_mask(fs_nir));
@@ -12420,6 +12426,7 @@ static VkResult pvr_volcanic_gpl_merge_library(
          dst->graphics.fs_full_rate = src->graphics.fs_full_rate;
          dst->graphics.fs_uses_quad = src->graphics.fs_uses_quad;
          dst->graphics.fs_uses_flat = src->graphics.fs_uses_flat;
+         dst->graphics.fs_pixel_interlock = src->graphics.fs_pixel_interlock;
          dst->graphics.fs_sample_rate = src->graphics.fs_sample_rate;
          dst->graphics.fs_needs_samples = src->graphics.fs_needs_samples;
          dst->graphics.fs_tile_image = src->graphics.fs_tile_image;
@@ -12622,6 +12629,7 @@ struct pvr_volcanic_gpl_fs_cache_hdr {
    bool fs_full_rate;
    bool fs_uses_quad;
    bool fs_uses_flat;
+   bool fs_pixel_interlock;
    bool fs_sample_rate;
    bool fs_needs_samples;
    bool fs_tile_image;
@@ -13433,6 +13441,7 @@ static VkResult pvr_volcanic_gpl_compile_fs_lib(
                   pipeline->graphics.fs_full_rate = hdr->fs_full_rate;
                   pipeline->graphics.fs_uses_quad = hdr->fs_uses_quad;
                   pipeline->graphics.fs_uses_flat = hdr->fs_uses_flat;
+                  pipeline->graphics.fs_pixel_interlock = hdr->fs_pixel_interlock;
                   pipeline->graphics.fs_sample_rate = hdr->fs_sample_rate;
                   pipeline->graphics.fs_needs_samples = hdr->fs_needs_samples;
                   pipeline->graphics.fs_tile_image = hdr->fs_tile_image;
@@ -13792,6 +13801,7 @@ static VkResult pvr_volcanic_gpl_compile_fs_lib(
       sdata->fs.uses.full_rate || sdata->fs.uses.tile_image;
    pipeline->graphics.fs_uses_quad = sdata->fs.uses.quad;
    pipeline->graphics.fs_uses_flat = sdata->fs.uses.flat;
+   pipeline->graphics.fs_pixel_interlock = sdata->fs.uses.pixel_interlock;
    for (unsigned s = 0U; s < PVR_MAX_DESCRIPTOR_SETS; s++) {
       pipeline->graphics.fs_desc_set_used[s] = sdata->common.desc_sets[s].used;
       pipeline->graphics.fs_desc_set_in_memory[s] =
@@ -13941,6 +13951,7 @@ static VkResult pvr_volcanic_gpl_compile_fs_lib(
          hdr->fs_full_rate = pipeline->graphics.fs_full_rate;
          hdr->fs_uses_quad = pipeline->graphics.fs_uses_quad;
          hdr->fs_uses_flat = pipeline->graphics.fs_uses_flat;
+         hdr->fs_pixel_interlock = pipeline->graphics.fs_pixel_interlock;
          hdr->fs_sample_rate = pipeline->graphics.fs_sample_rate;
          hdr->fs_needs_samples = pipeline->graphics.fs_needs_samples;
          hdr->fs_tile_image = pipeline->graphics.fs_tile_image;
@@ -15601,6 +15612,7 @@ static VkResult pvr_volcanic_gpl_link_lto(
          sdata->fs.uses.full_rate || sdata->fs.uses.tile_image;
       pipeline->graphics.fs_uses_quad = sdata->fs.uses.quad;
       pipeline->graphics.fs_uses_flat = sdata->fs.uses.flat;
+      pipeline->graphics.fs_pixel_interlock = sdata->fs.uses.pixel_interlock;
       pipeline->graphics.fs_color_write_mask =
          pvr_volcanic_map_color_write_mask(
             pipeline, pvr_volcanic_fs_color_output_mask(fs_nir));
@@ -16719,6 +16731,7 @@ VkResult PVR_PER_ARCH(CreateGraphicsPipelines)(
                      pipeline->graphics.fs_full_rate = hdr->fs_full_rate;
                      pipeline->graphics.fs_uses_quad = hdr->fs_uses_quad;
                      pipeline->graphics.fs_uses_flat = hdr->fs_uses_flat;
+                     pipeline->graphics.fs_pixel_interlock = hdr->fs_pixel_interlock;
                      pipeline->graphics.fs_color_write_mask = hdr->fs_color_write_mask;
                      pipeline->graphics.fs_cb_opaque_full_mask &= hdr->fs_cb_opaque_full_mask;
                      pipeline->graphics.fs_uncond_color_mask =
@@ -17449,6 +17462,7 @@ VkResult PVR_PER_ARCH(CreateGraphicsPipelines)(
             sdata->fs.uses.full_rate || sdata->fs.uses.tile_image;
          pipeline->graphics.fs_uses_quad = sdata->fs.uses.quad;
          pipeline->graphics.fs_uses_flat = sdata->fs.uses.flat;
+         pipeline->graphics.fs_pixel_interlock = sdata->fs.uses.pixel_interlock;
          pipeline->graphics.fs_color_write_mask =
             pvr_volcanic_map_color_write_mask(
                pipeline, pvr_volcanic_fs_color_output_mask(fs_nir));
@@ -17734,6 +17748,7 @@ VkResult PVR_PER_ARCH(CreateGraphicsPipelines)(
             gfx_hdr.fs_full_rate = pipeline->graphics.fs_full_rate;
             gfx_hdr.fs_uses_quad = pipeline->graphics.fs_uses_quad;
             gfx_hdr.fs_uses_flat = pipeline->graphics.fs_uses_flat;
+            gfx_hdr.fs_pixel_interlock = pipeline->graphics.fs_pixel_interlock;
             gfx_hdr.fs_color_write_mask = pipeline->graphics.fs_color_write_mask;
             gfx_hdr.fs_cb_opaque_full_mask = pipeline->graphics.fs_cb_opaque_full_mask;
             gfx_hdr.fs_uncond_color_mask = pipeline->graphics.fs_uncond_color_mask;

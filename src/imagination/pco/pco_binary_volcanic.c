@@ -3366,6 +3366,7 @@ static bool vemit_ld_batch_has_alu_window(const struct vemit_ctx *vc)
       case PCO_OP_CNDLT:
       case PCO_OP_CNDSM:
       case PCO_OP_MUTEX:
+      case PCO_OP_PIXEL_WAIT:
       case PCO_OP_SMP:
       case PCO_OP_SMP_WRT:
       case PCO_OP_IDF:
@@ -14857,6 +14858,18 @@ static bool vemit_pco_instr(struct vemit_ctx *vc, pco_instr *instr)
                                t[0], false, false))
          return false;
       if (!vemit_cps(vc, cc, d0, t[3], t[2]))
+         return false;
+      break;
+   }
+
+   case PCO_OP_PIXEL_WAIT: {
+      /* Either bit waits for all of an earlier fragment. It can be in control
+       * flow, so later output writes still need their own.
+       */
+      if (!vemit_ctrl(vc, (struct pco_volcanic_ctrl){
+             .op = PCO_VOLCANIC_CTRL_OLCHK,
+             .imm = 1U,
+          }))
          return false;
       break;
    }
