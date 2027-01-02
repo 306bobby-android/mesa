@@ -24,9 +24,6 @@
 #include "vk_sync.h"
 #include "vk_util.h"
 
-/* The size of a sparse block is the size of a GPU page. */
-#define PVR_SPARSE_BLOCK_SIZE 4096U
-
 /* A page holds consecutive texels in Morton order, which makes it a box of
  * these texels. 3D images start with cubes of 4x4x4, of which compressed blocks
  * already cover a slice.

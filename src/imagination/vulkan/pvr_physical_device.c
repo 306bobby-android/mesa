@@ -31,6 +31,7 @@
 #include "pco/pco.h"
 #include "pco_uscgen_programs.h"
 
+#include "pvr_buffer.h"
 #include "pvr_device.h"
 #include "pvr_dump_info.h"
 #include "pvr_entrypoints.h"
@@ -877,14 +878,16 @@ static bool pvr_physical_device_get_properties(
    UNUSED const uint32_t max_compute_work_group_invocations =
       (usc_slots * max_instances_per_pds_task >= 512U) ? 512U : 384U;
 
+   const bool is_volcanic =
+      dev_info->ident.arch == PVR_DEVICE_ARCH_VOLCANIC;
+
+   /* The kernel driver neither allocates nor reserves more in one piece. */
    const VkDeviceSize max_memory_alloc_size =
-      pdevice->memory.memoryHeaps[0].size;
+      is_volcanic ? MIN2(pdevice->memory.memoryHeaps[0].size, 1ULL << 33)
+                  : pdevice->memory.memoryHeaps[0].size;
 
    const uint32_t line_sub_pixel_precision_bits =
       PVR_HAS_FEATURE(dev_info, simple_internal_parameter_format) ? 4U : 8U;
-
-   const bool is_volcanic =
-      dev_info->ident.arch == PVR_DEVICE_ARCH_VOLCANIC;
 
    /* Layout transitions do nothing to images that allow host transfers. */
    static VkImageLayout host_copy_layouts[] = {
@@ -1350,7 +1353,9 @@ static bool pvr_physical_device_get_properties(
       .uniformTexelBufferOffsetSingleTexelAlignment = false,
 
       /* Vulkan 1.3 / VK_KHR_maintenance4 */
-      .maxBufferSize = max_memory_alloc_size,
+      /* Sparse buffers reserve one more block. */
+      .maxBufferSize = max_memory_alloc_size -
+                       (is_volcanic ? PVR_SPARSE_BLOCK_SIZE : 0U),
 
       /* Vulkan 1.4 / VK_KHR_maintenance5 */
       .earlyFragmentMultisampleCoverageAfterSampleCounting = true,

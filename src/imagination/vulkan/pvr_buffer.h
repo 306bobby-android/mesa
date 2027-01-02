@@ -24,6 +24,9 @@
  */
 #define PVR_BUFFER_MEMORY_PADDING_SIZE 4
 
+/* The size of a sparse block is the size of a GPU page. */
+#define PVR_SPARSE_BLOCK_SIZE 4096U
+
 struct pvr_buffer {
    struct vk_buffer vk;
 
