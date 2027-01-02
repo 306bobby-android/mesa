@@ -21,6 +21,7 @@
 #include "pco_usclib.h"
 #include "pvr_iface.h"
 #include "util/macros.h"
+#include "util/set.h"
 
 #include <assert.h>
 #include <stdbool.h>
@@ -759,20 +760,22 @@ static bool lower_tex(nir_builder *b, nir_tex_instr *tex, void *cb_data)
                               tex->op == nir_texop_txf &&
                               tex->sampler_dim == GLSL_SAMPLER_DIM_BUF;
    if (buffer_lookup) {
-      /* Small buffers are lookups, which use the whole index as the column and
-       * ignore the row. Large ones are 2D. The TPU returns zero past the end
-       * of both, negative indices have to stay there.
-       */
-      nir_def *index =
-         nir_uadd_sat(b, tex_srcs[nir_tex_src_coord],
-                      nir_channel(b, tex_meta, PCO_VOLCANIC_BUFFER_META_FIRST_TEXEL));
-      tex_srcs[nir_tex_src_coord] = nir_vec2(
-         b,
-         nir_iand(b, index,
-                  nir_channel(b, tex_meta, PCO_VOLCANIC_BUFFER_META_COLUMN_MASK)),
-         nir_udiv_imm(b, index, PVR_BUFFER_VIEW_WIDTH));
-      tex->sampler_dim = GLSL_SAMPLER_DIM_2D;
-      params.sampler_dim = tex->sampler_dim;
+      if (!(tex->backend_flags & PCO_TEX_BACKEND_FLAG_RAW_BUFFER)) {
+         /* Small buffers are lookups, which use the whole index as the column and
+          * ignore the row. Large ones are 2D. The TPU returns zero past the end
+          * of both, negative indices have to stay there.
+          */
+         nir_def *index =
+            nir_uadd_sat(b, tex_srcs[nir_tex_src_coord],
+                         nir_channel(b, tex_meta, PCO_VOLCANIC_BUFFER_META_FIRST_TEXEL));
+         tex_srcs[nir_tex_src_coord] = nir_vec2(
+            b,
+            nir_iand(b, index,
+                     nir_channel(b, tex_meta, PCO_VOLCANIC_BUFFER_META_COLUMN_MASK)),
+            nir_udiv_imm(b, index, PVR_BUFFER_VIEW_WIDTH));
+         tex->sampler_dim = GLSL_SAMPLER_DIM_2D;
+         params.sampler_dim = tex->sampler_dim;
+      }
       tex_srcs[nir_tex_src_lod] = nir_imm_int(b, 0);
       BITSET_CLEAR(tex_src_set, nir_tex_src_lod);
       params.lod_replace = tex_srcs[nir_tex_src_lod];
@@ -1076,6 +1079,89 @@ static bool lower_tex(nir_builder *b, nir_tex_instr *tex, void *cb_data)
       result = nir_pad_vector(b, result, tex->def.num_components);
    nir_def_rewrite_uses(&tex->def, result);
    return true;
+}
+
+static bool is_constant_buffer_fetch(nir_instr *instr)
+{
+   if (instr->type != nir_instr_type_tex)
+      return false;
+   nir_tex_instr *tex = nir_instr_as_tex(instr);
+   if (tex->op != nir_texop_txf || tex->sampler_dim != GLSL_SAMPLER_DIM_BUF)
+      return false;
+   nir_def *elem = nir_get_tex_src(tex, nir_tex_src_backend1);
+   return !elem || nir_def_is_const(elem);
+}
+
+/* Large and unaligned texel buffers need a few more instructions per fetch,
+ * which can take longer than the fetch. Give compute shaders with many of them
+ * a second body for when none of the buffers need that.
+ */
+bool pco_nir_version_buffer_fetches(nir_shader *shader, const pco_data *data)
+{
+   enum { MAX_INSTRS = 2048, MIN_FETCHES = 8 };
+   nir_function_impl *impl = nir_shader_get_entrypoint(shader);
+   if (shader->info.stage != MESA_SHADER_COMPUTE || data->common.uses.barriers)
+      return nir_no_progress(impl);
+
+   unsigned instrs = 0, fetches = 0;
+   bool in_loop = false;
+   nir_foreach_block(block, impl) {
+      nir_foreach_instr(instr, block) {
+         instrs++;
+         if (!is_constant_buffer_fetch(instr))
+            continue;
+         fetches++;
+         for (nir_cf_node *n = &block->cf_node; n; n = n->parent)
+            in_loop |= n->type == nir_cf_node_loop;
+      }
+   }
+   if (instrs > MAX_INSTRS || !(in_loop || fetches >= MIN_FETCHES))
+      return nir_no_progress(impl);
+
+   nir_cf_list general, raw;
+   nir_cf_extract(&general, nir_before_impl(impl), nir_after_impl(impl));
+   nir_cf_list_clone(&raw, &general, &impl->cf_node, NULL);
+
+   nir_builder b = nir_builder_at(nir_before_impl(impl));
+   nir_def *special = nir_imm_int(&b, 0);
+   struct set *seen = _mesa_pointer_set_create(NULL);
+   foreach_list_typed(nir_cf_node, node, node, &raw.list) {
+      nir_foreach_block_in_cf_node(block, node) {
+         nir_foreach_instr(instr, block) {
+            if (!is_constant_buffer_fetch(instr))
+               continue;
+            nir_tex_instr *tex = nir_instr_as_tex(instr);
+            tex->backend_flags |= PCO_TEX_BACKEND_FLAG_RAW_BUFFER;
+
+            nir_def *src = nir_get_tex_src(tex, nir_tex_src_backend1);
+            const unsigned elem = src ? nir_src_as_uint(nir_src_for_ssa(src)) : 0U;
+            unsigned desc_set, binding;
+            pco_unpack_desc(tex->texture_index, &desc_set, &binding);
+            const uintptr_t key =
+               ((uintptr_t)elem << 32 | tex->texture_index) + 1U;
+            bool found;
+            _mesa_set_search_or_add(seen, (void *)key, &found);
+            if (found)
+               continue;
+
+            nir_def *meta =
+               nir_load_tex_meta_pco(&b, PCO_IMAGE_META_COUNT, nir_imm_int(&b, elem),
+                                     .desc_set = desc_set, .binding = binding);
+            special = nir_ior(
+               &b, special,
+               nir_ior(&b, nir_channel(&b, meta, PCO_VOLCANIC_BUFFER_META_FIRST_TEXEL),
+                       nir_inot(&b, nir_channel(&b, meta,
+                                                PCO_VOLCANIC_BUFFER_META_COLUMN_MASK))));
+         }
+      }
+   }
+   _mesa_set_destroy(seen, NULL);
+
+   nir_if *nif = nir_push_if(&b, nir_ieq_imm(&b, special, 0));
+   nir_cf_reinsert(&raw, nir_before_cf_list(&nif->then_list));
+   nir_cf_reinsert(&general, nir_before_cf_list(&nif->else_list));
+   nir_pop_if(&b, nif);
+   return nir_progress(true, impl, nir_metadata_none);
 }
 
 /**

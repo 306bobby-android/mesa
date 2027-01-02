@@ -5060,6 +5060,8 @@ void pco_lower_nir(pco_ctx *ctx, nir_shader *nir, pco_data *data)
                                      (cdm_csf != 4U && cdm_csf != 5U),
                .lower_tg4_offsets = true,
             });
+   if (is_volcanic && !internal)
+      NIR_PASS(_, nir, pco_nir_version_buffer_fetches, data);
    NIR_PASS(_, nir, pco_nir_lower_tex, data, ctx);
 
    if (nir->info.stage == MESA_SHADER_FRAGMENT) {

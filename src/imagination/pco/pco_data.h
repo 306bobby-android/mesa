@@ -310,10 +310,13 @@ enum pco_sampler_meta {
 #define PCO_SMP_STATE_FLAG_BARE_SAMPLER (1U << 1)
 #define PCO_SMP_STATE_FLAG_COMBINED     (1U << 2)
 
+/* A fetch from a small texel buffer which begins at its texture address. */
+#define PCO_TEX_BACKEND_FLAG_RAW_BUFFER   (1U << 29)
 #define PCO_TEX_BACKEND_FLAG_BARE_SAMPLER (1U << 30)
 #define PCO_TEX_BACKEND_FLAG_COMBINED     (1U << 31)
 #define PCO_TEX_BACKEND_FLAG_MASK \
-   (PCO_TEX_BACKEND_FLAG_BARE_SAMPLER | PCO_TEX_BACKEND_FLAG_COMBINED)
+   (PCO_TEX_BACKEND_FLAG_RAW_BUFFER | PCO_TEX_BACKEND_FLAG_BARE_SAMPLER | \
+    PCO_TEX_BACKEND_FLAG_COMBINED)
 
 /** PCO descriptor binding data. */
 typedef struct _pco_binding_data {
