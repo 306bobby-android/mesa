@@ -59,6 +59,7 @@
 #include "pvr_physical_device.h"
 #include "pvr_rt_dataset.h"
 #include "pvr_sparse.h"
+#include "volcanic/pvr_volcanic_residency.h"
 #include "pvr_types.h"
 #include "pvr_usc.h"
 #include "pvr_util.h"
@@ -1176,6 +1177,9 @@ void pvr_DestroyBuffer(VkDevice _device,
 
    if (!buffer)
       return;
+
+   if (buffer->residency.offset)
+      pvr_volcanic_residency_remove_buffer(device, buffer);
 
    if (buffer->vma && !buffer->vma->bo) {
       device->ws->ops->heap_free(buffer->vma);

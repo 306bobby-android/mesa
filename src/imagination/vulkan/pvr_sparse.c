@@ -9,6 +9,7 @@
 #include <assert.h>
 #include <stdint.h>
 
+#include "pvr_bo.h"
 #include "pvr_buffer.h"
 #include "pvr_device.h"
 #include "pvr_entrypoints.h"
@@ -23,6 +24,7 @@
 #include "vk_queue.h"
 #include "vk_sync.h"
 #include "vk_util.h"
+#include "volcanic/pvr_volcanic_residency.h"
 
 /* A page holds consecutive texels in Morton order, which makes it a box of
  * these texels. 3D images start with cubes of 4x4x4, of which compressed blocks
@@ -266,10 +268,81 @@ void pvr_GetDeviceImageSparseMemoryRequirements(
    vk_image_finish(&image.vk);
 }
 
+#define PVR_SPARSE_PAGES_SIZE (4U * 1024U * 1024U)
+
+/* Gets memory full of zeros, or of texels with different red and green in the
+ * format that reads them, see pvr_volcanic_residency_view().
+ */
+static VkResult pvr_sparse_get_pages(struct pvr_device *device,
+                                     uint32_t texel_size,
+                                     struct pvr_bo **bo_out)
+{
+   static const uint32_t patterns[][4] = {
+      { 0x00000000, 0x00000000, 0x00000000, 0x00000000 },
+      { 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff },
+      { 0x00ff00ff, 0x00ff00ff, 0x00ff00ff, 0x00ff00ff },
+      { 0x000000ff, 0x000000ff, 0x000000ff, 0x000000ff },
+      /* Also a red BC1 block. */
+      { 0x0000f800, 0x00000000, 0x0000f800, 0x00000000 },
+      /* R32G32B32A32_SFLOAT and BC2. */
+      { 0x3f800000, 0x00000000, 0x0000f800, 0x00000000 },
+   };
+   const uint32_t index = texel_size ? util_logbase2(texel_size) + 1U : 0U;
+   STATIC_ASSERT(ARRAY_SIZE(patterns) == ARRAY_SIZE(device->sparse_pages));
+   VkResult result = VK_SUCCESS;
+
+   simple_mtx_lock(&device->sparse_mtx);
+   if (!device->sparse_pages[index]) {
+      struct pvr_bo *bo;
+      result = pvr_bo_alloc(device,
+                            device->heaps.general_heap,
+                            PVR_SPARSE_PAGES_SIZE,
+                            PVR_SPARSE_BLOCK_SIZE,
+                            PVR_BO_ALLOC_FLAG_CPU_MAPPED,
+                            &bo);
+      if (result == VK_SUCCESS) {
+         uint32_t *map = bo->bo->map;
+         for (uint32_t i = 0U; i < PVR_SPARSE_PAGES_SIZE / 4U; i++)
+            map[i] = patterns[index][i % 4U];
+         device->sparse_pages[index] = bo;
+      }
+   }
+   *bo_out = device->sparse_pages[index];
+   simple_mtx_unlock(&device->sparse_mtx);
+   return result;
+}
+
+static VkResult pvr_sparse_set_residency(struct pvr_device *device,
+                                         struct pvr_winsys_vma *vma,
+                                         const struct pvr_sparse_residency *residency,
+                                         uint64_t offset,
+                                         uint64_t size,
+                                         bool bound)
+{
+   struct pvr_bo *pages;
+   VkResult result;
+
+   if (!residency->offset)
+      return VK_SUCCESS;
+
+   result = pvr_sparse_get_pages(device, bound ? 0U : residency->texel_size, &pages);
+   size = align64(size, PVR_SPARSE_BLOCK_SIZE);
+   for (uint64_t i = 0U; i < size && result == VK_SUCCESS;
+        i += PVR_SPARSE_PAGES_SIZE) {
+      result = device->ws->ops->vma_bind_sparse(vma,
+                                                residency->offset + offset + i,
+                                                pages->bo,
+                                                0U,
+                                                MIN2(size - i, PVR_SPARSE_PAGES_SIZE));
+   }
+   return result;
+}
+
 static VkResult pvr_sparse_reserve(struct pvr_device *device,
                                    struct pvr_winsys_heap *heap,
                                    pvr_dev_addr_t replay_addr,
                                    uint64_t size,
+                                   struct pvr_sparse_residency *residency,
                                    struct pvr_winsys_vma **vma_out)
 {
    const struct pvr_winsys_ops *ops = device->ws->ops;
@@ -278,6 +351,10 @@ static VkResult pvr_sparse_reserve(struct pvr_device *device,
    VkResult result;
 
    size = align64(size, PVR_SPARSE_BLOCK_SIZE);
+   if (residency->texel_size) {
+      residency->offset = size;
+      size *= 2U;
+   }
    if (replay_addr.addr)
       result = ops->heap_alloc_addr(heap, replay_addr, size, &vma);
    else
@@ -291,6 +368,14 @@ static VkResult pvr_sparse_reserve(struct pvr_device *device,
       return result;
    }
 
+   result = pvr_sparse_set_residency(device, vma, residency, 0U,
+                                     residency->offset, false);
+   if (result != VK_SUCCESS) {
+      ops->vma_unmap(vma);
+      ops->heap_free(vma);
+      return result;
+   }
+
    *vma_out = vma;
    return VK_SUCCESS;
 }
@@ -298,6 +383,14 @@ static VkResult pvr_sparse_reserve(struct pvr_device *device,
 VkResult pvr_sparse_buffer_init(struct pvr_device *device,
                                 struct pvr_buffer *buffer)
 {
+   const VkBufferUsageFlags2KHR texel_usage =
+      VK_BUFFER_USAGE_2_UNIFORM_TEXEL_BUFFER_BIT_KHR |
+      VK_BUFFER_USAGE_2_STORAGE_TEXEL_BUFFER_BIT_KHR;
+   if (device->vk.enabled_features.shaderResourceResidency &&
+       (buffer->vk.create_flags & VK_BUFFER_CREATE_SPARSE_RESIDENCY_BIT) &&
+       (buffer->vk.usage & texel_usage))
+      buffer->residency.texel_size = 4U;
+
    /* The padding that other buffers have in their memory. */
    VkResult result =
       pvr_sparse_reserve(device,
@@ -305,22 +398,30 @@ VkResult pvr_sparse_buffer_init(struct pvr_device *device,
                          buffer->replay_addr,
                          align64(buffer->vk.size, PVR_SPARSE_BLOCK_SIZE) +
                             PVR_SPARSE_BLOCK_SIZE,
+                         &buffer->residency,
                          &buffer->vma);
    if (result != VK_SUCCESS)
       return result;
 
    buffer->dev_addr = buffer->vma->dev_addr;
    buffer->vk.device_address = buffer->dev_addr.addr;
+   if (buffer->residency.offset)
+      pvr_volcanic_residency_add_buffer(device, buffer);
    return VK_SUCCESS;
 }
 
 VkResult pvr_sparse_image_init(struct pvr_device *device,
                                struct pvr_image *image)
 {
+   if (device->vk.enabled_features.shaderResourceResidency &&
+       (image->vk.create_flags & VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT))
+      image->residency.texel_size = vk_format_get_blocksize(image->vk.format);
+
    VkResult result = pvr_sparse_reserve(device,
                                         device->heaps.general_heap,
                                         PVR_DEV_ADDR(0U),
                                         image->total_size,
+                                        &image->residency,
                                         &image->vma);
    if (result != VK_SUCCESS)
       return result;
@@ -331,12 +432,18 @@ VkResult pvr_sparse_image_init(struct pvr_device *device,
 
 static VkResult pvr_sparse_bind(struct pvr_device *device,
                                 struct pvr_winsys_vma *vma,
+                                const struct pvr_sparse_residency *residency,
                                 uint64_t offset,
                                 uint64_t size,
                                 VkDeviceMemory memory,
                                 uint64_t memory_offset)
 {
    VK_FROM_HANDLE(pvr_device_memory, mem, memory);
+
+   VkResult result =
+      pvr_sparse_set_residency(device, vma, residency, offset, size, mem != NULL);
+   if (result != VK_SUCCESS)
+      return result;
 
    return device->ws->ops->vma_bind_sparse(vma,
                                            offset,
@@ -352,15 +459,17 @@ static VkResult pvr_sparse_bind_opaque(struct pvr_device *device,
                                        const struct pvr_image *image,
                                        const VkSparseMemoryBind *bind)
 {
-   uint64_t size = MIN2(bind->size, image->vma->size - bind->resourceOffset);
+   const uint64_t image_size =
+      image->residency.offset ? image->residency.offset : image->vma->size;
+   uint64_t size = MIN2(bind->size, image_size - bind->resourceOffset);
 
    if (image->vk.create_flags & VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT) {
       const uint64_t stride =
          align64(image->planes[0].layer_size, PVR_SPARSE_BLOCK_SIZE);
       size = MIN2(size, stride - bind->resourceOffset % stride);
    }
-   return pvr_sparse_bind(device, image->vma, bind->resourceOffset, size,
-                          bind->memory, bind->memoryOffset);
+   return pvr_sparse_bind(device, image->vma, &image->residency,
+                          bind->resourceOffset, size, bind->memory, bind->memoryOffset);
 }
 
 static uint64_t pvr_sparse_morton(const VkOffset3D *coord,
@@ -460,7 +569,8 @@ static VkResult pvr_sparse_bind_blocks(struct pvr_device *device,
             run_size += PVR_SPARSE_BLOCK_SIZE;
          } else {
             if (run_size) {
-               VkResult result = pvr_sparse_bind(device, image->vma, run_offset,
+               VkResult result = pvr_sparse_bind(device, image->vma,
+                                                 &image->residency, run_offset,
                                                  run_size, bind->memory,
                                                  run_memory);
                if (result != VK_SUCCESS)
@@ -474,7 +584,8 @@ static VkResult pvr_sparse_bind_blocks(struct pvr_device *device,
       }
    }
 
-   return run_size ? pvr_sparse_bind(device, image->vma, run_offset, run_size,
+   return run_size ? pvr_sparse_bind(device, image->vma, &image->residency,
+                                     run_offset, run_size,
                                      bind->memory, run_memory)
                    : VK_SUCCESS;
 }
@@ -508,7 +619,8 @@ VkResult pvr_sparse_submit_binds(struct pvr_device *device,
 
       for (uint32_t j = 0U; j < info->bindCount; j++) {
          const VkSparseMemoryBind *bind = &info->pBinds[j];
-         result = pvr_sparse_bind(device, buffer->vma, bind->resourceOffset,
+         result = pvr_sparse_bind(device, buffer->vma, &buffer->residency,
+                                  bind->resourceOffset,
                                   bind->size, bind->memory, bind->memoryOffset);
          if (result != VK_SUCCESS)
             return result;

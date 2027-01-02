@@ -105,6 +105,8 @@ bool pco_arch_supports_binary_encoding(const struct pvr_device_info *dev_info);
 pco_ctx *pco_ctx_create(const struct pvr_device_info *dev_info,
                         const struct pvr_device_runtime_info *dev_runtime_info,
                         void *mem_ctx);
+void pco_ctx_set_tex_state_heap(pco_ctx *ctx, uint64_t addr);
+bool pco_nir_lower_sparse(nir_shader *shader);
 void pco_ctx_setup_usclib(pco_ctx *ctx, const void *data, unsigned size);
 void pco_ctx_update_dev_info(pco_ctx *ctx,
                              const struct pvr_device_info *dev_info);

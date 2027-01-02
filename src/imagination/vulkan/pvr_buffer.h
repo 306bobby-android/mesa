@@ -38,6 +38,8 @@ struct pvr_buffer {
    pvr_dev_addr_t dev_addr;
    /* Address to use, or zero. */
    pvr_dev_addr_t replay_addr;
+
+   struct pvr_sparse_residency residency;
 };
 
 struct pvr_buffer_view {

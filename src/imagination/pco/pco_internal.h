@@ -86,6 +86,9 @@ typedef struct _pco_ctx {
 
    /** USC library. */
    const nir_shader *usclib;
+
+   /** Address of the heap with the texture states. */
+   uint64_t tex_state_heap;
 } pco_ctx;
 
 void pco_setup_spirv_options(

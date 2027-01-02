@@ -21,6 +21,7 @@
 #include "pvr_sampler.h"
 #include "pvr_volcanic_csb.h"
 #include "pvr_volcanic_private.h"
+#include "pvr_volcanic_residency.h"
 #include "pvr_nir_lower_ycbcr.h"
 #include "pvr_ycbcr.h"
 #include "util/format/u_format.h"
@@ -164,7 +165,7 @@ static uint8_t pvr_volcanic_pipe_swizzle_to_tex(unsigned comp,
    }
 }
 
-static void pvr_volcanic_compose_tex_swizzle(VkFormat vk_format,
+void pvr_volcanic_compose_tex_swizzle(VkFormat vk_format,
                                              const VkComponentMapping *mapping,
                                              uint8_t swiz_out[static 4])
 {
@@ -457,6 +458,31 @@ VkResult PVR_PER_ARCH(CreateImageView)(VkDevice _device,
       memcpy(iview->image_state[i].meta, &src_w[2], 16U);
    }
 
+   if (pvr_volcanic_residency_view(image, tex_vk_format, &tex_info)) {
+      pvr_volcanic_pack_tex_words(tex_memlayout, &tex_info, words);
+      VkResult result = pvr_volcanic_residency_add(
+         device, &iview->image_state[PVR_TEXTURE_STATE_SAMPLE], words);
+      if (result == VK_SUCCESS) {
+         if (storage_src == storage_words) {
+            tex_info.textype =
+               pvr_volcanic_textype_from_view(VK_IMAGE_VIEW_TYPE_2D_ARRAY,
+                                              plane_memlayout);
+            tex_info.depth = MAX2(iview->vk.layer_count, 1U);
+            pvr_volcanic_pack_tex_words(plane_memlayout, &tex_info, words);
+         }
+         result = pvr_volcanic_residency_add(
+            device, &iview->image_state[PVR_TEXTURE_STATE_STORAGE], words);
+         if (result != VK_SUCCESS) {
+            pvr_volcanic_residency_remove(
+               device, &iview->image_state[PVR_TEXTURE_STATE_SAMPLE]);
+         }
+      }
+      if (result != VK_SUCCESS) {
+         vk_image_view_destroy(&device->vk, pAllocator, &iview->vk);
+         return result;
+      }
+   }
+
    *pView = pvr_image_view_to_handle(iview);
    return VK_SUCCESS;
 }
@@ -471,6 +497,12 @@ void PVR_PER_ARCH(DestroyImageView)(VkDevice _device,
    if (!iview)
       return;
 
+   if (pvr_image_view_get_image(iview)->residency.offset) {
+      pvr_volcanic_residency_remove(device,
+                                    &iview->image_state[PVR_TEXTURE_STATE_SAMPLE]);
+      pvr_volcanic_residency_remove(device,
+                                    &iview->image_state[PVR_TEXTURE_STATE_STORAGE]);
+   }
    vk_image_view_destroy(&device->vk, pAllocator, &iview->vk);
 }
 
@@ -553,6 +585,8 @@ void pvr_volcanic_uniform_texel_state(const struct pvr_image_descriptor *view,
       state->meta[PCO_VOLCANIC_BUFFER_META_COLUMN_MASK] =
          PVR_BUFFER_VIEW_WIDTH - 1U;
    }
+   state->words[0] &= BITFIELD64_MASK(PVR_VOLCANIC_BUFFER_TEXEL_SIZE_SHIFT);
+   state->words[0] |= (uint64_t)texel_size << PVR_VOLCANIC_BUFFER_TEXEL_SIZE_SHIFT;
    state->words[1] |= addr - (uint64_t)first * texel_size;
    state->meta[PCO_VOLCANIC_BUFFER_META_FIRST_TEXEL] = first;
 }
@@ -576,7 +610,7 @@ void pvr_volcanic_uniform_texel_words(const struct pvr_device *device,
       return;
    }
 
-   words[0] = state->words[0];
+   words[0] = state->words[0] & BITFIELD64_MASK(PVR_VOLCANIC_BUFFER_TEXEL_SIZE_SHIFT);
    words[1] = state->words[1];
    /* The index of the last element is in WORD2[58:31]. */
    if (state->meta[PCO_VOLCANIC_BUFFER_META_COLUMN_MASK] == ~0U) {

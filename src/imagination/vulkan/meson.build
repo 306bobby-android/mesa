@@ -162,6 +162,7 @@ volcanic_files = files(
    'volcanic/pvr_volcanic_formats.c',
   'volcanic/pvr_volcanic_gs.c',
   'volcanic/pvr_volcanic_image.c',
+  'volcanic/pvr_volcanic_residency.c',
   'volcanic/pvr_volcanic_pass.c',
   'volcanic/pvr_volcanic_pipeline.c',
   'volcanic/pvr_volcanic_queue.c',

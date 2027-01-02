@@ -531,6 +531,13 @@ pvr_volcanic_hash_pipeline_layout(struct mesa_blake3 *ctx,
    const bool robust_gfx_ssbos =
       container_of(layout->base.device, struct pvr_device, vk)->volcanic.robust_gfx_ssbos;
    _mesa_blake3_update(ctx, &null_descriptor, sizeof(null_descriptor));
+   /* A constant of shaders with residency codes. */
+   const struct pvr_device *device =
+      container_of(layout->base.device, struct pvr_device, vk);
+   const uint64_t tex_state_heap = device->heaps.texture_state_heap
+                                      ? device->heaps.texture_state_heap->base_addr.addr
+                                      : 0U;
+   _mesa_blake3_update(ctx, &tex_state_heap, sizeof(tex_state_heap));
    _mesa_blake3_update(ctx, &robust_image_access2, sizeof(robust_image_access2));
    _mesa_blake3_update(ctx, &robust_gfx_ssbos, sizeof(robust_gfx_ssbos));
    _mesa_blake3_update(ctx, &layout->set_count, sizeof(layout->set_count));
@@ -792,6 +799,7 @@ pvr_volcanic_stage_to_nir(struct pvr_device *device,
                                                      nir_out);
    if (result != VK_SUCCESS || !*nir_out)
       return result;
+   NIR_PASS(_, *nir_out, pco_nir_lower_sparse);
    if (layout)
       nir_pvr_lower_ycbcr_tex(*nir_out, pvr_volcanic_lookup_ycbcr, layout);
    if (stage->stage == VK_SHADER_STAGE_FRAGMENT_BIT) {

@@ -23,6 +23,8 @@
 
 #include "wsi_common.h"
 
+#include "util/rwlock.h"
+#include "util/simple_mtx.h"
 #include "util/u_queue.h"
 #include "util/mesa-blake3.h"
 
@@ -134,6 +136,12 @@ struct pvr_device {
 
    struct pvr_winsys *ws;
    struct pvr_winsys_heaps heaps;
+
+   /* What the residency ranges of sparse resources are bound to, allocated when
+    * needed: zeros, and patterns for texels of 1 to 16 bytes.
+    */
+   simple_mtx_t sparse_mtx;
+   struct pvr_bo *sparse_pages[6];
 
    struct pvr_free_list *global_free_list;
 
@@ -392,6 +400,14 @@ struct pvr_device {
        */
       struct util_queue rt_reaper;
       bool rt_reaper_ok;
+
+      /* See pvr_volcanic_residency.c. */
+      struct {
+         struct u_rwlock lock;
+         struct hash_table *states;
+         struct list_head buffers;
+         uint32_t count; /* Of states and buffers. */
+      } residency;
    } volcanic;
 
    /* Compute shaders for queries. */

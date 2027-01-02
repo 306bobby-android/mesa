@@ -312,12 +312,26 @@ enum pco_sampler_meta {
 #define PCO_SMP_STATE_FLAG_COMBINED     (1U << 2)
 
 /* A fetch from a small texel buffer which begins at its texture address. */
+/* Reads where memory is bound instead of the texels, see
+ * pco_nir_lower_sparse().
+ */
+#define PCO_TEX_BACKEND_FLAG_RESIDENCY    (1U << 28)
+#define PCO_ACCESS_RESIDENCY              (1U << 30)
 #define PCO_TEX_BACKEND_FLAG_RAW_BUFFER   (1U << 29)
 #define PCO_TEX_BACKEND_FLAG_BARE_SAMPLER (1U << 30)
 #define PCO_TEX_BACKEND_FLAG_COMBINED     (1U << 31)
 #define PCO_TEX_BACKEND_FLAG_MASK \
-   (PCO_TEX_BACKEND_FLAG_RAW_BUFFER | PCO_TEX_BACKEND_FLAG_BARE_SAMPLER | \
-    PCO_TEX_BACKEND_FLAG_COMBINED)
+   (PCO_TEX_BACKEND_FLAG_RESIDENCY | PCO_TEX_BACKEND_FLAG_RAW_BUFFER | \
+    PCO_TEX_BACKEND_FLAG_BARE_SAMPLER | PCO_TEX_BACKEND_FLAG_COMBINED)
+
+/* The dword of a texture state that links it to what describes the residency
+ * of its memory, 0 if all of it is bound. The TPU doesn't use the address of a
+ * third plane without one. For images it is the heap index of another texture
+ * state, for texel buffers the size of a texel and the distance to the other
+ * address range in pages.
+ */
+#define PCO_VOLCANIC_RESIDENCY_LINK_BYTE_OFFSET 24U
+#define PCO_VOLCANIC_RESIDENCY_LINK_PAGES_SHIFT 5U
 
 /** PCO descriptor binding data. */
 typedef struct _pco_binding_data {

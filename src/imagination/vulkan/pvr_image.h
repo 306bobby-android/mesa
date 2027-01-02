@@ -70,6 +70,8 @@ struct pvr_image {
    VkDeviceSize alignment;
    VkDeviceSize total_size;
 
+   struct pvr_sparse_residency residency;
+
    uint8_t plane_count;
    struct pvr_image_plane planes[PVR_MAX_PLANE_COUNT];
    /* The second plane holds Cr before Cb (NV21 hardware buffers). */

@@ -243,7 +243,8 @@ volcanic_invalid_access(nir_builder *b,
          if (tex->op == nir_texop_txf_ms)
             sample_index = nir_get_tex_src(tex, nir_tex_src_ms_index);
          check_oob = !!(options & pco_nir_lower_volcanic_robust_images);
-         g.is_load = true;
+         /* Outside of the image counts as resident, which is 0. */
+         g.is_load = !(tex->backend_flags & PCO_TEX_BACKEND_FLAG_RESIDENCY);
          g.dest_type = tex->dest_type;
       }
    } else if (instr->type == nir_instr_type_intrinsic) {
@@ -254,7 +255,7 @@ volcanic_invalid_access(nir_builder *b,
          if (nir_intrinsic_image_dim(intr) == GLSL_SAMPLER_DIM_MS)
             sample_index = intr->src[2].ssa;
          check_oob = !!(options & pco_nir_lower_volcanic_robust_images);
-         g.is_load = true;
+         g.is_load = !(nir_intrinsic_access(intr) & PCO_ACCESS_RESIDENCY);
          g.dest_type = nir_intrinsic_dest_type(intr);
          break;
       case nir_intrinsic_image_deref_store:

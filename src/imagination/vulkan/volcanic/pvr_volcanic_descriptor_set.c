@@ -26,6 +26,7 @@
 #include "pvr_sampler.h"
 #include "pvr_volcanic_fbcdc_storage.h"
 #include "pvr_volcanic_private.h"
+#include "pvr_volcanic_residency.h"
 #include "vk_descriptor_update_template.h"
 #include "vk_format.h"
 #include "util/u_math.h"
@@ -794,6 +795,7 @@ static void pvr_volcanic_write_image(
          memset(tex_dst, 0, binding->tex_state_stride);
       if (iview) {
          memcpy(tex_dst, &state, sizeof(state));
+         pvr_volcanic_residency_link(device, tex_dst);
       } else if ((desc_type == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE ||
                   desc_type == VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT) &&
                  device && device->null_state.zero_bo) {
@@ -838,13 +840,13 @@ static void pvr_volcanic_write_buffer_view(
       if (uniform) {
          uint64_t words[4];
          pvr_volcanic_uniform_texel_words(device, &state, words);
+         pvr_volcanic_residency_link_buffer(device, &state, true, words);
          STATIC_ASSERT(sizeof(words) == sizeof(bview->image_state));
          memcpy(tex_dst, words, sizeof(words));
       } else if (bview) {
-         memcpy(tex_dst, bview->image_state.words, sizeof(bview->image_state.words));
-         memset(tex_dst + sizeof(bview->image_state.words),
-                0,
-                sizeof(bview->image_state) - sizeof(bview->image_state.words));
+         uint64_t words[4] = { state.words[0], state.words[1] };
+         pvr_volcanic_residency_link_buffer(device, &state, false, words);
+         memcpy(tex_dst, words, sizeof(words));
       } else if (!is_mutable) {
          memset(tex_dst, 0, sizeof(bview->image_state));
       }
@@ -903,9 +905,10 @@ static void pvr_volcanic_write_combined(
        binding->tex_state_stride >= img_sz + sizeof(sampler->descriptor.words)) {
       if (is_mutable)
          memset(tex_dst, 0, binding->tex_state_stride);
-      if (iview)
+      if (iview) {
          memcpy(tex_dst, &state, img_sz);
-      else if (device && device->null_state.zero_bo)
+         pvr_volcanic_residency_link(device, tex_dst);
+      } else if (device && device->null_state.zero_bo)
          memcpy(tex_dst, &device->null_state.null_image, img_sz);
       else if (!is_mutable)
          memset(tex_dst, 0, img_sz);
@@ -1098,9 +1101,12 @@ static void pvr_volcanic_write_buffer_descriptor(struct pvr_device *device,
          uint64_t words[4];
          pvr_volcanic_uniform_texel_state(&view, &state);
          pvr_volcanic_uniform_texel_words(device, &state, words);
+         pvr_volcanic_residency_link_buffer(device, &state, true, words);
          memcpy(tex, words, sizeof(words));
       } else {
-         memcpy(tex, state.words, sizeof(state.words));
+         uint64_t words[4] = { state.words[0], state.words[1] };
+         pvr_volcanic_residency_link_buffer(device, &state, false, words);
+         memcpy(tex, words, sizeof(words));
       }
       memcpy(desc, &state, sizeof(state));
       break;

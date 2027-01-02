@@ -1824,6 +1824,8 @@ VkResult pvr_physical_device_init(struct pvr_physical_device *pdevice,
       supported_features.sparseResidency8Samples = true;
       supported_features.sparseResidencyAliased = true;
       supported_features.sparseImageInt64Atomics = true;
+      supported_features.shaderResourceResidency =
+         pdevice->dev_info.ident.arch == PVR_DEVICE_ARCH_VOLCANIC;
    }
    if (!pvr_physical_device_get_properties(pdevice, &supported_properties)) {
       result = vk_errorf(instance,
@@ -1874,6 +1876,11 @@ VkResult pvr_physical_device_init(struct pvr_physical_device *pdevice,
                          "Failed to initialize PCO compiler context");
       goto err_free_pipeline_cache;
    }
+   struct pvr_winsys_heaps heaps;
+   ws->ops->get_heaps_info(ws, &heaps);
+   if (heaps.texture_state_heap)
+      pco_ctx_set_tex_state_heap(pdevice->pco_ctx,
+                                 heaps.texture_state_heap->base_addr.addr);
    pco_ctx_setup_usclib(pdevice->pco_ctx,
                         pco_usclib_0_nir,
                         sizeof(pco_usclib_0_nir));

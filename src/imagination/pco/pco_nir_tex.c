@@ -642,6 +642,68 @@ volcanic_live_sample_components(const nir_def *def,
    return MIN2(live_comps, def->num_components);
 }
 
+struct residency {
+   nir_def *slot;
+   nir_def *link;
+   nir_def *link_addr;
+   nir_def *none;
+};
+
+static struct residency load_residency(nir_builder *b, const pco_ctx *ctx,
+                                       nir_def *elem, unsigned desc_set,
+                                       unsigned binding)
+{
+   struct residency r;
+   r.slot = nir_load_tex_slot_pco(b, elem, .desc_set = desc_set,
+                                  .binding = binding);
+   r.link_addr = nir_uadd64_32(
+      b, nir_imm_int(b, (uint32_t)ctx->tex_state_heap),
+      nir_imm_int(b, (uint32_t)(ctx->tex_state_heap >> 32)),
+      nir_iadd_imm(b, nir_ishl_imm(b, r.slot, 4),
+                   PCO_VOLCANIC_RESIDENCY_LINK_BYTE_OFFSET));
+   r.link = nir_dma_ld_pco(b, 1, r.link_addr);
+   r.none = nir_ieq_imm(b, r.link, 0);
+   return r;
+}
+
+static nir_def *residency_tex_state(nir_builder *b, const struct residency *r,
+                                    nir_def *tex_state)
+{
+   return nir_tex_state_slot_pco(b, nir_bcsel(b, r->none, r->slot, r->link),
+                                 tex_state);
+}
+
+/* Any dword of an unbound page is not 0. */
+static nir_def *buffer_residency(nir_builder *b, pco_data *data,
+                                 const struct residency *r, nir_def *tex_state,
+                                 nir_def *tex_meta, nir_def *index, bool uniform)
+{
+   nir_def *outside =
+      nir_uge(b, index, nir_channel(b, tex_meta, PCO_IMAGE_META_BUFFER_ELEMS));
+   nir_def *none = nir_ior(b, r->none, outside);
+   if (uniform)
+      index = nir_iadd(b, index,
+                       nir_channel(b, tex_meta, PCO_VOLCANIC_BUFFER_META_FIRST_TEXEL));
+
+   nir_def *size = nir_iand_imm(
+      b, r->link, BITFIELD_MASK(PCO_VOLCANIC_RESIDENCY_LINK_PAGES_SHIFT));
+   nir_def *pages =
+      nir_ushr_imm(b, r->link, PCO_VOLCANIC_RESIDENCY_LINK_PAGES_SHIFT);
+   nir_def *addr =
+      usclib_volcanic_tex_state_address(b, nir_channels(b, tex_state, 0xc));
+   data->common.uses.usclib = true;
+   addr = nir_uadd64_32(b, nir_channel(b, addr, 0), nir_channel(b, addr, 1),
+                        nir_imul(b, index, size));
+   addr = nir_uadd64_32(b, nir_channel(b, addr, 0),
+                        nir_iadd(b, nir_channel(b, addr, 1),
+                                 nir_ushr_imm(b, pages, 20)),
+                        nir_ishl_imm(b, pages, 12));
+   addr = nir_vec2(b, nir_iand_imm(b, nir_channel(b, addr, 0), ~3U),
+                   nir_channel(b, addr, 1));
+   nir_def *word = nir_dma_ld_pco(b, 1, nir_bcsel(b, none, r->link_addr, addr));
+   return nir_bcsel(b, none, nir_imm_int(b, 0), word);
+}
+
 static bool lower_tex(nir_builder *b, nir_tex_instr *tex, void *cb_data)
 {
    struct state *state = cb_data;
@@ -749,7 +811,20 @@ static bool lower_tex(nir_builder *b, nir_tex_instr *tex, void *cb_data)
                              .binding = smp_binding,
                              .flags = smp_flags);
 
-   params.tex_state = tex_state;
+   struct residency residency = { 0 };
+   if (tex->backend_flags & PCO_TEX_BACKEND_FLAG_RESIDENCY) {
+      residency = load_residency(b, ctx, tex_elem, tex_desc_set, tex_binding);
+      if (tex->sampler_dim == GLSL_SAMPLER_DIM_BUF) {
+         nir_def *word =
+            buffer_residency(b, data, &residency, tex_state, tex_meta,
+                             nir_channel(b, tex_srcs[nir_tex_src_coord], 0), true);
+         nir_def_rewrite_uses(&tex->def, nir_vec2(b, word, nir_imm_int(b, 0)));
+         return true;
+      }
+   }
+
+   params.tex_state =
+      residency.link ? residency_tex_state(b, &residency, tex_state) : tex_state;
    params.smp_state = smp_state;
 
    bool is_cube_array = tex->sampler_dim == GLSL_SAMPLER_DIM_CUBE &&
@@ -1077,6 +1152,8 @@ static bool lower_tex(nir_builder *b, nir_tex_instr *tex, void *cb_data)
    }
    if (result->num_components < tex->def.num_components)
       result = nir_pad_vector(b, result, tex->def.num_components);
+   if (residency.link)
+      result = nir_bcsel(b, residency.none, nir_imm_int(b, 0), result);
    nir_def_rewrite_uses(&tex->def, result);
    return true;
 }
@@ -1115,6 +1192,110 @@ static nir_def *tex_unclamped_lod(nir_builder *b, const nir_tex_instr *tex)
    query->def.num_components = 2;
    query->def.bit_size = 32;
    return nir_channel(b, &query->def, 1);
+}
+
+/* The residency code is 0 if all texels are resident. */
+static nir_def *residency_code(nir_builder *b, nir_def *x, nir_def *y)
+{
+   return nir_b2i32(b, nir_bany(b, nir_ine(b, x, y)));
+}
+
+static void append_residency_code(nir_builder *b, nir_def *def, nir_def *code)
+{
+   const unsigned comps = --def->num_components;
+   nir_def *channels[NIR_MAX_VEC_COMPONENTS];
+   for (unsigned i = 0; i < comps; i++)
+      channels[i] = nir_channel(b, def, i);
+   channels[comps] = nir_u2uN(b, code, def->bit_size);
+   nir_def *res = nir_vec(b, channels, comps + 1);
+
+   nir_def_rewrite_uses_after(def, res);
+}
+
+static nir_def *residency_tex(nir_builder *b, const nir_tex_instr *tex,
+                              unsigned component)
+{
+   nir_tex_instr *clone = clone_tex(b, tex);
+   drop_tex_src(clone, nir_tex_src_comparator);
+   clone->is_sparse = false;
+   clone->is_shadow = false;
+   clone->is_new_style_shadow = false;
+   clone->component = component;
+   clone->dest_type = nir_type_float32;
+   clone->backend_flags |= PCO_TEX_BACKEND_FLAG_RESIDENCY;
+   clone->def.num_components = tex->op == nir_texop_tg4 ? 4 : 2;
+   clone->def.bit_size = 32;
+   return &clone->def;
+}
+
+static bool lower_sparse(nir_builder *b, nir_instr *instr, UNUSED void *cb_data)
+{
+   b->cursor = nir_after_instr(instr);
+
+   if (instr->type == nir_instr_type_tex) {
+      nir_tex_instr *tex = nir_instr_as_tex(instr);
+      if (!tex->is_sparse)
+         return false;
+
+      nir_def *x = residency_tex(b, tex, 0), *y;
+      if (tex->op == nir_texop_tg4) {
+         y = residency_tex(b, tex, 1);
+      } else {
+         y = nir_channel(b, x, 1);
+         x = nir_channel(b, x, 0);
+      }
+      nir_def *code = residency_code(b, x, y);
+      tex->is_sparse = false;
+      append_residency_code(b, &tex->def, code);
+      return true;
+   }
+
+   if (instr->type != nir_instr_type_intrinsic)
+      return false;
+
+   nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
+   switch (intr->intrinsic) {
+   case nir_intrinsic_image_deref_sparse_load: {
+      intr->intrinsic = nir_intrinsic_image_deref_load;
+      nir_intrinsic_instr *clone =
+         nir_instr_as_intrinsic(nir_instr_clone(b->shader, instr));
+      clone->num_components = clone->def.num_components = 4;
+      clone->def.bit_size = 32;
+      nir_intrinsic_set_dest_type(clone, nir_type_float32);
+      nir_intrinsic_set_access(clone,
+                               nir_intrinsic_access(clone) | PCO_ACCESS_RESIDENCY);
+      nir_builder_instr_insert(b, &clone->instr);
+      nir_def *code = residency_code(b, nir_channel(b, &clone->def, 0),
+                                     nir_channel(b, &clone->def, 1));
+      append_residency_code(b, &intr->def, code);
+      intr->num_components = intr->def.num_components;
+      return true;
+   }
+
+   case nir_intrinsic_is_sparse_texels_resident:
+      nir_def_replace(&intr->def, nir_ieq_imm(b, intr->src[0].ssa, 0));
+      return true;
+
+   case nir_intrinsic_sparse_residency_code_and:
+      nir_def_replace(&intr->def,
+                      nir_ior(b, intr->src[0].ssa, intr->src[1].ssa));
+      return true;
+
+   default:
+      return false;
+   }
+}
+
+/* The TPU doesn't tell whether memory is bound. Sparse resources have a second
+ * address range for that, where red and green are only different in unbound
+ * pages. Sample from there as well, with the same sampler. The fixed border
+ * colors have the same red and green, but custom ones that don't count as
+ * unbound.
+ */
+bool pco_nir_lower_sparse(nir_shader *shader)
+{
+   return nir_shader_instructions_pass(shader, lower_sparse,
+                                       nir_metadata_control_flow, NULL);
 }
 
 /* The sampler state has to be uniform, so its own clamp can't be used. */
@@ -2542,6 +2723,22 @@ lower_image(nir_builder *b, nir_intrinsic_instr *intr, void *cb_data)
                                                .desc_set = desc_set,
                                                .binding = binding);
 
+   struct residency residency = { 0 };
+   if (is_load && (nir_intrinsic_access(intr) & PCO_ACCESS_RESIDENCY)) {
+      residency = load_residency(b, ctx, elem, desc_set, binding);
+      if (image_dim == GLSL_SAMPLER_DIM_BUF) {
+         nir_def *tex_meta = nir_load_tex_meta_pco(b, PCO_IMAGE_META_COUNT, elem,
+                                                   .desc_set = desc_set,
+                                                   .binding = binding);
+         nir_def *word = buffer_residency(b, data, &residency, tex_state,
+                                          tex_meta, nir_channel(b, coords, 0),
+                                          false);
+         nir_def *zero = nir_imm_int(b, 0);
+         nir_def_replace(&intr->def, nir_vec4(b, word, zero, zero, zero));
+         return true;
+      }
+   }
+
    unsigned num_coord_comps = nir_image_intrinsic_coord_components(intr);
    if (coords)
       coords = nir_trim_vector(b, coords, num_coord_comps);
@@ -2961,7 +3158,8 @@ lower_image(nir_builder *b, nir_intrinsic_instr *intr, void *cb_data)
       write_data && dev_info->ident.arch == PVR_DEVICE_ARCH_VOLCANIC;
 
    pco_smp_params params = {
-      .tex_state = tex_state,
+      .tex_state = residency.link ? residency_tex_state(b, &residency, tex_state)
+                                  : tex_state,
       .smp_state = smp_state,
 
       .dest_type = type,
@@ -3043,11 +3241,14 @@ lower_image(nir_builder *b, nir_intrinsic_instr *intr, void *cb_data)
                                 });
    } else {
       nir_intrinsic_instr *smp = pco_emit_nir_smp(b, &params);
-      nir_intrinsic_set_access(smp, nir_intrinsic_access(intr));
+      nir_intrinsic_set_access(smp,
+                               nir_intrinsic_access(intr) & ~PCO_ACCESS_RESIDENCY);
       if (is_load) {
          nir_def *res = &smp->def;
          if (res->num_components < intr->def.num_components)
             res = nir_pad_vector(b, res, intr->def.num_components);
+         if (residency.link)
+            res = nir_bcsel(b, residency.none, nir_imm_int(b, 0), res);
          nir_def_rewrite_uses(&intr->def, res);
       }
    }

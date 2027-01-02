@@ -88,6 +88,11 @@ pco_ctx *pco_ctx_create(const struct pvr_device_info *dev_info,
    return ctx;
 }
 
+void pco_ctx_set_tex_state_heap(pco_ctx *ctx, uint64_t addr)
+{
+   ctx->tex_state_heap = addr;
+}
+
 void pco_get_target_info(const struct pvr_device_info *dev_info,
                          struct pco_target_info *info_out)
 {

@@ -240,6 +240,16 @@ static_assert(
          (PCO_IMAGE_META_COUNT + PCO_SAMPLER_META_COUNT) * sizeof(uint32_t),
    "pvr_combined_image_sampler_descriptor size is invalid.");
 
+/* Where the resource is unbound, the addresses at this offset from it have a
+ * pattern for its texel size, and zeros elsewhere. The offset is 0 if there are
+ * no such addresses.
+ */
+struct pvr_sparse_residency {
+   uint64_t offset;
+   uint32_t texel_size;
+   struct list_head link; /* Only of buffers. */
+};
+
 struct pvr_event {
    struct vk_object_base base;
 

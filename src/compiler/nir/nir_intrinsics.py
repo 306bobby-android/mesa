@@ -3259,6 +3259,14 @@ intrinsic("load_smp_state_pco", src_comp=[1, 1], dest_comp=0, indices=[DESC_SET,
 intrinsic("load_tex_meta_pco", src_comp=[1], dest_comp=0, indices=[DESC_SET, BINDING, COMPONENT], flags=[CAN_ELIMINATE, CAN_REORDER], bit_sizes=[32])
 intrinsic("load_smp_meta_pco", src_comp=[1], dest_comp=0, indices=[DESC_SET, BINDING, COMPONENT], flags=[CAN_ELIMINATE, CAN_REORDER], bit_sizes=[32])
 
+# load_tex_slot_pco(array element)
+# Loads the index of a descriptor's texture state in the texture state heap.
+intrinsic("load_tex_slot_pco", src_comp=[1], dest_comp=1, indices=[DESC_SET, BINDING, COMPONENT], flags=[CAN_ELIMINATE, CAN_REORDER], bit_sizes=[32])
+
+# tex_state_slot_pco(index, tex_state)
+# Stands for the texture state at another index of the heap.
+intrinsic("tex_state_slot_pco", src_comp=[1, 4], dest_comp=4, flags=[CAN_ELIMINATE, CAN_REORDER], bit_sizes=[32])
+
 index("uint32_t", "smp_flags_pco")
 
 # smp_pco(data, tex_state, smp_state)

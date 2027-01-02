@@ -25,6 +25,7 @@
 #include "pvr_volcanic_csb.h"
 #include "pvr_volcanic_fbcdc.h"
 #include "pvr_volcanic_private.h"
+#include "pvr_volcanic_residency.h"
 #include "pvr_volcanic_diag_telemetry.h"
 #include "pvr_volcanic_draw_attr.h"
 #include "pvr_volcanic_shader_layout.h"
@@ -835,6 +836,8 @@ static void pvr_volcanic_finish_null_pages(struct pvr_device *device,
    pvr_volcanic_release_suballoc_bo(device, &device->pds_compute_fence_program.pvr_bo, unquiesced);
    pvr_volcanic_release_bo(device, &device->null_state.null_bo, unquiesced);
    pvr_volcanic_release_bo(device, &device->null_state.zero_bo, unquiesced);
+   for (uint32_t i = 0U; i < ARRAY_SIZE(device->sparse_pages); i++)
+      pvr_volcanic_release_bo(device, &device->sparse_pages[i], unquiesced);
    for (unsigned i = 0U; i < ARRAY_SIZE(device->volcanic.usc_prog_cache); i++) {
       pvr_volcanic_release_suballoc_bo(
          device,
@@ -959,6 +962,9 @@ static void pvr_volcanic_drain_deferred_bos(struct pvr_device *device,
 static void pvr_volcanic_finish_suballocators(struct pvr_device *device,
                                               bool unquiesced)
 {
+   pvr_volcanic_residency_finish(device);
+   simple_mtx_destroy(&device->sparse_mtx);
+
    struct pvr_suballocator *suballocs[] = {
       &device->suballoc_csb,
       &device->suballoc_vis_test,
@@ -1261,6 +1267,8 @@ VkResult PVR_PER_ARCH(create_device)(struct pvr_physical_device *pdevice,
     */
    device->suballoc_pds.tail_reserve = 4096U;
    device->suballoc_pds_indirect.tail_reserve = 4096U;
+   pvr_volcanic_residency_init(device);
+   simple_mtx_init(&device->sparse_mtx, mtx_plain);
    pvr_bo_suballocator_init(&device->suballoc_texture_state,
                             device->heaps.texture_state_heap,
                             device,

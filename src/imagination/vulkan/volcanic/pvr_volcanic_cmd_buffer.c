@@ -43,6 +43,7 @@
 #include "pvr_volcanic_fbcdc_storage.h"
 #include "pvr_volcanic_implicit_ms.h"
 #include "pvr_volcanic_private.h"
+#include "pvr_volcanic_residency.h"
 #include "pvr_volcanic_shader_layout.h"
 #include "pvr_volcanic_tess_grid.h"
 #include "util/bitscan.h"
@@ -5399,6 +5400,7 @@ static bool upload_texel_buffer(struct pvr_volcanic_cmd_buffer *cmd,
    uint64_t words[4] = { desc->words[0], desc->words[1] };
    if (!storage)
       pvr_volcanic_uniform_texel_words(cmd->device, desc, words);
+   pvr_volcanic_residency_link_buffer(cmd->device, desc, !storage, words);
    uint32_t index = 0;
    if ((words[0] || words[1]) &&
        !pvr_volcanic_upload_tex_state_cached(cmd, words, sizeof(words), 0U, &index))
@@ -5491,6 +5493,7 @@ static bool pvr_volcanic_upload_static_desc(
       struct pvr_combined_image_sampler_descriptor tpu_desc = desc;
       if (!tpu_desc.image.words[1] && cmd_buffer->device->null_state.zero_bo)
          tpu_desc.image = cmd_buffer->device->null_state.null_image;
+      pvr_volcanic_residency_link(cmd_buffer->device, &tpu_desc.image);
       STATIC_ASSERT(offsetof(struct pvr_combined_image_sampler_descriptor,
                              sampler.meta) == 48U);
       const bool gather = words_fit && dst_dw + 12U + smp_meta_dw < total_sh_dw;
@@ -5542,6 +5545,8 @@ static bool pvr_volcanic_upload_static_desc(
           !((const struct pvr_image_descriptor *)src)->words[1] &&
           cmd_buffer->device->null_state.zero_bo) {
          tpu_src = &cmd_buffer->device->null_state.null_image;
+      } else if (src == (const uint8_t *)&chain) {
+         pvr_volcanic_residency_link(cmd_buffer->device, &chain);
       }
       if (!pvr_volcanic_upload_tex_state_cached(cmd_buffer, tpu_src, 32U, 0U,
                                                 &img_idx))

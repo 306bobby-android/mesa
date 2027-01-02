@@ -1348,6 +1348,9 @@ static bool tex_smp_state_only_used_by_smp(nir_intrinsic_instr *intr)
             return false;
          break;
 
+      case nir_intrinsic_tex_state_slot_pco:
+         break;
+
       default:
          return false;
       }
@@ -3248,6 +3251,26 @@ static pco_ref volcanic_border_bank(trans_ctx *tctx,
                               tex_elem, tex_stride);
 }
 
+static pco_instr *lower_load_tex_slot(trans_ctx *tctx,
+                                      nir_intrinsic_instr *intr,
+                                      pco_ref dest)
+{
+   if (is_in_memory_binding(&tctx->shader->data.common,
+                            nir_intrinsic_desc_set(intr),
+                            nir_intrinsic_binding(intr), true)) {
+      return pco_mov(&tctx->b, dest,
+                     trans_in_memory_tex_slot(tctx, intr, false));
+   }
+
+   pco_ref elem = pco_ref_null();
+   pco_ref stride = pco_ref_null();
+   pco_ref state = lookup_load_tex_smp_state(tctx, intr,
+                                             ROGUE_NUM_TEXSTATE_DWORDS, false,
+                                             false, &elem, &stride);
+   return pco_mov(&tctx->b, dest,
+                  volcanic_state_word(tctx, state, elem, stride));
+}
+
 static pco_instr *lower_smp(trans_ctx *tctx,
                             nir_intrinsic_instr *intr,
                             pco_ref *dest,
@@ -3334,6 +3357,13 @@ static pco_instr *lower_smp(trans_ctx *tctx,
          nir_tex_state = found;
    }
    assert(nir_tex_state && nir_smp_state);
+
+   /* Sample from another state, but treat the sampler as for the original. */
+   pco_ref other_slot = pco_ref_null();
+   if (nir_tex_state->intrinsic == nir_intrinsic_tex_state_slot_pco) {
+      other_slot = pco_ref_nir_src_t(&nir_tex_state->src[0], tctx);
+      nir_tex_state = nir_def_as_intrinsic(nir_tex_state->src[1].ssa);
+   }
 
    /* Either both are preamble state or neither are. */
    assert((nir_tex_state->intrinsic == nir_intrinsic_load_preamble) ==
@@ -3425,6 +3455,14 @@ static pco_instr *lower_smp(trans_ctx *tctx,
          }
          is_dynidx_tex_state = is_dynidx_smp_state = false;
       }
+   }
+
+   if (!pco_ref_is_null(other_slot)) {
+      if (is_dynidx_smp_state)
+         smp_state = volcanic_state_word(tctx, smp_state, smp_state_elem,
+                                         smp_state_stride);
+      tex_state = other_slot;
+      is_dynidx_tex_state = is_dynidx_smp_state = false;
    }
 
    bool is_dyn = is_dynidx_tex_state || is_dynidx_smp_state;
@@ -4331,6 +4369,14 @@ static pco_instr *trans_intr(trans_ctx *tctx, nir_intrinsic_instr *intr)
 
    case nir_intrinsic_load_smp_state_pco:
       instr = lower_load_tex_smp_state_meta(tctx, intr, dest, true, false);
+      break;
+
+   case nir_intrinsic_load_tex_slot_pco:
+      instr = lower_load_tex_slot(tctx, intr, dest);
+      break;
+
+   /* Only for lower_smp(). */
+   case nir_intrinsic_tex_state_slot_pco:
       break;
 
    case nir_intrinsic_load_tex_meta_pco:

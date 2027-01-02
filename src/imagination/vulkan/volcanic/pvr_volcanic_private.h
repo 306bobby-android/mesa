@@ -3076,6 +3076,9 @@ void pvr_volcanic_pack_buffer_view(pvr_dev_addr_t addr,
 /* Lookups only take 16-bit indices, larger uniform texel buffers are 2D. */
 #define PVR_VOLCANIC_BUFFER_LOOKUP_MAX_TEXELS 65536U
 
+/* WORD0 of uniform texel buffers has the size of a texel in the shader copy. */
+#define PVR_VOLCANIC_BUFFER_TEXEL_SIZE_SHIFT 57U
+
 /* Turns the state of a buffer view, which is the one of a storage texel
  * buffer, into the shader's copy of a uniform texel buffer. NULL is a null view.
  */
