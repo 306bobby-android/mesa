@@ -944,7 +944,7 @@ static VkResult pvr_bind_plane_images(struct pvr_device *device,
                                plane->total_size, plane->alignment, &plane->vma,
                                &plane->dev_addr);
       if (result == VK_SUCCESS)
-         result = pvr_volcanic_fbcdc_bind_image(device, plane, mem, plane_offset);
+         result = pvr_volcanic_fbcdc_bind_image(device, plane);
       if (result != VK_SUCCESS)
          return result;
    }
@@ -1084,7 +1084,7 @@ VkResult pvr_BindImageMemory2(VkDevice _device,
             if (image->has_bptc_shadow)
                result = pvr_bind_bptc_shadow(device, image);
             else if (image->fbcdc.requested)
-               result = pvr_volcanic_fbcdc_bind_image(device, image, mem, offset);
+               result = pvr_volcanic_fbcdc_bind_image(device, image);
             else if (image->plane_count > 1U &&
                      image->vk.drm_format_mod != DRM_FORMAT_MOD_INVALID &&
                      image->vk.drm_format_mod != DRM_FORMAT_MOD_LINEAR)

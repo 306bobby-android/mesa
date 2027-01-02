@@ -2829,12 +2829,6 @@ VkResult pvr_volcanic_gpu_copy_range(struct pvr_device *device,
                                      uint64_t src_va,
                                      uint64_t dst_va,
                                      uint64_t size);
-VkResult pvr_volcanic_gpu_fill_range(struct pvr_device *device,
-                                     struct pvr_queue *queue_opt,
-                                     bool is_protected,
-                                     uint64_t dst_va,
-                                     uint64_t size,
-                                     uint32_t data);
 
 struct pvr_volcanic_bo_cpu_view {
    struct pvr_winsys_bo *bo;

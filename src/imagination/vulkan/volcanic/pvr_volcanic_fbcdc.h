@@ -262,9 +262,7 @@ bool pvr_volcanic_fbcdc_setup_external_image(const struct pvr_device *device,
 void pvr_volcanic_fbcdc_update_image_geometry(struct pvr_image *image);
 
 VkResult pvr_volcanic_fbcdc_bind_image(struct pvr_device *device,
-                                       struct pvr_image *image,
-                                       struct pvr_device_memory *mem,
-                                       VkDeviceSize offset);
+                                       struct pvr_image *image);
 void pvr_volcanic_fbcdc_unbind_image(struct pvr_device *device,
                                      struct pvr_image *image);
 

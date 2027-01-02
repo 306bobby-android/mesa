@@ -764,48 +764,8 @@ static void pvr_volcanic_fbcdc_free_slot(struct pvr_volcanic_fbcdc_table *table,
    simple_mtx_unlock(&table->mtx);
 }
 
-static VkResult pvr_volcanic_fbcdc_zero_headers(struct pvr_device *device,
-                                                struct pvr_winsys_bo *bo,
-                                                uint64_t surface_vaddr,
-                                                VkDeviceSize bo_offset,
-                                                uint32_t header_size)
-{
-   if (!header_size)
-      return VK_SUCCESS;
-
-   if (!bo->cpu_accessible) {
-      return pvr_volcanic_gpu_fill_range(
-         device, NULL, bo->is_protected, surface_vaddr, header_size, 0U);
-   }
-
-   const struct pvr_winsys_ops *ops = device->ws->ops;
-   VkResult res = ops->buffer_map(bo, NULL);
-   if (res != VK_SUCCESS)
-      return res;
-
-   if (ops->buffer_cpu_sync) {
-      res = ops->buffer_cpu_sync(bo, true, false, true);
-      if (res != VK_SUCCESS) {
-         ops->buffer_unmap(bo, false);
-         return res;
-      }
-   }
-
-   memset((uint8_t *)bo->map + bo_offset, 0, header_size);
-   pvr_volcanic_fbcdc_full_barrier();
-
-   VkResult sync_res = VK_SUCCESS;
-   if (ops->buffer_cpu_sync)
-      sync_res = ops->buffer_cpu_sync(bo, false, false, true);
-
-   VkResult unmap_res = ops->buffer_unmap(bo, false);
-   return sync_res != VK_SUCCESS ? sync_res : unmap_res;
-}
-
 static VkResult pvr_volcanic_fbcdc_bind_plane(struct pvr_device *device,
                                               const struct pvr_image *image,
-                                              struct pvr_device_memory *mem,
-                                              VkDeviceSize mem_offset,
                                               VkDeviceSize plane_offset,
                                               uint32_t header_size,
                                               uint64_t data_bytes,
@@ -829,14 +789,6 @@ static VkResult pvr_volcanic_fbcdc_bind_plane(struct pvr_device *device,
                        VK_ERROR_INVALID_EXTERNAL_HANDLE,
                        "FBCDC data address 0x%" PRIx64 " is not 256B-aligned",
                        data_addr);
-   }
-
-   if (!image->fbcdc.is_external && mem && mem->bo) {
-      VkResult zero_res = pvr_volcanic_fbcdc_zero_headers(
-         device, mem->bo, surface_vaddr, mem_offset + plane_offset,
-         header_size);
-      if (zero_res != VK_SUCCESS)
-         return zero_res;
    }
 
    struct pvr_volcanic_fbcdc_table *table = device->volcanic.fbcdc_table;
@@ -1044,9 +996,7 @@ static void pvr_volcanic_fbcdc_free_storage(struct pvr_device *device,
 }
 
 VkResult pvr_volcanic_fbcdc_bind_image(struct pvr_device *device,
-                                       struct pvr_image *image,
-                                       struct pvr_device_memory *mem,
-                                       VkDeviceSize offset)
+                                       struct pvr_image *image)
 {
    if (!image->fbcdc.requested)
       return VK_SUCCESS;
@@ -1073,8 +1023,6 @@ VkResult pvr_volcanic_fbcdc_bind_image(struct pvr_device *device,
    pvr_dev_addr_t encoded_addr = PVR_DEV_ADDR_INVALID;
    VkResult res = pvr_volcanic_fbcdc_bind_plane(device,
                                                 image,
-                                                mem,
-                                                offset,
                                                 image->planes[0].offset,
                                                 image->fbcdc.header_size,
                                                 image->fbcdc.data_bytes,
@@ -1092,8 +1040,6 @@ VkResult pvr_volcanic_fbcdc_bind_image(struct pvr_device *device,
       pvr_dev_addr_t s_encoded_addr = PVR_DEV_ADDR_INVALID;
       res = pvr_volcanic_fbcdc_bind_plane(device,
                                           image,
-                                          mem,
-                                          offset,
                                           image->planes[1].offset,
                                           image->fbcdc.stencil.header_size,
                                           image->fbcdc.stencil.data_bytes,
