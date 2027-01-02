@@ -181,7 +181,7 @@ typedef struct _pco_fs_data {
 
    bool gpl_defer_epilogue; /** Write raw color outputs to reserved TEMP ABI regs. */
    bool gpl_epilogue; /** Read raw color inputs from reserved TEMP ABI regs. */
-   pco_range gpl_dual_src_output; /** Reserved TEMP range for dual-source RT0 index=1. */
+   pco_range gpl_dual_src_outputs[8]; /** Reserved TEMP ranges of the second sources for blending. */
 
    /* Per-slot global subgroup scratch BO (only when FS uses cross-lane ops). */
    pco_range shmem;

@@ -71,7 +71,7 @@
 #define PVR_VOLCANIC_CLAMP_CACHE_MAGIC         0x5056434cU /* "PVCL" */
 /* One for each shader stage, which is added to it. */
 #define PVR_VOLCANIC_GPL_NIR_CACHE_MAGIC       0x50564e00U
-#define PVR_VOLCANIC_CACHE_VERSION             64U
+#define PVR_VOLCANIC_CACHE_VERSION             65U
 
 /* Caches for VK_KHR_pipeline_binary that only live for one pipeline. Every
  * entry is a pipeline binary.
@@ -12184,13 +12184,17 @@ static VkResult pvr_volcanic_gpl_merge_library(
          dst->graphics.fs_gpl_olchk_emitted = src->graphics.fs_gpl_olchk_emitted;
          dst->graphics.fs_gpl_abi_temps = src->graphics.fs_gpl_abi_temps;
          dst->graphics.fs_gpl_output_mask = src->graphics.fs_gpl_output_mask;
-         dst->graphics.fs_gpl_dual_src = src->graphics.fs_gpl_dual_src;
+         dst->graphics.fs_gpl_dual_src_mask = src->graphics.fs_gpl_dual_src_mask;
          memcpy(dst->graphics.fs_gpl_output_comps, src->graphics.fs_gpl_output_comps,
                 sizeof(dst->graphics.fs_gpl_output_comps));
          memcpy(dst->graphics.fs_gpl_output_types, src->graphics.fs_gpl_output_types,
                 sizeof(dst->graphics.fs_gpl_output_types));
-         dst->graphics.fs_gpl_dual_src_comps = src->graphics.fs_gpl_dual_src_comps;
-         dst->graphics.fs_gpl_dual_src_type = src->graphics.fs_gpl_dual_src_type;
+         memcpy(dst->graphics.fs_gpl_dual_src_comps,
+                src->graphics.fs_gpl_dual_src_comps,
+                sizeof(dst->graphics.fs_gpl_dual_src_comps));
+         memcpy(dst->graphics.fs_gpl_dual_src_types,
+                src->graphics.fs_gpl_dual_src_types,
+                sizeof(dst->graphics.fs_gpl_dual_src_types));
          dst->graphics.fs_gpl_input_count = src->graphics.fs_gpl_input_count;
          memcpy(dst->graphics.fs_gpl_inputs, src->graphics.fs_gpl_inputs,
                 sizeof(dst->graphics.fs_gpl_inputs));
@@ -12371,11 +12375,11 @@ struct pvr_volcanic_gpl_fs_cache_hdr {
    bool fs_gpl_olchk_emitted;
    uint8_t fs_gpl_abi_temps;
    uint8_t fs_gpl_output_mask;
-   bool fs_gpl_dual_src;
+   uint8_t fs_gpl_dual_src_mask;
    uint8_t fs_gpl_output_comps[PVR_VOLCANIC_MAX_COLOR_ATTACHMENTS];
    uint8_t fs_gpl_output_types[PVR_VOLCANIC_MAX_COLOR_ATTACHMENTS];
-   uint8_t fs_gpl_dual_src_comps;
-   uint8_t fs_gpl_dual_src_type;
+   uint8_t fs_gpl_dual_src_comps[PVR_VOLCANIC_MAX_COLOR_ATTACHMENTS];
+   uint8_t fs_gpl_dual_src_types[PVR_VOLCANIC_MAX_COLOR_ATTACHMENTS];
    uint8_t fs_gpl_input_count;
    struct pvr_volcanic_gpl_fs_input fs_gpl_inputs[PVR_VOLCANIC_MAX_GPL_VARYINGS];
 };
@@ -13189,13 +13193,17 @@ static VkResult pvr_volcanic_gpl_compile_fs_lib(
                   pipeline->graphics.fs_gpl_olchk_emitted = hdr->fs_gpl_olchk_emitted;
                   pipeline->graphics.fs_gpl_abi_temps = hdr->fs_gpl_abi_temps;
                   pipeline->graphics.fs_gpl_output_mask = hdr->fs_gpl_output_mask;
-                  pipeline->graphics.fs_gpl_dual_src = hdr->fs_gpl_dual_src;
+                  pipeline->graphics.fs_gpl_dual_src_mask = hdr->fs_gpl_dual_src_mask;
                   memcpy(pipeline->graphics.fs_gpl_output_comps, hdr->fs_gpl_output_comps,
                          sizeof(hdr->fs_gpl_output_comps));
                   memcpy(pipeline->graphics.fs_gpl_output_types, hdr->fs_gpl_output_types,
                          sizeof(hdr->fs_gpl_output_types));
-                  pipeline->graphics.fs_gpl_dual_src_comps = hdr->fs_gpl_dual_src_comps;
-                  pipeline->graphics.fs_gpl_dual_src_type = hdr->fs_gpl_dual_src_type;
+                  memcpy(pipeline->graphics.fs_gpl_dual_src_comps,
+                         hdr->fs_gpl_dual_src_comps,
+                         sizeof(hdr->fs_gpl_dual_src_comps));
+                  memcpy(pipeline->graphics.fs_gpl_dual_src_types,
+                         hdr->fs_gpl_dual_src_types,
+                         sizeof(hdr->fs_gpl_dual_src_types));
                   pipeline->graphics.fs_gpl_input_count = hdr->fs_gpl_input_count;
                   memcpy(pipeline->graphics.fs_gpl_inputs, hdr->fs_gpl_inputs,
                          sizeof(hdr->fs_gpl_inputs));
@@ -13290,24 +13298,22 @@ static VkResult pvr_volcanic_gpl_compile_fs_lib(
    uint8_t out_mask = 0U;
    uint8_t out_comps[PVR_VOLCANIC_MAX_COLOR_ATTACHMENTS] = { 0 };
    uint8_t out_types[PVR_VOLCANIC_MAX_COLOR_ATTACHMENTS] = { 0 };
-   bool has_dual_src = false;
-   uint8_t dual_src_comps = 0U;
-   uint8_t dual_src_type = 0U;
+   uint8_t dual_src_mask = 0U;
+   uint8_t dual_src_comps[PVR_VOLCANIC_MAX_COLOR_ATTACHMENTS] = { 0 };
+   uint8_t dual_src_types[PVR_VOLCANIC_MAX_COLOR_ATTACHMENTS] = { 0 };
    nir_foreach_shader_out_variable (var, fs_nir) {
-      const bool dual_src = var->data.location == FRAG_RESULT_DUAL_SRC_BLEND;
-      if (!dual_src &&
-          (var->data.location < FRAG_RESULT_DATA0 ||
-           var->data.location >= FRAG_RESULT_DATA0 + PVR_VOLCANIC_MAX_COLOR_ATTACHMENTS))
+      if (var->data.location < FRAG_RESULT_DATA0 ||
+          var->data.location >= FRAG_RESULT_DATA0 + PVR_VOLCANIC_MAX_COLOR_ATTACHMENTS)
          continue;
-      const unsigned rt = dual_src ? 0U : var->data.location - FRAG_RESULT_DATA0;
+      const unsigned rt = var->data.location - FRAG_RESULT_DATA0;
       const uint8_t comps = (uint8_t)CLAMP(
          var->data.location_frac + glsl_get_components(var->type), 1U, 4U);
       const uint8_t btype = pvr_volcanic_gpl_nir_base_type(
          nir_get_nir_type_for_glsl_type(var->type));
-      if (dual_src || (rt == 0U && var->data.index == 1U)) {
-         has_dual_src = true;
-         dual_src_comps = MAX2(dual_src_comps, comps);
-         dual_src_type = btype;
+      if (var->data.index == 1U) {
+         dual_src_mask |= (uint8_t)BITFIELD_BIT(rt);
+         dual_src_comps[rt] = MAX2(dual_src_comps[rt], comps);
+         dual_src_types[rt] = btype;
       } else {
          out_mask |= (uint8_t)BITFIELD_BIT(rt);
          out_comps[rt] = MAX2(out_comps[rt], comps);
@@ -13325,8 +13331,8 @@ static VkResult pvr_volcanic_gpl_compile_fs_lib(
       };
       next_abi_temp += 4U;
    }
-   if (has_dual_src) {
-      fs_data.fs.gpl_dual_src_output = (pco_range){
+   u_foreach_bit (rt, dual_src_mask) {
+      fs_data.fs.gpl_dual_src_outputs[rt] = (pco_range){
          .start = next_abi_temp,
          .count = 4U,
       };
@@ -13551,7 +13557,7 @@ static VkResult pvr_volcanic_gpl_compile_fs_lib(
    pipeline->graphics.fs_gpl_olchk_emitted = sdata->volcanic.olchk_was_emitted;
    pipeline->graphics.fs_gpl_abi_temps = (uint8_t)next_abi_temp;
    pipeline->graphics.fs_gpl_output_mask = out_mask;
-   pipeline->graphics.fs_gpl_dual_src = has_dual_src;
+   pipeline->graphics.fs_gpl_dual_src_mask = dual_src_mask;
    if (merge_outputs) {
       pipeline->graphics.fs_color_write_mask = pvr_volcanic_map_color_write_mask(
          pipeline, pvr_volcanic_fs_color_output_mask(fs_nir));
@@ -13562,8 +13568,8 @@ static VkResult pvr_volcanic_gpl_compile_fs_lib(
    }
    memcpy(pipeline->graphics.fs_gpl_output_comps, out_comps, sizeof(out_comps));
    memcpy(pipeline->graphics.fs_gpl_output_types, out_types, sizeof(out_types));
-   pipeline->graphics.fs_gpl_dual_src_comps = dual_src_comps;
-   pipeline->graphics.fs_gpl_dual_src_type = dual_src_type;
+   memcpy(pipeline->graphics.fs_gpl_dual_src_comps, dual_src_comps, sizeof(dual_src_comps));
+   memcpy(pipeline->graphics.fs_gpl_dual_src_types, dual_src_types, sizeof(dual_src_types));
 
    /* If the linker has to run this shader for each sample, it may not have
     * enough TEMPs. It may also have to clamp depth. Only the linker knows
@@ -13695,13 +13701,17 @@ static VkResult pvr_volcanic_gpl_compile_fs_lib(
          hdr->fs_gpl_olchk_emitted = pipeline->graphics.fs_gpl_olchk_emitted;
          hdr->fs_gpl_abi_temps = pipeline->graphics.fs_gpl_abi_temps;
          hdr->fs_gpl_output_mask = pipeline->graphics.fs_gpl_output_mask;
-         hdr->fs_gpl_dual_src = pipeline->graphics.fs_gpl_dual_src;
+         hdr->fs_gpl_dual_src_mask = pipeline->graphics.fs_gpl_dual_src_mask;
          memcpy(hdr->fs_gpl_output_comps, pipeline->graphics.fs_gpl_output_comps,
                 sizeof(hdr->fs_gpl_output_comps));
          memcpy(hdr->fs_gpl_output_types, pipeline->graphics.fs_gpl_output_types,
                 sizeof(hdr->fs_gpl_output_types));
-         hdr->fs_gpl_dual_src_comps = pipeline->graphics.fs_gpl_dual_src_comps;
-         hdr->fs_gpl_dual_src_type = pipeline->graphics.fs_gpl_dual_src_type;
+         memcpy(hdr->fs_gpl_dual_src_comps,
+                pipeline->graphics.fs_gpl_dual_src_comps,
+                sizeof(hdr->fs_gpl_dual_src_comps));
+         memcpy(hdr->fs_gpl_dual_src_types,
+                pipeline->graphics.fs_gpl_dual_src_types,
+                sizeof(hdr->fs_gpl_dual_src_types));
          hdr->fs_gpl_input_count = pipeline->graphics.fs_gpl_input_count;
          memcpy(hdr->fs_gpl_inputs, pipeline->graphics.fs_gpl_inputs,
                 sizeof(hdr->fs_gpl_inputs));
@@ -14042,9 +14052,7 @@ static VkResult pvr_volcanic_gpl_get_fs_epilogue(
       uint64_t bvnc = pvr_get_packed_bvnc(&device->pdevice->dev_info);
       uint32_t kmeta[] = {
          pipeline->graphics.fs_gpl_output_mask,
-         pipeline->graphics.fs_gpl_dual_src ? 1U : 0U,
-         pipeline->graphics.fs_gpl_dual_src_comps,
-         pipeline->graphics.fs_gpl_dual_src_type,
+         pipeline->graphics.fs_gpl_dual_src_mask,
          (pipeline->graphics.fs_gpl_olchk_emitted ? 1U : 0U) |
             (pipeline->graphics.alpha_to_one ? 2U : 0U) |
             (need_a2c ? 4U : 0U) |
@@ -14066,6 +14074,10 @@ static VkResult pvr_volcanic_gpl_get_fs_epilogue(
                           sizeof(pipeline->graphics.fs_gpl_output_comps));
       _mesa_blake3_update(&bctx, pipeline->graphics.fs_gpl_output_types,
                           sizeof(pipeline->graphics.fs_gpl_output_types));
+      _mesa_blake3_update(&bctx, pipeline->graphics.fs_gpl_dual_src_comps,
+                          sizeof(pipeline->graphics.fs_gpl_dual_src_comps));
+      _mesa_blake3_update(&bctx, pipeline->graphics.fs_gpl_dual_src_types,
+                          sizeof(pipeline->graphics.fs_gpl_dual_src_types));
       _mesa_blake3_update(&bctx, &rt_count, sizeof(rt_count));
       _mesa_blake3_update(&bctx, pipeline->graphics.color_attachment_locations,
                           sizeof(pipeline->graphics.color_attachment_locations));
@@ -14217,9 +14229,13 @@ static VkResult pvr_volcanic_gpl_get_fs_epilogue(
          .io_semantics = { .location = FRAG_RESULT_DATA0 + rt, .num_slots = 1 });
    }
 
-   if (pipeline->graphics.fs_gpl_dual_src && (mapped_loc_mask & BITFIELD_BIT(0))) {
-      const uint8_t comps = CLAMP(pipeline->graphics.fs_gpl_dual_src_comps, 1U, 4U);
-      const uint8_t btype = pipeline->graphics.fs_gpl_dual_src_type;
+   u_foreach_bit (rt, pipeline->graphics.fs_gpl_dual_src_mask) {
+      if (!(mapped_loc_mask & BITFIELD_BIT(rt))) {
+         next_abi_temp += 4U;
+         continue;
+      }
+      const uint8_t comps = CLAMP(pipeline->graphics.fs_gpl_dual_src_comps[rt], 1U, 4U);
+      const uint8_t btype = pipeline->graphics.fs_gpl_dual_src_types[rt];
       const enum glsl_base_type gtype = pvr_volcanic_gpl_base_type_to_glsl(btype);
       const nir_alu_type ntype = pvr_volcanic_gpl_base_type_to_nir(btype);
       const gl_varying_slot in_loc = VARYING_SLOT_VAR0 + slot_idx++;
@@ -14245,12 +14261,17 @@ static VkResult pvr_volcanic_gpl_get_fs_epilogue(
 
       nir_variable *ovar = nir_variable_create(
          b.shader, nir_var_shader_out, glsl_vector_type(gtype, 4), NULL);
-      ovar->data.location = FRAG_RESULT_DUAL_SRC_BLEND;
+      ovar->data.location = FRAG_RESULT_DATA0 + rt;
+      ovar->data.index = 1U;
       nir_store_output(
          &b, color, nir_imm_int(&b, 0),
          .write_mask = 0xfU,
          .src_type = ntype,
-         .io_semantics = { .location = FRAG_RESULT_DUAL_SRC_BLEND, .num_slots = 1 });
+         .io_semantics = {
+            .location = FRAG_RESULT_DATA0 + rt,
+            .num_slots = 1,
+            .dual_source_blend_index = 1,
+         });
    }
 
    pco_preprocess_nir(ctx, b.shader, &epilog_data);

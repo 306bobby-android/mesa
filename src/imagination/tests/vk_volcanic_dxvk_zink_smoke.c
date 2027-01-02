@@ -6810,8 +6810,8 @@ main(int argc, char **argv)
    CHECK_TRUE(p2.properties.limits.maxViewports == 16U, "maxViewports==16");
    CHECK_TRUE(p2.properties.limits.maxComputeWorkGroupInvocations == 1024U,
               "maxComputeWorkGroupInvocations==1024");
-   CHECK_TRUE(p2.properties.limits.maxFragmentDualSrcAttachments == 1U,
-              "maxFragmentDualSrcAttachments==1");
+   CHECK_TRUE(p2.properties.limits.maxFragmentDualSrcAttachments == 8U,
+              "maxFragmentDualSrcAttachments==8");
    CHECK_TRUE(p2.properties.limits.timestampComputeAndGraphics == VK_TRUE,
               "timestampComputeAndGraphics");
    CHECK_TRUE(p2.properties.limits.timestampPeriod == 1.0f,

@@ -792,9 +792,8 @@ trans_store_output_fs(trans_ctx *tctx, nir_intrinsic_instr *intr, pco_ref src)
 
    if (fs_data->gpl_defer_epilogue) {
       const pco_range *range =
-         location == FRAG_RESULT_DUAL_SRC_BLEND ||
-               (location == FRAG_RESULT_DATA0 && io_semantics.dual_source_blend_index == 1U)
-            ? &fs_data->gpl_dual_src_output
+         io_semantics.dual_source_blend_index
+            ? &fs_data->gpl_dual_src_outputs[location - FRAG_RESULT_DATA0]
             : &fs_data->outputs[location];
       assert(location < ARRAY_SIZE(fs_data->outputs));
       assert(component < range->count);

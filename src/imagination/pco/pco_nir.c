@@ -83,8 +83,7 @@ static const nir_shader_compiler_options nir_options = {
    .max_unroll_iterations = 16,
    .max_samples = 4,
 
-   .io_options = nir_io_vectorizer_ignores_types |
-                 nir_io_use_frag_result_dual_src_blend,
+   .io_options = nir_io_vectorizer_ignores_types,
 };
 
 /**

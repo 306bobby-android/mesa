@@ -997,8 +997,7 @@ static bool pvr_physical_device_get_properties(
       /* Fragment Shader Limits */
       .maxFragmentInputComponents = is_volcanic ? 128U : 64U,
       .maxFragmentOutputAttachments = is_volcanic ? 8U : 4U,
-      .maxFragmentDualSrcAttachments =
-         dev_info->ident.arch == PVR_DEVICE_ARCH_VOLCANIC ? 1U : 0U,
+      .maxFragmentDualSrcAttachments = is_volcanic ? 8U : 0U,
       .maxFragmentCombinedOutputResources = is_volcanic ? 36U : 4U,
 
       /* Compute Shader Limits */

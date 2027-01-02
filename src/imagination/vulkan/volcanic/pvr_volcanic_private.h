@@ -638,11 +638,11 @@ struct pvr_volcanic_pipeline {
          bool fs_gpl_olchk_emitted;
          uint8_t fs_gpl_abi_temps;
          uint8_t fs_gpl_output_mask;
-         bool fs_gpl_dual_src;
+         uint8_t fs_gpl_dual_src_mask;
          uint8_t fs_gpl_output_comps[PVR_VOLCANIC_MAX_COLOR_ATTACHMENTS];
          uint8_t fs_gpl_output_types[PVR_VOLCANIC_MAX_COLOR_ATTACHMENTS];
-         uint8_t fs_gpl_dual_src_comps;
-         uint8_t fs_gpl_dual_src_type;
+         uint8_t fs_gpl_dual_src_comps[PVR_VOLCANIC_MAX_COLOR_ATTACHMENTS];
+         uint8_t fs_gpl_dual_src_types[PVR_VOLCANIC_MAX_COLOR_ATTACHMENTS];
          uint8_t fs_gpl_input_count;
          struct pvr_volcanic_gpl_fs_input fs_gpl_inputs[PVR_VOLCANIC_MAX_GPL_VARYINGS];
 
